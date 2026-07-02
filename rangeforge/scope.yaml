@@ -1,0 +1,44 @@
+# =============================================================================
+# rangeforge scope registry
+# =============================================================================
+# This file is the ONLY set of targets the engine is permitted to touch.
+# Every module call passes through core.safety.guard(), which rejects anything
+# not listed here. Keep this restricted to lab infrastructure you own.
+#
+# Rules enforced by core/safety.py:
+#   - A target must resolve to an IP inside one of `allowed_networks`.
+#   - By default only RFC1918 / loopback / link-local ranges are permitted;
+#     public (internet-routable) addresses are refused even if listed.
+#   - Set allow_public: true ONLY if you have written authorization for a
+#     specific external scope. Left false here on purpose.
+# =============================================================================
+
+allow_public: false
+
+# CIDR ranges the engine may operate within. These must be lab-owned.
+allowed_networks:
+  - "127.0.0.0/8"        # loopback (local Docker port-forwards)
+  - "10.13.37.0/24"      # isolated Docker "corporate" network (range/docker)
+  - "192.168.56.0/24"    # VirtualBox host-only network (Windows VM, Metasploitable)
+
+# Named targets in the lab. Each must fall inside an allowed_network.
+targets:
+  - name: dvwa
+    address: 10.13.37.10
+    kind: web
+    notes: "Damn Vulnerable Web App container"
+
+  - name: juice-shop
+    address: 10.13.37.11
+    kind: web
+    notes: "OWASP Juice Shop container"
+
+  - name: metasploitable
+    address: 192.168.56.101
+    kind: host
+    notes: "Prebuilt vulnerable VM (host-only net)"
+
+  - name: windows-lab
+    address: 192.168.56.102
+    kind: host
+    notes: "Your Windows test VM (host-only net)"

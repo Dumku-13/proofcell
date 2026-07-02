@@ -1,0 +1,65 @@
+# =============================================================================
+# rangeforge lab network — intentionally vulnerable targets
+# =============================================================================
+# Brings up a small "corporate" network of deliberately-vulnerable services on an
+# ISOLATED bridge network. The `labnet` network is marked `internal: true`, so the
+# containers CANNOT reach the internet — they exist only to be attacked from the
+# host by the rangeforge engine.
+#
+# Addresses here match scope.yaml (10.13.37.0/24). The engine reaches each service
+# via the host port-forwards below (127.0.0.1:<port>), which are also in scope.
+#
+#   Bring up:   docker compose -f range/docker/docker-compose.yml up -d
+#   Status:     docker compose -f range/docker/docker-compose.yml ps
+#   Reset:      docker compose -f range/docker/docker-compose.yml down -v && ... up -d
+#   Tear down:  docker compose -f range/docker/docker-compose.yml down -v
+# =============================================================================
+
+name: rangeforge-lab
+
+networks:
+  labnet:
+    driver: bridge
+    internal: true          # no route to the internet — lab-only
+    ipam:
+      config:
+        - subnet: 10.13.37.0/24
+
+services:
+  # --- Damn Vulnerable Web App -------------------------------------------
+  dvwa:
+    image: vulnerables/web-dvwa:latest
+    container_name: rf-dvwa
+    networks:
+      labnet:
+        ipv4_address: 10.13.37.10
+    ports:
+      - "127.0.0.1:8081:80"   # host -> DVWA
+    restart: unless-stopped
+
+  # --- OWASP Juice Shop --------------------------------------------------
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    container_name: rf-juice-shop
+    networks:
+      labnet:
+        ipv4_address: 10.13.37.11
+    ports:
+      - "127.0.0.1:8082:3000"  # host -> Juice Shop
+    restart: unless-stopped
+
+  # --- Vulnerable database (weak creds, exposed for enumeration) ----------
+  mysql:
+    image: mysql:5.7
+    container_name: rf-mysql
+    networks:
+      labnet:
+        ipv4_address: 10.13.37.20
+    environment:
+      MYSQL_ROOT_PASSWORD: "root"        # intentionally weak — lab only
+      MYSQL_DATABASE: "corp"
+      MYSQL_USER: "appuser"
+      MYSQL_PASSWORD: "password123"       # intentionally weak — lab only
+    ports:
+      - "127.0.0.1:3307:3306"
+    restart: unless-stopped
