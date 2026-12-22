@@ -1,12 +1,13 @@
 //! The production engine: the analyzer, sandbox and scanner crates.
 
 use crate::engine::{DynamicRun, Engine, SandboxRequest};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use async_trait::async_trait;
 use pc_core::{
     BuildPlan, DependencyGraph, Endpoint, EventSink, Finding, Guard, HttpResponse, ProjectConfig,
     Target,
 };
+use pc_sandbox::{Sandbox, SandboxSpec};
 use pc_scanners::DynamicContext;
 use std::path::Path;
 use std::sync::Arc;
@@ -41,24 +42,36 @@ impl Engine for RealEngine {
     }
 
     async fn docker_version(&self) -> Option<String> {
-        None
+        pc_sandbox::docker_version().await
     }
 
     async fn start(
         &self,
-        _: SandboxRequest,
-        _: Guard,
-        _: Arc<dyn EventSink>,
+        request: SandboxRequest,
+        guard: Guard,
+        sink: Arc<dyn EventSink>,
     ) -> Result<Box<dyn Target>> {
-        bail!("the sandbox is not merged yet")
+        let SandboxRequest {
+            id,
+            root,
+            config,
+            plan,
+        } = request;
+        let spec = SandboxSpec {
+            id,
+            root,
+            config,
+            plan,
+        };
+        Ok(Box::new(Sandbox::start(spec, guard, sink).await?))
     }
 
-    async fn destroy(&self, _: &str) -> Result<()> {
-        Ok(())
+    async fn destroy(&self, id: &str) -> Result<()> {
+        pc_sandbox::destroy(id).await
     }
 
     async fn cleanup_orphans(&self) -> Result<usize> {
-        Ok(0)
+        pc_sandbox::cleanup_orphans().await
     }
 
     async fn test(&self, run: DynamicRun<'_>) -> Result<()> {

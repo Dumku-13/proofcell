@@ -1,0 +1,8 @@
+{
+  "port": 3000,
+  "identities": [
+    { "role": "anonymous" },
+    { "role": "user", "headers": { "x-api-token": "token-ada" }, "owns": { "id": "1" } },
+    { "role": "other", "headers": { "x-api-token": "token-linus" }, "owns": { "id": "2" } }
+  ]
+}

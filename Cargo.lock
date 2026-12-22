@@ -1295,6 +1295,7 @@ dependencies = [
  "bollard",
  "bytes",
  "futures-util",
+ "pc-analyzer",
  "pc-core",
  "pc-js",
  "serde",

@@ -5,6 +5,7 @@
 use pc_js::{Import, SourceFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 use tree_sitter::Node;
 
 pub(crate) type FileId = usize;
@@ -14,15 +15,22 @@ pub(crate) type ObjId = usize;
 const MAX_DEPTH: u32 = 24;
 const MAX_CALLS: u32 = 20_000;
 // Budgets so that hostile or generated code cannot exhaust memory or the stack.
-const MAX_STEPS: u32 = 1_000_000;
+const MAX_STEPS: usize = 4_000_000;
 const MAX_NESTING: u32 = 64;
 const MAX_STRING: usize = 8 * 1024;
 /// Total elements of an array, nested ones included.
 const MAX_ARRAY: usize = 1_000;
 const MAX_ARRAY_DEPTH: usize = 8;
-/// Text held by one array, and by all values copied during a whole analysis.
-const MAX_ARRAY_BYTES: usize = 64 * 1024;
-const MAX_COPIED_BYTES: usize = 64 * 1024 * 1024;
+/// Bytes of strings, arrays, scopes, variables and object entries that one analysis
+/// may create. Copying a value only shares it, so creation is all there is to count.
+const MAX_ALLOCATED: usize = 64 * 1024 * 1024;
+const MAX_KEYS: usize = 1_000;
+/// Handlers given to one `use` or route call.
+const MAX_ITEMS: usize = 64;
+/// Paths given to one `use` or route call.
+const MAX_PATHS: usize = 32;
+pub(crate) const MAX_PATH: usize = 512;
+pub(crate) const MAX_NAME: usize = 200;
 const MAX_WRAPPED: usize = 8;
 const MAX_PACKAGE: usize = 200;
 const MAX_OBJECTS: usize = 100_000;
@@ -41,21 +49,29 @@ pub(crate) struct Func<'a> {
 #[derive(Clone)]
 pub(crate) enum Value<'a> {
     Unknown,
-    Str(String),
-    Array(Vec<Item<'a>>),
+    Str(Rc<str>),
+    Array(Rc<List<'a>>),
     Obj(ObjId),
     Func(Func<'a>),
     /// The result of a call that was handed functions, e.g. `asyncHandler(fn)`.
-    Wrapped(Vec<Func<'a>>),
+    Wrapped(Rc<[Func<'a>]>),
     Class(Func<'a>),
     /// An npm package or a member of one: `express`, `express.Router`, `express.json`.
-    Package(String),
+    Package(Rc<str>),
+}
+
+/// An array value. Its size is kept so that nothing has to walk it to measure it.
+pub(crate) struct List<'a> {
+    pub items: Vec<Item<'a>>,
+    /// Nested elements included.
+    elements: usize,
+    depth: usize,
 }
 
 /// One argument of `use` or a route method.
 #[derive(Clone)]
 pub(crate) struct Item<'a> {
-    pub name: Option<String>,
+    pub name: Option<Rc<str>>,
     pub value: Value<'a>,
 }
 
@@ -64,7 +80,7 @@ impl<'a> Item<'a> {
     pub fn funcs(&self) -> Vec<Func<'a>> {
         match &self.value {
             Value::Func(f) => vec![*f],
-            Value::Wrapped(fs) => fs.clone(),
+            Value::Wrapped(fs) => fs.to_vec(),
             _ => Vec::new(),
         }
     }
@@ -93,7 +109,8 @@ pub(crate) struct Router<'a> {
 }
 
 pub(crate) enum Object<'a> {
-    Plain(BTreeMap<String, Value<'a>>),
+    /// Keys are slices of the source, so they cost nothing to copy.
+    Plain(BTreeMap<&'a str, Value<'a>>),
     Router(Router<'a>),
     /// What `router.route(path)` returns.
     Route {
@@ -103,7 +120,7 @@ pub(crate) enum Object<'a> {
 }
 
 struct Scope<'a> {
-    vars: HashMap<String, Value<'a>>,
+    vars: HashMap<&'a str, Value<'a>>,
     parent: Option<ScopeId>,
     this: Option<ObjId>,
 }
@@ -119,8 +136,8 @@ pub(crate) struct Interp<'a> {
     invoked: HashSet<(FileId, usize)>,
     depth: u32,
     calls: u32,
-    steps: u32,
-    copied: usize,
+    steps: usize,
+    allocated: usize,
     /// Nested blocks and module loads, both of which recurse.
     nesting: u32,
     layers: u32,
@@ -210,7 +227,7 @@ impl<'a> Interp<'a> {
             depth: 0,
             calls: 0,
             steps: 0,
-            copied: 0,
+            allocated: 0,
             nesting: 0,
             layers: 0,
         }
@@ -229,7 +246,56 @@ impl<'a> Interp<'a> {
         self.objects.len() - 1
     }
 
+    /// Records that `bytes` were created; false once the analysis holds enough.
+    fn charge(&mut self, bytes: usize) -> bool {
+        self.allocated = self.allocated.saturating_add(bytes);
+        self.allocated <= MAX_ALLOCATED
+    }
+
+    /// Records work that does not create anything, such as walking a long list.
+    fn work(&mut self, units: usize) {
+        self.steps = self.steps.saturating_add(units);
+    }
+
+    fn string(&mut self, text: &str) -> Value<'a> {
+        if text.len() > MAX_STRING || !self.charge(text.len() + size_of::<Value<'_>>()) {
+            return Value::Unknown;
+        }
+        Value::Str(text.into())
+    }
+
+    fn package(&mut self, name: &str) -> Value<'a> {
+        if name.len() > MAX_PACKAGE || !self.charge(name.len() + size_of::<Value<'_>>()) {
+            return Value::Unknown;
+        }
+        Value::Package(name.into())
+    }
+
+    /// The only way to make an array value, so that walking one stays cheap.
+    fn array(&mut self, items: Vec<Item<'a>>) -> Value<'a> {
+        let mut elements = items.len();
+        let mut depth = 1;
+        for item in &items {
+            if let Value::Array(inner) = &item.value {
+                elements += inner.elements;
+                depth = depth.max(inner.depth + 1);
+            }
+        }
+        if elements > MAX_ARRAY
+            || depth > MAX_ARRAY_DEPTH
+            || !self.charge(items.len() * size_of::<Item<'_>>())
+        {
+            return Value::Unknown;
+        }
+        Value::Array(Rc::new(List {
+            items,
+            elements,
+            depth,
+        }))
+    }
+
     fn new_scope(&mut self, parent: Option<ScopeId>, this: Option<ObjId>) -> ScopeId {
+        self.charge(size_of::<Scope<'_>>());
         self.scopes.push(Scope {
             vars: HashMap::new(),
             parent,
@@ -238,8 +304,10 @@ impl<'a> Interp<'a> {
         self.scopes.len() - 1
     }
 
-    fn declare(&mut self, scope: ScopeId, name: &str, value: Value<'a>) {
-        self.scopes[scope].vars.insert(name.to_owned(), value);
+    fn declare(&mut self, scope: ScopeId, name: &'a str, value: Value<'a>) {
+        if self.charge(size_of::<(&str, Value<'_>)>()) {
+            self.scopes[scope].vars.insert(name, value);
+        }
     }
 
     pub fn lookup(&self, mut scope: ScopeId, name: &str) -> Value<'a> {
@@ -254,7 +322,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn assign(&mut self, scope: ScopeId, name: &str, value: Value<'a>) {
+    fn assign(&mut self, scope: ScopeId, name: &'a str, value: Value<'a>) {
         let mut at = scope;
         loop {
             if self.scopes[at].vars.contains_key(name) {
@@ -268,25 +336,37 @@ impl<'a> Interp<'a> {
         self.declare(at, name, value);
     }
 
-    fn property(&self, object: &Value<'a>, name: &str) -> Value<'a> {
+    fn property(&mut self, object: &Value<'a>, name: &str) -> Value<'a> {
         match object {
             Value::Obj(id) => match &self.objects[*id] {
                 Object::Plain(map) => map.get(name).cloned().unwrap_or(Value::Unknown),
                 _ => Value::Unknown,
             },
             Value::Package(p) if p.len() + name.len() < MAX_PACKAGE => {
-                Value::Package(format!("{p}.{name}"))
+                self.package(&format!("{p}.{name}"))
             }
             _ => Value::Unknown,
         }
     }
 
-    fn set_property(&mut self, object: &Value<'a>, name: &str, value: Value<'a>) {
+    fn set_property(&mut self, object: &Value<'a>, name: &'a str, value: Value<'a>) {
         if let Value::Obj(id) = object
+            && self.charge(size_of::<(&str, Value<'_>)>())
             && let Object::Plain(map) = &mut self.objects[*id]
+            && (map.len() < MAX_KEYS || map.contains_key(name))
         {
-            map.insert(name.to_owned(), value);
+            map.insert(name, value);
         }
+    }
+
+    /// A copy of an object's entries, for spreading it or re-exporting it.
+    fn entries(&mut self, id: ObjId) -> Vec<(&'a str, Value<'a>)> {
+        let Object::Plain(map) = &self.objects[id] else {
+            return Vec::new();
+        };
+        let entries: Vec<_> = map.iter().map(|(k, v)| (*k, v.clone())).collect();
+        self.work(entries.len());
+        entries
     }
 
     /// Runs a module once and returns its `module` object. A cycle sees the partial one.
@@ -302,7 +382,7 @@ impl<'a> Interp<'a> {
         self.nesting += 1;
         let exports = self.add(Object::Plain(BTreeMap::new()));
         let module = self.add(Object::Plain(BTreeMap::from([(
-            "exports".to_owned(),
+            "exports",
             Value::Obj(exports),
         )])));
         self.modules.insert(file, module);
@@ -347,8 +427,8 @@ impl<'a> Interp<'a> {
                 Some(id) => self.exports_of(id),
                 None => Value::Unknown,
             },
-            Import::Package(name) => Value::Package(name),
-            Import::Builtin(name) => Value::Package(format!("node:{name}")),
+            Import::Package(name) => self.package(&name),
+            Import::Builtin(name) => self.package(&format!("node:{name}")),
             Import::Missing(_) => Value::Unknown,
         }
     }
@@ -371,6 +451,9 @@ impl<'a> Interp<'a> {
     }
 
     fn source_string(&self, file: FileId, node: Node<'a>) -> Option<String> {
+        if node.byte_range().len() > MAX_STRING {
+            return None;
+        }
         pc_js::string_value(&self.files[file], node)
     }
 
@@ -428,7 +511,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn export(&mut self, scope: ScopeId, name: &str, value: Value<'a>) {
+    fn export(&mut self, scope: ScopeId, name: &'a str, value: Value<'a>) {
         let module = self.lookup(scope, "module");
         let exports = self.property(&module, "exports");
         self.set_property(&exports, name, value);
@@ -506,19 +589,17 @@ impl<'a> Interp<'a> {
                 _ => {}
             }
         }
-        if !handled
-            && let Some(Value::Obj(id)) = &source
-            && let Object::Plain(map) = &self.objects[*id]
-        {
-            for (name, value) in map.clone() {
+        if !handled && let Some(Value::Obj(id)) = source {
+            for (name, value) in self.entries(id) {
                 if name != "default" {
-                    self.export(scope, &name, value);
+                    self.export(scope, name, value);
                 }
             }
         }
     }
 
     fn hoist(&mut self, file: FileId, statements: &[Node<'a>], scope: ScopeId) {
+        self.work(statements.len());
         for statement in statements {
             let node = match statement.kind() {
                 "export_statement" => match field(*statement, "declaration") {
@@ -548,8 +629,10 @@ impl<'a> Interp<'a> {
 
     /// Counts one unit of work; false once the analysis has done enough.
     fn step(&mut self) -> bool {
-        self.steps += 1;
-        self.steps < MAX_STEPS && self.objects.len() < MAX_OBJECTS
+        self.work(1);
+        self.steps < MAX_STEPS
+            && self.allocated <= MAX_ALLOCATED
+            && self.objects.len() < MAX_OBJECTS
     }
 
     /// Executes one statement. `ret` receives the first returned value.
@@ -628,10 +711,10 @@ impl<'a> Interp<'a> {
                     return;
                 };
                 // Only a loop over a known array tells us anything.
-                if let Value::Array(items) = self.eval(file, right, scope) {
-                    for item in items.into_iter().take(100) {
+                if let Value::Array(list) = self.eval(file, right, scope) {
+                    for item in list.items.iter().take(100) {
                         let inner = self.new_scope(Some(scope), self.scopes[scope].this);
-                        self.bind(file, left, item.value, inner);
+                        self.bind(file, left, item.value.clone(), inner);
                         self.exec(file, body, inner, ret);
                     }
                 }
@@ -698,9 +781,11 @@ impl<'a> Interp<'a> {
                 }
             }
             "array_pattern" => {
-                if let Value::Array(items) = value {
-                    for (target, item) in named(pattern).into_iter().zip(items) {
-                        self.bind_within(file, target, item.value, scope, depth);
+                if let Value::Array(list) = value {
+                    let targets = named(pattern);
+                    self.work(targets.len());
+                    for (target, item) in targets.into_iter().zip(&list.items) {
+                        self.bind_within(file, target, item.value.clone(), scope, depth);
                     }
                 }
             }
@@ -718,8 +803,9 @@ impl<'a> Interp<'a> {
     }
 
     /// How an argument is called in the source: `auth.required`, `requireRole`.
-    pub fn name_of(&self, file: FileId, node: Node<'a>) -> Option<String> {
-        self.name_within(file, node, 8)
+    pub fn name_of(&mut self, file: FileId, node: Node<'a>) -> Option<Rc<str>> {
+        let name = self.name_within(file, node, 8)?;
+        (name.len() <= MAX_NAME && self.charge(name.len())).then(|| name.into())
     }
 
     fn name_within(&self, file: FileId, node: Node<'a>, depth: u32) -> Option<String> {
@@ -728,6 +814,9 @@ impl<'a> Interp<'a> {
         match node.kind() {
             "identifier" | "member_expression" => {
                 let text = self.text(file, node);
+                if text.len() > MAX_NAME * 2 {
+                    return None;
+                }
                 let text = text.strip_prefix("this.").unwrap_or(text);
                 Some(text.split_whitespace().collect())
             }
@@ -748,15 +837,17 @@ impl<'a> Interp<'a> {
                 }
                 Some(name)
             }
-            "function_expression" | "function_declaration" => {
-                field(node, "name").map(|n| self.text(file, n).to_owned())
-            }
+            "function_expression" | "function_declaration" => field(node, "name")
+                .map(|n| self.text(file, n))
+                .filter(|n| n.len() <= MAX_NAME)
+                .map(str::to_owned),
             _ => None,
         }
     }
 
     /// Arguments or array elements as items. `...list` is spread.
     fn items(&mut self, file: FileId, args: &[Node<'a>], scope: ScopeId) -> Vec<Item<'a>> {
+        self.work(args.len());
         let mut out: Vec<Item<'a>> = Vec::new();
         let mut size = 0;
         for arg in args {
@@ -765,11 +856,12 @@ impl<'a> Interp<'a> {
             }
             if arg.kind() == "spread_element" {
                 if let Some(inner) = named(*arg).first()
-                    && let Value::Array(items) = self.eval(file, *inner, scope)
+                    && let Value::Array(list) = self.eval(file, *inner, scope)
                 {
-                    for item in items {
-                        size += 1 + weight(&item.value).elements;
-                        out.push(item);
+                    self.work(list.items.len());
+                    for item in &list.items {
+                        size += 1 + elements(&item.value);
+                        out.push(item.clone());
                         if size > MAX_ARRAY {
                             break;
                         }
@@ -778,11 +870,9 @@ impl<'a> Interp<'a> {
                 continue;
             }
             let value = self.eval(file, *arg, scope);
-            size += 1 + weight(&value).elements;
-            out.push(Item {
-                name: self.name_of(file, *arg),
-                value,
-            });
+            size += 1 + elements(&value);
+            let name = self.name_of(file, *arg);
+            out.push(Item { name, value });
         }
         out
     }
@@ -791,7 +881,10 @@ impl<'a> Interp<'a> {
     fn handlers(&mut self, file: FileId, args: &[Node<'a>], scope: ScopeId) -> Vec<Item<'a>> {
         let items = self.items(file, args, scope);
         let mut out = Vec::new();
-        flatten_into(items, &mut out);
+        flatten_into(&items, &mut out);
+        if out.len() > MAX_ITEMS {
+            out.clear();
+        }
         out
     }
 
@@ -804,17 +897,6 @@ impl<'a> Interp<'a> {
         self.depth += 1;
         let value = self.eval_inner(file, node, scope);
         self.depth -= 1;
-        if matches!(&value, Value::Str(s) if s.len() > MAX_STRING) {
-            return Value::Unknown;
-        }
-        // Every copy of a value passes through here, so this bounds what is held.
-        let cost = weight(&value);
-        self.copied = self
-            .copied
-            .saturating_add(cost.bytes + cost.elements * size_of::<Item<'_>>());
-        if self.copied > MAX_COPIED_BYTES {
-            return Value::Unknown;
-        }
         value
     }
 
@@ -823,16 +905,24 @@ impl<'a> Interp<'a> {
         match node.kind() {
             "identifier" => self.lookup(scope, self.text(file, node)),
             "this" => self.scopes[scope].this.map_or(Value::Unknown, Value::Obj),
-            "string" => self
-                .source_string(file, node)
-                .map_or(Value::Unknown, Value::Str),
+            "string" => match self.source_string(file, node) {
+                Some(text) => self.string(&text),
+                None => Value::Unknown,
+            },
             "template_string" => {
                 let mut out = String::new();
                 let mut at = node.start_byte() + 1;
-                let source = &self.files[file].source;
-                for part in named(node) {
+                let files: &'a [SourceFile] = self.files;
+                let source = &files[file].source;
+                let parts = named(node);
+                self.work(parts.len());
+                for part in parts {
                     if part.kind() == "template_substitution" {
-                        out.push_str(source.get(at..part.start_byte()).unwrap_or_default());
+                        let before = source.get(at..part.start_byte()).unwrap_or_default();
+                        if out.len() + before.len() > MAX_STRING {
+                            return Value::Unknown;
+                        }
+                        out.push_str(before);
                         at = part.end_byte();
                         let Some(inner) = named(part).first().copied() else {
                             return Value::Unknown;
@@ -844,27 +934,35 @@ impl<'a> Interp<'a> {
                     }
                 }
                 let end = node.end_byte().saturating_sub(1).max(at);
-                out.push_str(source.get(at..end).unwrap_or_default());
-                Value::Str(out)
+                let rest = source.get(at..end).unwrap_or_default();
+                if out.len() + rest.len() > MAX_STRING {
+                    return Value::Unknown;
+                }
+                out.push_str(rest);
+                self.string(&out)
             }
             "array" => {
                 let children = named(node);
-                array(self.items(file, &children, scope))
+                let items = self.items(file, &children, scope);
+                self.array(items)
             }
             "object" => {
-                let mut map = BTreeMap::new();
-                for part in named(node) {
+                let object = Value::Obj(self.add(Object::Plain(BTreeMap::new())));
+                let parts = named(node);
+                self.work(parts.len());
+                for part in parts {
                     match part.kind() {
                         "pair" => {
                             if let (Some(k), Some(v)) = (field(part, "key"), field(part, "value")) {
-                                let key = self.text(file, k).trim_matches(['"', '\'']).to_owned();
+                                let key = self.text(file, k).trim_matches(['"', '\'']);
                                 let value = self.eval(file, v, scope);
-                                map.insert(key, value);
+                                self.set_property(&object, key, value);
                             }
                         }
                         "shorthand_property_identifier" => {
                             let name = self.text(file, part);
-                            map.insert(name.to_owned(), self.lookup(scope, name));
+                            let value = self.lookup(scope, name);
+                            self.set_property(&object, name, value);
                         }
                         "method_definition" => {
                             if let Some(name) = field(part, "name") {
@@ -874,21 +972,26 @@ impl<'a> Interp<'a> {
                                     scope,
                                     this: None,
                                 };
-                                map.insert(self.text(file, name).to_owned(), Value::Func(func));
+                                self.set_property(
+                                    &object,
+                                    self.text(file, name),
+                                    Value::Func(func),
+                                );
                             }
                         }
                         "spread_element" => {
                             if let Some(inner) = named(part).first()
                                 && let Value::Obj(id) = self.eval(file, *inner, scope)
-                                && let Object::Plain(other) = &self.objects[id]
                             {
-                                map.extend(other.clone());
+                                for (key, value) in self.entries(id) {
+                                    self.set_property(&object, key, value);
+                                }
                             }
                         }
                         _ => {}
                     }
                 }
-                Value::Obj(self.add(Object::Plain(map)))
+                object
             }
             kind if is_function_kind(kind) => Value::Func(Func {
                 file,
@@ -968,7 +1071,9 @@ impl<'a> Interp<'a> {
                 let left = self.eval(file, left, scope);
                 let right = self.eval(file, right, scope);
                 match (op.kind(), left, right) {
-                    ("+", Value::Str(a), Value::Str(b)) => Value::Str(a + &b),
+                    ("+", Value::Str(a), Value::Str(b)) if a.len() + b.len() <= MAX_STRING => {
+                        self.string(&format!("{a}{b}"))
+                    }
                     ("||" | "??", Value::Unknown, b) => b,
                     ("||" | "??", a, _) => a,
                     ("&&", _, b) => b,
@@ -1020,6 +1125,7 @@ impl<'a> Interp<'a> {
             return Value::Unknown; // tagged template
         }
         let args = named(arguments);
+        self.work(args.len());
         let callee = unwrap_expr(callee);
 
         if callee.kind() == "import"
@@ -1061,18 +1167,18 @@ impl<'a> Interp<'a> {
                     };
                     return Value::Func(Func { this, ..f });
                 }
-                Value::Array(items) if matches!(method, "forEach" | "map") => {
+                Value::Array(list) if matches!(method, "forEach" | "map") => {
                     let Some(callback) = args.first() else {
                         return Value::Unknown;
                     };
                     let mut results = Vec::new();
                     if let Value::Func(f) = self.eval(file, *callback, scope) {
-                        for item in items.into_iter().take(100) {
-                            let value = self.invoke(f, vec![item]);
+                        for item in list.items.iter().take(100) {
+                            let value = self.invoke(f, vec![item.clone()]);
                             results.push(Item { name: None, value });
                         }
                     }
-                    return array(results);
+                    return self.array(results);
                 }
                 Value::Class(class) => {
                     let target = self.static_member(class, method);
@@ -1099,7 +1205,7 @@ impl<'a> Interp<'a> {
         scope: ScopeId,
     ) -> Value<'a> {
         if let Value::Package(p) = &target {
-            if p == "express" || p == "express.default" {
+            if matches!(&**p, "express" | "express.default") {
                 return self.new_router(file, true);
             }
             if is_router_factory(p) {
@@ -1127,18 +1233,17 @@ impl<'a> Interp<'a> {
         if handed.is_empty() {
             return result;
         }
-        match result {
-            Value::Func(f) => {
-                Value::Wrapped(std::iter::once(f).chain(handed).take(MAX_WRAPPED).collect())
-            }
-            Value::Wrapped(mut fs) => {
-                fs.extend(handed);
-                fs.truncate(MAX_WRAPPED);
-                Value::Wrapped(fs)
-            }
-            Value::Unknown => Value::Wrapped(handed.into_iter().take(MAX_WRAPPED).collect()),
-            other => other,
+        let funcs: Vec<Func<'a>> = match result {
+            Value::Func(f) => std::iter::once(f).chain(handed).collect(),
+            Value::Wrapped(fs) => fs.iter().copied().chain(handed).collect(),
+            Value::Unknown => handed,
+            other => return other,
+        };
+        let funcs: Vec<Func<'a>> = funcs.into_iter().take(MAX_WRAPPED).collect();
+        if !self.charge(funcs.len() * size_of::<Func<'_>>()) {
+            return Value::Unknown;
         }
+        Value::Wrapped(funcs.into())
     }
 
     pub fn invoke(&mut self, func: Func<'a>, args: Vec<Item<'a>>) -> Value<'a> {
@@ -1150,6 +1255,7 @@ impl<'a> Interp<'a> {
         self.invoked.insert(key_of(&func));
         let scope = self.new_scope(Some(func.scope), func.this);
         let patterns = param_patterns(func.node);
+        self.work(patterns.len());
         for (i, pattern) in patterns.iter().enumerate() {
             let value = args.get(i).map_or(Value::Unknown, |a| a.value.clone());
             self.bind(func.file, *pattern, value, scope);
@@ -1174,7 +1280,9 @@ impl<'a> Interp<'a> {
         let Some(body) = field(class.node, "body") else {
             return Value::Unknown;
         };
-        for member in named(body) {
+        let members = named(body);
+        self.work(members.len());
+        for member in members {
             let is_static = member
                 .children(&mut member.walk())
                 .any(|c| c.kind() == "static");
@@ -1207,6 +1315,7 @@ impl<'a> Interp<'a> {
         let scope = self.new_scope(Some(class.scope), Some(id));
         let mut constructor = None;
         let members = named(body);
+        self.work(members.len());
         for member in &members {
             if member.kind() == "method_definition"
                 && let Some(name) = field(*member, "name")
@@ -1255,18 +1364,21 @@ impl<'a> Interp<'a> {
         this
     }
 
-    fn paths(&self, value: &Value<'a>) -> Option<Vec<String>> {
-        match value {
-            Value::Str(s) => Some(vec![s.clone()]),
-            Value::Array(items) if !items.is_empty() => items
-                .iter()
-                .map(|i| match &i.value {
-                    Value::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect(),
+    fn paths(&mut self, value: &Value<'a>) -> Option<Vec<String>> {
+        let path = |value: &Value<'a>| match value {
+            Value::Str(s) if s.len() <= MAX_PATH => Some(s.to_string()),
             _ => None,
-        }
+        };
+        let paths: Vec<String> = match value {
+            Value::Array(list) if (1..=MAX_PATHS).contains(&list.items.len()) => list
+                .items
+                .iter()
+                .map(|i| path(&i.value))
+                .collect::<Option<_>>()?,
+            other => vec![path(other)?],
+        };
+        self.charge(paths.iter().map(String::len).sum())
+            .then_some(paths)
     }
 
     fn router_call(
@@ -1286,11 +1398,12 @@ impl<'a> Interp<'a> {
                 let value = self.eval(file, *first, scope);
                 let (paths, rest) = match self.paths(&value) {
                     Some(paths) => (paths, &args[1..]),
-                    // A path we cannot compute: everything below it is unknown.
-                    None if matches!(
-                        unwrap_expr(*first).kind(),
-                        "string" | "template_string" | "binary_expression" | "regex"
-                    ) =>
+                    // A path we cannot use: everything below it is unknown.
+                    None if holds_text(&value)
+                        || matches!(
+                            unwrap_expr(*first).kind(),
+                            "string" | "template_string" | "binary_expression" | "regex"
+                        ) =>
                     {
                         return Value::Obj(router);
                     }
@@ -1364,6 +1477,11 @@ impl<'a> Interp<'a> {
             None => ALL_EXPANDS_TO.to_vec(),
         };
         for method in methods {
+            let size =
+                paths.iter().map(String::len).sum::<usize>() + items.len() * size_of::<Item<'_>>();
+            if !self.charge(size) {
+                return;
+            }
             self.push_layer(
                 router,
                 Layer::Route {
@@ -1381,17 +1499,17 @@ impl<'a> Interp<'a> {
     pub fn run_uncalled_factories(&mut self) {
         let modules: Vec<ObjId> = self.modules.values().copied().collect();
         let mut pending = Vec::new();
+        let mut seen = HashSet::new();
         for module in modules {
             let exports = self.property(&Value::Obj(module), "exports");
             let mut values = vec![exports.clone()];
-            if let Value::Obj(id) = exports
-                && let Object::Plain(map) = &self.objects[id]
-            {
-                values.extend(map.values().cloned());
+            if let Value::Obj(id) = exports {
+                values.extend(self.entries(id).into_iter().map(|(_, value)| value));
             }
             for value in values {
                 if let Value::Func(f) = value
                     && !self.invoked.contains(&key_of(&f))
+                    && seen.insert(key_of(&f))
                     && self.text(f.file, f.node).contains("express()")
                 {
                     pending.push(f);
@@ -1424,54 +1542,27 @@ fn is_router_factory(package: &str) -> bool {
     )
 }
 
-/// What a value costs to copy or walk. Cheap, because every array is bounded.
-#[derive(Default)]
-struct Weight {
-    elements: usize,
-    depth: usize,
-    bytes: usize,
-}
-
-fn weight(value: &Value<'_>) -> Weight {
+/// How many elements a value holds, nested ones included.
+fn elements(value: &Value<'_>) -> usize {
     match value {
-        Value::Str(s) | Value::Package(s) => Weight {
-            bytes: s.len(),
-            ..Weight::default()
-        },
-        Value::Array(items) => items.iter().fold(
-            Weight {
-                depth: 1,
-                ..Weight::default()
-            },
-            |total, item| {
-                let inner = weight(&item.value);
-                Weight {
-                    elements: total.elements + 1 + inner.elements,
-                    depth: total.depth.max(inner.depth + 1),
-                    bytes: total.bytes + inner.bytes + item.name.as_ref().map_or(0, String::len),
-                }
-            },
-        ),
-        _ => Weight::default(),
+        Value::Array(list) => list.elements,
+        _ => 0,
     }
 }
 
-/// The only way to make an array value, so copying or walking one stays cheap.
-fn array(items: Vec<Item<'_>>) -> Value<'_> {
-    let value = Value::Array(items);
-    let cost = weight(&value);
-    if cost.elements > MAX_ARRAY || cost.depth > MAX_ARRAY_DEPTH || cost.bytes > MAX_ARRAY_BYTES {
-        Value::Unknown
-    } else {
-        value
+fn holds_text(value: &Value<'_>) -> bool {
+    match value {
+        Value::Str(_) => true,
+        Value::Array(list) => list.items.iter().any(|i| matches!(i.value, Value::Str(_))),
+        _ => false,
     }
 }
 
-fn flatten_into<'a>(items: Vec<Item<'a>>, out: &mut Vec<Item<'a>>) {
+fn flatten_into<'a>(items: &[Item<'a>], out: &mut Vec<Item<'a>>) {
     for item in items {
-        match item.value {
-            Value::Array(inner) => flatten_into(inner, out),
-            _ => out.push(item),
+        match &item.value {
+            Value::Array(inner) => flatten_into(&inner.items, out),
+            _ => out.push(item.clone()),
         }
     }
 }

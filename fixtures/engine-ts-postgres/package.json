@@ -1,0 +1,10 @@
+{
+  "name": "engine-ts-postgres",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Test fixture for Proofcell's engine: a small TypeScript Express app on Postgres.",
+  "type": "module",
+  "scripts": { "start": "tsx src/server.ts" },
+  "dependencies": { "express": "^5.1.0", "pg": "^8.16.0" },
+  "devDependencies": { "tsx": "^4.20.0", "@types/express": "^5.0.0", "@types/pg": "^8.15.0" }
+}

@@ -2,22 +2,28 @@
 
 Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `DECISIONS.md` for why.
 
-## Done
-- Contracts, shared types, guard, JS parsing crate (`pc-core`, `pc-js`).
-- `pc-store`, `pc-server`: API with session token, run lifecycle, reports, import, kill switch.
-- `pc-analyzer` merged. `pc-scanners` first slice merged: white-box scan is exact on both fixtures through the API;
-  dynamic SQL injection and authorization matrix pass their own Docker tests.
-- `scripts/e2e.mjs`: full run over both fixtures (needs the sandbox).
+**Stopped on 2026-12-22 about 23:36 because the usage limit was reached.** To continue: read this file,
+check the three `claude/*` branches for newer commits, then go on with "Next".
 
-## In progress (linked sessions, each on its own branch and worktree)
-- `claude/engine-ac21cc`: `pc-sandbox`
-- `claude/scanners-78d664`: remaining detectors, fixture routes, Semgrep
-- `claude/ui-51aae2`: `ui/` (its mock server uses port 7879)
+## Done
+- `pc-core`, `pc-js`, `pc-store`, `pc-server` (API with session token, run lifecycle, reports, import, kill switch), `pc-analyzer`.
+- `pc-scanners` first slice: SQL injection, authorization matrix, white-box taint scan.
+- `pc-sandbox` merged from a WIP commit and connected (`crates/pc-server/src/real.rs` is the full adapter).
+- UI core merged; checked in a browser against the real server before the sandbox was merged.
+- `node scripts/e2e.mjs "GET /users/search"`: full sandboxed run on both fixtures.
+
+## Open branches (linked sessions, may have uncommitted work in `.claude/worktrees/`)
+- `claude/engine-ac21cc`: verifying `pc-sandbox` with Docker tests, database services
+- `claude/scanners-78d664`: other detectors, fixture routes, `reproduces()` (still a stub), Semgrep, and five
+  review fixes including the change to `run_static -> StaticScan` (server must adapt: `inconclusive` when files were skipped)
+- `claude/ui-51aae2`: result, findings, history and audit screens are committed there (7004d20, 843eb66) but NOT merged; seven visual fixes requested
 
 ## Next
-- When `pc-sandbox` lands: merge, replace the four refusing sandbox methods in `crates/pc-server/src/real.rs`
-  with calls to `pc_sandbox` (`docker_version`, `Sandbox::start`, `destroy`, `cleanup_orphans`), run `node scripts/e2e.mjs`.
-- Browser QA, review cycles, security review, then extras (SBOM and CVE check, FastAPI), `MORNING_REPORT.md`.
+1. `cleanup_orphans` removes everything labelled `proofcell=1`, so starting one server kills the sandboxes of any
+   other instance, including the engine's Docker tests. Label sandboxes with the instance (data folder) and sweep only those.
+2. Merge the UI and scanner branches, run `node scripts/e2e.mjs` on all endpoints, then browser QA with live runs.
+3. Review and security review cycles, `start.ps1` from a clean start, extras, `MORNING_REPORT.md`.
 
 ## Broken or unverified
-- No sandboxed run through the server yet. `start.ps1` has not been run.
+- Only one endpoint per fixture has had a full run. Canary, injection other than SQL and other suites are mostly missing.
+- The isolation tests of `pc-sandbox` were not verified by the lead. `start.ps1` has not been run.

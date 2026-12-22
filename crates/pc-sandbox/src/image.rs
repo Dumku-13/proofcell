@@ -1,0 +1,400 @@
+//! The app image. Dependencies are installed here, with network access, from an
+//! in-memory build context: no folder of the host is ever mounted.
+
+use crate::docker::{LABEL, NODE_IMAGE};
+use anyhow::{Context, Result, bail, ensure};
+use bollard::Docker;
+use bollard::query_parameters::{BuildImageOptionsBuilder, InspectImageOptions};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use pc_core::{BuildPlan, EventSink};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
+
+const TSX_VERSION: &str = "4.23.16";
+const MAX_CONTEXT_BYTES: usize = 200 * 1024 * 1024;
+const LOCKFILES: [&str; 3] = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock"];
+/// Parts of `package.json` that change how modules load or what gets installed.
+const KEPT_KEYS: [&str; 5] = ["name", "version", "type", "imports", "overrides"];
+
+pub(crate) struct Context_ {
+    pub tar: Vec<u8>,
+    pub tag: String,
+    /// Needs the TypeScript loader.
+    pub typescript: bool,
+}
+
+/// A path from the plan that is safe to copy: relative and inside the project.
+fn checked(path: &str) -> Result<PathBuf> {
+    let path_buf = PathBuf::from(path);
+    ensure!(
+        !path.is_empty()
+            && path_buf
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
+        "refusing to copy {path:?}: not a plain relative path"
+    );
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    ensure!(
+        !(name.starts_with(".env")
+            || name.ends_with(".pem")
+            || name.ends_with(".key")
+            || name == ".npmrc"),
+        "refusing to copy {path:?}: it looks like a secret"
+    );
+    Ok(path_buf)
+}
+
+fn read_inside(root: &Path, canonical_root: &Path, path: &str) -> Result<Vec<u8>> {
+    let relative = checked(path)?;
+    let full = root
+        .join(relative)
+        .canonicalize()
+        .with_context(|| format!("{path} is missing from the project"))?;
+    ensure!(
+        full.starts_with(canonical_root) && full.is_file(),
+        "refusing to copy {path:?}: it leads outside the project"
+    );
+    // A link must not stand in for a secret file.
+    if let Some(real) = pc_js::relative(canonical_root, &full) {
+        checked(&real)?;
+    }
+    std::fs::read(full).with_context(|| format!("read {path}"))
+}
+
+fn is_typescript(path: &str) -> bool {
+    [".ts", ".tsx", ".mts", ".cts", ".jsx"]
+        .iter()
+        .any(|e| path.ends_with(e))
+}
+
+/// An empty router in the module syntax the original file used.
+fn stub_for(root: &Path, path: &str) -> Result<String> {
+    let esm = if path.ends_with(".mjs") || path.ends_with(".mts") {
+        true
+    } else if path.ends_with(".cjs") || path.ends_with(".cts") {
+        false
+    } else {
+        let file = pc_js::parse_file(root, path)?;
+        let program = file.root();
+        program
+            .named_children(&mut program.walk())
+            .any(|c| matches!(c.kind(), "import_statement" | "export_statement"))
+    };
+    Ok(if esm {
+        "import express from \"express\";\nexport default express.Router();\n".to_owned()
+    } else {
+        "module.exports = require(\"express\").Router();\n".to_owned()
+    })
+}
+
+/// `package.json` with only what this endpoint needs.
+fn reduced_manifest(
+    original: &serde_json::Value,
+    packages: &[String],
+    sink: &dyn EventSink,
+) -> serde_json::Value {
+    let mut manifest = serde_json::Map::new();
+    for key in KEPT_KEYS {
+        if let Some(value) = original.get(key) {
+            manifest.insert(key.to_owned(), value.clone());
+        }
+    }
+    let mut dependencies = serde_json::Map::new();
+    for package in packages {
+        let version = ["dependencies", "devDependencies", "optionalDependencies"]
+            .iter()
+            .find_map(|table| original.get(table)?.get(package));
+        match version {
+            Some(version) => {
+                dependencies.insert(package.clone(), version.clone());
+            }
+            None => sink.log(
+                "build",
+                &format!("{package} is not declared in package.json, so it is not installed"),
+            ),
+        }
+    }
+    manifest.insert("private".to_owned(), true.into());
+    manifest.insert("dependencies".to_owned(), dependencies.into());
+    manifest.into()
+}
+
+/// Packages that would need an install script, which we do not run.
+fn warn_about_scripts(lock: &[u8], packages: &[String], sink: &dyn EventSink) {
+    let Ok(lock) = serde_json::from_slice::<serde_json::Value>(lock) else {
+        return;
+    };
+    for package in packages {
+        let entry = lock
+            .get("packages")
+            .and_then(|p| p.get(format!("node_modules/{package}")));
+        if entry.and_then(|e| e.get("hasInstallScript")) == Some(&true.into()) {
+            sink.log(
+                "build",
+                &format!("warning: {package} has an install script; it is not run, so {package} may fail at run time"),
+            );
+        }
+    }
+}
+
+fn dockerfile(typescript: bool, has_dependencies: bool) -> String {
+    let mut lines = vec![
+        format!("FROM {NODE_IMAGE}"),
+        format!("LABEL {LABEL}=1"),
+        "ENV NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false"
+            .to_owned(),
+    ];
+    if typescript {
+        lines.push("WORKDIR /pc-tools".to_owned());
+        lines.push(format!(
+            "RUN npm install --ignore-scripts tsx@{TSX_VERSION}"
+        ));
+    }
+    lines.push("WORKDIR /app".to_owned());
+    lines.push("COPY deps/ ./".to_owned());
+    if has_dependencies {
+        lines.push("RUN npm install --ignore-scripts --omit=dev".to_owned());
+    }
+    lines.push("COPY app/ ./".to_owned());
+    lines.push("COPY pc/ /pc/".to_owned());
+    lines.push("USER node".to_owned());
+    lines.join("\n") + "\n"
+}
+
+pub(crate) fn context(
+    root: &Path,
+    plan: &BuildPlan,
+    preload: &str,
+    sink: &dyn EventSink,
+) -> Result<Context_> {
+    let canonical_root = root
+        .canonicalize()
+        .with_context(|| format!("no project folder at {}", root.display()))?;
+    let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
+    for path in &plan.files {
+        // Our own manifest replaces the root one; installs never come from the project.
+        if path == "package.json"
+            || LOCKFILES.contains(&path.as_str())
+            || path.split('/').any(|p| p == "node_modules")
+        {
+            continue;
+        }
+        let data = read_inside(root, &canonical_root, path)?;
+        entries.insert(format!("app/{path}"), data);
+    }
+    for path in &plan.stub_modules {
+        checked(path)?;
+        entries.insert(format!("app/{path}"), stub_for(root, path)?.into_bytes());
+    }
+    let entry = checked(&plan.entry)?;
+    ensure!(
+        entries.contains_key(&format!("app/{}", plan.entry)),
+        "the entry file {} is not among the planned files",
+        entry.display()
+    );
+
+    let original: serde_json::Value = match std::fs::read(root.join("package.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("package.json")?,
+        Err(_) => serde_json::json!({}),
+    };
+    let manifest = reduced_manifest(&original, &plan.packages, sink);
+    let has_dependencies = manifest["dependencies"]
+        .as_object()
+        .is_some_and(|d| !d.is_empty());
+    let text = serde_json::to_vec_pretty(&manifest)?;
+    entries.insert("deps/package.json".to_owned(), text);
+
+    let mut locked = false;
+    for name in LOCKFILES {
+        if root.join(name).is_file() {
+            let lock = read_inside(root, &canonical_root, name)?;
+            if name != "yarn.lock" {
+                warn_about_scripts(&lock, &plan.packages, sink);
+            }
+            entries.insert(format!("deps/{name}"), lock);
+            locked = true;
+        }
+    }
+    if has_dependencies && !locked {
+        sink.log(
+            "build",
+            "warning: no npm or yarn lockfile, so versions come from the ranges in package.json",
+        );
+    }
+
+    entries.insert("pc/preload.cjs".to_owned(), preload.as_bytes().to_vec());
+    let typescript = plan.files.iter().any(|f| is_typescript(f));
+    entries.insert(
+        "Dockerfile".to_owned(),
+        dockerfile(typescript, has_dependencies).into_bytes(),
+    );
+
+    let size: usize = entries.values().map(Vec::len).sum();
+    if size > MAX_CONTEXT_BYTES {
+        bail!("the files for this sandbox are {size} bytes, over the {MAX_CONTEXT_BYTES} limit");
+    }
+
+    // Fixed metadata, so equal content gives an equal archive and a reused image.
+    let mut tar = tar::Builder::new(Vec::new());
+    for (path, data) in &entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        tar.append_data(&mut header, path, data.as_slice())?;
+    }
+    let tar = tar.into_inner()?;
+    let hash: String = Sha256::digest(&tar)
+        .iter()
+        .take(10)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(Context_ {
+        tar,
+        tag: format!("proofcell-app:{hash}"),
+        typescript,
+    })
+}
+
+/// Builds the image unless one with the same content already exists.
+pub(crate) async fn build(docker: &Docker, context: Context_, sink: &dyn EventSink) -> Result<()> {
+    if docker
+        .inspect_image(&context.tag, None::<InspectImageOptions>)
+        .await
+        .is_ok()
+    {
+        sink.log(
+            "build",
+            "nothing changed: reusing the image from an earlier run",
+        );
+        return Ok(());
+    }
+    let labels = HashMap::from([(LABEL, "1")]);
+    let options = BuildImageOptionsBuilder::default()
+        .dockerfile("Dockerfile")
+        .t(&context.tag)
+        .labels(&labels)
+        .rm(true)
+        .forcerm(true)
+        .build();
+    let body = bollard::body_full(Bytes::from(context.tar));
+    let mut stream = docker.build_image(options, None, Some(body));
+    let mut recent: Vec<String> = Vec::new();
+    while let Some(step) = stream.next().await {
+        let step =
+            step.map_err(|e| anyhow::anyhow!("image build failed: {e}\n{}", recent.join("\n")))?;
+        if let Some(error) = step.error_detail.and_then(|e| e.message) {
+            bail!("image build failed: {error}\n{}", recent.join("\n"));
+        }
+        for line in step.stream.iter().flat_map(|s| s.lines()) {
+            if !line.trim().is_empty() {
+                sink.log("build", line);
+                recent.push(line.to_owned());
+                if recent.len() > 20 {
+                    recent.remove(0);
+                }
+            }
+        }
+    }
+    docker
+        .inspect_image(&context.tag, None::<InspectImageOptions>)
+        .await
+        .context("the build finished without producing the image")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pc_core::MemorySink;
+
+    fn plan(files: &[&str]) -> BuildPlan {
+        BuildPlan {
+            entry: "server.js".into(),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            packages: vec!["express".into(), "ghost".into()],
+            ..Default::default()
+        }
+    }
+
+    fn entries(tar: &[u8]) -> BTreeMap<String, String> {
+        use std::io::Read;
+        tar::Archive::new(tar)
+            .entries()
+            .unwrap()
+            .map(|e| {
+                let mut e = e.unwrap();
+                let path = e.path().unwrap().to_string_lossy().replace('\\', "/");
+                let mut text = String::new();
+                e.read_to_string(&mut text).unwrap();
+                (path, text)
+            })
+            .collect()
+    }
+
+    fn project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            (
+                "package.json",
+                r#"{"type":"commonjs","scripts":{"postinstall":"evil"},"dependencies":{"express":"^5","other":"1"}}"#,
+            ),
+            ("server.js", "require('express')"),
+            ("cjs.js", "const x = 1; module.exports = x;"),
+            ("esm.ts", "import a from 'b'; export default a;"),
+            (".env", "SECRET=1"),
+        ] {
+            std::fs::write(dir.path().join(path), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn context_holds_only_the_plan_with_a_reduced_manifest_and_stubs() {
+        let dir = project();
+        let mut wanted = plan(&["server.js"]);
+        wanted.stub_modules = vec!["cjs.js".into(), "esm.ts".into()];
+        let sink = MemorySink::default();
+        let built = context(dir.path(), &wanted, "// preload", &sink).unwrap();
+        let files = entries(&built.tar);
+        assert_eq!(
+            files.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "Dockerfile",
+                "app/cjs.js",
+                "app/esm.ts",
+                "app/server.js",
+                "deps/package.json",
+                "pc/preload.cjs",
+            ]
+        );
+        assert!(files["app/cjs.js"].starts_with("module.exports"));
+        assert!(files["app/esm.ts"].starts_with("import express"));
+        let manifest = &files["deps/package.json"];
+        assert!(manifest.contains("express") && !manifest.contains("other"));
+        assert!(!manifest.contains("postinstall"));
+        assert!(files["Dockerfile"].contains("--ignore-scripts"));
+        assert!(
+            sink.events()
+                .iter()
+                .any(|(_, data)| data.to_string().contains("ghost is not declared"))
+        );
+        // Same input, same image.
+        let again = context(dir.path(), &wanted, "// preload", &sink).unwrap();
+        assert_eq!(built.tag, again.tag);
+    }
+
+    #[test]
+    fn refuses_secrets_and_paths_outside_the_project() {
+        let dir = project();
+        for bad in [".env", "../x.js", "/etc/passwd", "server.js/../../x"] {
+            let wanted = plan(&["server.js", bad]);
+            let result = context(dir.path(), &wanted, "", &pc_core::NullSink);
+            assert!(result.is_err(), "{bad} was accepted");
+        }
+    }
+}

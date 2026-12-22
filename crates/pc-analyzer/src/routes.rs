@@ -1,9 +1,21 @@
 //! Turns the registered layers into endpoints with full paths and middleware.
 
-use crate::interp::{FileId, Func, Interp, Item, Layer, ObjId, Object, Value, param_patterns};
+use crate::interp::{
+    FileId, Func, Interp, Item, Layer, MAX_PATH, ObjId, Object, Value, param_patterns,
+};
 use crate::params;
 use pc_core::{Endpoint, Param, ParamLocation};
 use std::collections::{BTreeSet, HashMap};
+
+// Limits that keep generated or hostile route tables from costing too much.
+const MAX_ROUTES: usize = 2_000;
+const MAX_MIDDLEWARES: usize = 64;
+/// Middleware and mounts remembered within one router.
+const MAX_LOCAL: usize = 256;
+/// Layer paths and remembered middleware looked at while flattening.
+const MAX_WALK: usize = 5_000_000;
+/// Syntax nodes read while looking for request inputs.
+const MAX_SCANNED: usize = 5_000_000;
 
 /// An endpoint plus what the planner needs to know about how it is reached.
 pub(crate) struct Route {
@@ -20,6 +32,9 @@ struct Walk<'i, 'a> {
     routes: Vec<Route>,
     index: HashMap<String, usize>,
     visits: u32,
+    work: usize,
+    /// Syntax nodes that may still be read for request inputs.
+    scan: usize,
 }
 
 #[derive(Clone)]
@@ -36,6 +51,8 @@ pub(crate) fn flatten(interp: &Interp<'_>) -> Vec<Route> {
         routes: Vec::new(),
         index: HashMap::new(),
         visits: 0,
+        work: 0,
+        scan: MAX_SCANNED,
     };
     for (id, object) in interp.objects.iter().enumerate() {
         if let Object::Router(r) = object
@@ -119,10 +136,18 @@ impl<'a> Walk<'_, 'a> {
         let mut local: Vec<Mw<'a>> = Vec::new();
         let mut local_files: Vec<(String, FileId)> = Vec::new();
 
+        if prefix.len() > MAX_PATH {
+            visiting.pop();
+            return;
+        }
         for layer in &router.layers {
             match layer {
                 Layer::Use { paths, items, file } => {
                     for path in paths {
+                        self.work += 1 + local.len() + local_files.len();
+                        if self.work > MAX_WALK {
+                            break;
+                        }
                         let mut here: Vec<Item<'a>> = Vec::new();
                         for item in items {
                             let child = match item.value {
@@ -140,6 +165,7 @@ impl<'a> Walk<'_, 'a> {
                                         .map(|m| m.item.clone()),
                                 );
                                 passed.extend(here.iter().cloned());
+                                passed.truncate(MAX_MIDDLEWARES);
                                 let mut chain = chain.clone();
                                 chain.insert(*file);
                                 chain.extend(
@@ -159,7 +185,10 @@ impl<'a> Walk<'_, 'a> {
                                 here.push(item.clone());
                             }
                         }
-                        local_files.push((path.clone(), *file));
+                        if local_files.len() < MAX_LOCAL {
+                            local_files.push((path.clone(), *file));
+                        }
+                        here.truncate(MAX_LOCAL.saturating_sub(local.len()));
                         local.extend(here.into_iter().map(|item| Mw {
                             item,
                             path: path.clone(),
@@ -177,6 +206,10 @@ impl<'a> Walk<'_, 'a> {
                         let Some((handler, own)) = items.split_last() else {
                             continue;
                         };
+                        self.work += 1 + local.len() + local_files.len();
+                        if self.work > MAX_WALK {
+                            break;
+                        }
                         let mut middlewares: Vec<Item<'a>> = inherited.to_vec();
                         middlewares.extend(
                             local
@@ -185,6 +218,7 @@ impl<'a> Walk<'_, 'a> {
                                 .map(|m| m.item.clone()),
                         );
                         middlewares.extend(own.iter().cloned());
+                        middlewares.truncate(MAX_MIDDLEWARES);
                         let mut chain = chain.clone();
                         chain.insert(*file);
                         chain.extend(
@@ -219,7 +253,10 @@ impl<'a> Walk<'_, 'a> {
     ) {
         let endpoint_id = format!("{method} {path}");
         // Express runs the first registration that answers.
-        if self.index.contains_key(&endpoint_id) || self.routes.len() >= 2_000 {
+        if path.len() > MAX_PATH
+            || self.index.contains_key(&endpoint_id)
+            || self.routes.len() >= MAX_ROUTES
+        {
             return;
         }
         let path_file = self.interp.files[file].path.clone();
@@ -230,7 +267,7 @@ impl<'a> Walk<'_, 'a> {
             .collect();
         for func in funcs {
             chain_files.insert(func.file);
-            params::collect(self.interp, func, &mut read);
+            params::collect(self.interp, func, &mut read, &mut self.scan);
         }
 
         let mut all: Vec<Param> = path_params(path)
@@ -260,10 +297,10 @@ impl<'a> Walk<'_, 'a> {
                 path: path.to_owned(),
                 file: path_file,
                 line,
-                handler: handler.name.clone(),
+                handler: handler.name.as_deref().map(str::to_owned),
                 middlewares: middlewares
                     .iter()
-                    .map(|m| m.name.clone().unwrap_or_else(|| "inline".to_owned()))
+                    .map(|m| m.name.as_deref().unwrap_or("inline").to_owned())
                     .collect(),
                 params: all,
             },

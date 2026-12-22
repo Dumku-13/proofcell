@@ -385,6 +385,7 @@ async fn scan_files(
     let files: Vec<&str> = graph
         .nodes
         .iter()
+        .filter(|n| n.status == pc_core::NodeStatus::Real)
         .filter_map(|n| n.file.as_deref())
         .collect();
     let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);

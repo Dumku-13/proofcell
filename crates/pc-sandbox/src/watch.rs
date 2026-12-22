@@ -1,0 +1,197 @@
+//! Follows the running app: its output, its resource use, and whether it dies.
+
+use crate::gateway::lock;
+use bollard::Docker;
+use bollard::query_parameters::{LogsOptionsBuilder, StatsOptionsBuilder, WaitContainerOptions};
+use futures_util::StreamExt;
+use pc_core::{EventKind, EventSink, SandboxMetrics};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
+
+const MAX_BUFFERED_LINES: usize = 5_000;
+const MAX_LINE_BYTES: usize = 4 * 1024;
+/// A chatty app must not flood the event stream.
+const MAX_LOG_EVENTS: usize = 2_000;
+const METRICS_EVERY: Duration = Duration::from_millis(1_900);
+
+#[derive(Default)]
+struct Lines {
+    buffer: VecDeque<String>,
+    reported: usize,
+    partial: Vec<u8>,
+}
+
+impl Lines {
+    fn feed(&mut self, bytes: &[u8], sink: &dyn EventSink) {
+        for piece in bytes.split_inclusive(|b| *b == b'\n') {
+            let room = MAX_LINE_BYTES.saturating_sub(self.partial.len());
+            self.partial
+                .extend_from_slice(&piece[..piece.len().min(room)]);
+            if piece.ends_with(b"\n") {
+                self.finish(sink);
+            }
+        }
+    }
+
+    fn finish(&mut self, sink: &dyn EventSink) {
+        let line = String::from_utf8_lossy(&self.partial).trim_end().to_owned();
+        self.partial.clear();
+        if self.reported < MAX_LOG_EVENTS {
+            sink.log("app", &line);
+        } else if self.reported == MAX_LOG_EVENTS {
+            sink.log("system", "further app output is not shown");
+        }
+        self.reported += 1;
+        if self.buffer.len() == MAX_BUFFERED_LINES {
+            self.buffer.pop_front();
+        }
+        self.buffer.push_back(line);
+    }
+}
+
+pub(crate) struct Watch {
+    lines: Arc<Mutex<Lines>>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+impl Watch {
+    pub fn start(docker: Docker, container: String, sink: Arc<dyn EventSink>) -> Self {
+        let lines = Arc::new(Mutex::new(Lines::default()));
+        let tasks = vec![
+            tokio::spawn(follow_logs(
+                docker.clone(),
+                container.clone(),
+                sink.clone(),
+                lines.clone(),
+            )),
+            tokio::spawn(report_metrics(
+                docker.clone(),
+                container.clone(),
+                sink.clone(),
+            )),
+            tokio::spawn(report_exit(docker, container, sink)),
+        ];
+        Self { lines, tasks }
+    }
+
+    /// Lines written since the previous call.
+    pub fn drain(&self) -> Vec<String> {
+        lock(&self.lines).buffer.drain(..).collect()
+    }
+}
+
+async fn follow_logs(
+    docker: Docker,
+    container: String,
+    sink: Arc<dyn EventSink>,
+    lines: Arc<Mutex<Lines>>,
+) {
+    let options = LogsOptionsBuilder::default()
+        .follow(true)
+        .stdout(true)
+        .stderr(true)
+        .build();
+    let mut stream = docker.logs(&container, Some(options));
+    while let Some(Ok(chunk)) = stream.next().await {
+        lock(&lines).feed(&chunk.into_bytes(), sink.as_ref());
+    }
+    let mut lines = lock(&lines);
+    if !lines.partial.is_empty() {
+        lines.finish(sink.as_ref());
+    }
+}
+
+async fn report_metrics(docker: Docker, container: String, sink: Arc<dyn EventSink>) {
+    let options = StatsOptionsBuilder::default().stream(true).build();
+    let mut stream = docker.stats(&container, Some(options));
+    let mut last: Option<Instant> = None;
+    while let Some(Ok(stats)) = stream.next().await {
+        if last.is_some_and(|t| t.elapsed() < METRICS_EVERY) {
+            continue;
+        }
+        let pids = stats
+            .pids_stats
+            .as_ref()
+            .and_then(|p| p.current)
+            .unwrap_or_default();
+        // A stopped container reports zeros for ever.
+        if pids == 0 {
+            continue;
+        }
+        let total = |c: &Option<bollard::models::ContainerCpuStats>| {
+            c.as_ref()
+                .and_then(|c| Some((c.cpu_usage.as_ref()?.total_usage?, c.system_cpu_usage?)))
+        };
+        let cpu_percent = match (total(&stats.cpu_stats), total(&stats.precpu_stats)) {
+            (Some((cpu, system)), Some((cpu_before, system_before))) if system > system_before => {
+                let cores = stats
+                    .cpu_stats
+                    .as_ref()
+                    .and_then(|c| c.online_cpus)
+                    .unwrap_or(1);
+                cpu.saturating_sub(cpu_before) as f64 / (system - system_before) as f64
+                    * f64::from(cores)
+                    * 100.0
+            }
+            _ => 0.0,
+        };
+        let memory = stats.memory_stats.as_ref();
+        let cache = memory
+            .and_then(|m| m.stats.as_ref())
+            .and_then(|s| s.get("inactive_file").copied())
+            .unwrap_or_default();
+        let metrics = SandboxMetrics {
+            cpu_percent: (cpu_percent * 10.0).round() / 10.0,
+            memory_bytes: memory
+                .and_then(|m| m.usage)
+                .unwrap_or_default()
+                .saturating_sub(cache),
+            pids: pids as u32,
+        };
+        if let Ok(data) = serde_json::to_value(metrics) {
+            sink.emit(EventKind::Metrics, data);
+            last = Some(Instant::now());
+        }
+    }
+}
+
+async fn report_exit(docker: Docker, container: String, sink: Arc<dyn EventSink>) {
+    let mut wait = docker.wait_container(&container, None::<WaitContainerOptions>);
+    // bollard reports a non-zero exit code as an error that carries it.
+    let code = match wait.next().await {
+        Some(Ok(response)) => response.status_code,
+        Some(Err(bollard::errors::Error::DockerContainerWaitError { code, .. })) => code,
+        _ => return,
+    };
+    sink.log("system", &format!("the app stopped with exit code {code}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pc_core::MemorySink;
+
+    #[test]
+    fn splits_chunks_into_lines_and_cuts_long_ones() {
+        let sink = MemorySink::default();
+        let mut lines = Lines::default();
+        lines.feed(b"one\ntw", &sink);
+        lines.feed(b"o\n", &sink);
+        lines.feed(&vec![b'x'; 3 * MAX_LINE_BYTES], &sink);
+        lines.feed(b"\n", &sink);
+        assert_eq!(lines.buffer[0], "one");
+        assert_eq!(lines.buffer[1], "two");
+        assert_eq!(lines.buffer[2].len(), MAX_LINE_BYTES);
+        assert_eq!(sink.events().len(), 3);
+    }
+}

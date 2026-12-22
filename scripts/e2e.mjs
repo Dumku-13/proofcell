@@ -17,7 +17,8 @@ const suites = ["injection", "validation", "authentication", "authorization", "c
 const problems = [];
 const check = (ok, text) => { if (!ok) problems.push(text); return ok; };
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const leftovers = () => [docker("ps", "-aq", "--filter", "label=proofcell=1"), docker("network", "ls", "-q", "--filter", "label=proofcell=1")].join("").trim();
+// Only this run's sandbox: other Proofcell instances may be running on this machine.
+const leftovers = (id) => ["ps -aq", "network ls -q"].map((c) => docker(...c.split(" "), "--filter", `label=proofcell.sandbox=${id}`)).join("").trim();
 
 const server = spawn(exe, ["--port", port, "--data", data], { cwd: root });
 let output = "";
@@ -52,7 +53,7 @@ async function test(project, endpoint) {
   const name = `${project.name} ${endpoint.id}`;
   check(session.status === "completed", `${name}: ${session.status}: ${session.error}`);
   check(result.sandbox?.internet_access === false, `${name}: isolation was not confirmed`);
-  check(leftovers() === "", `${name}: containers or networks were left behind`);
+  check(leftovers(session.id) === "", `${name}: containers or networks were left behind`);
   const real = result.findings.filter((f) => f.severity !== "info");
   const count = (o) => result.checks.filter((c) => c.outcome === o).length;
   console.log(
