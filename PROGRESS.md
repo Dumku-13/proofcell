@@ -9,16 +9,19 @@ Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `
 - UI core merged; checked in a browser against the real server before the sandbox was merged.
 - `node scripts/e2e.mjs "GET /users/search"`: full sandboxed run on both fixtures.
 
-## Open branches (linked sessions, may have uncommitted work in `.claude/worktrees/`)
-- `claude/engine-ac21cc`: verifying `pc-sandbox` with Docker tests, database services
-- `claude/scanners-78d664`: other detectors, fixture routes, `reproduces()` (still a stub), Semgrep, and five
-  review fixes including the change to `run_static -> StaticScan` (server must adapt: `inconclusive` when files were skipped)
-- `claude/ui-51aae2`: result, findings, history and audit screens are committed there (7004d20, 843eb66) but NOT merged; seven visual fixes requested
+- UI result, findings, history and audit screens merged. Main flow checked in a browser on the real server:
+  import, pick `GET /orders/:id`, live sandboxed run, finished with the cross-user access finding.
+
+## Open branches (linked sessions, resumed 01:54 on 2026-12-23)
+- `claude/engine-ac21cc`: three failing Docker tests, robustness against crashing apps, more app shapes
+- `claude/scanners-78d664`: review fixes (`StaticScan`), remaining detectors, `reproduces()`, fixture routes, Semgrep
+- `claude/ui-51aae2`: visual fixes, live run and result screens on real data, accessibility
 
 ## Next
-1. (done) Sandboxes carry an instance label; a sweep only touches its own.
-2. Merge the UI and scanner branches, run `node scripts/e2e.mjs` on all endpoints, then browser QA with live runs.
-3. Review and security review cycles, `start.ps1` from a clean start, extras, `MORNING_REPORT.md`.
+1. Merge the branches as they commit; run `node scripts/e2e.mjs` on all endpoints after each merge.
+2. Browser QA of the result page, comparison, replay, kill switch, phone width.
+3. Review and security review cycles (commit `d98f59f` has had no automated security review),
+   `start.ps1` from a clean start, extras, `MORNING_REPORT.md`.
 
 ## Broken or unverified
 - Only one endpoint per fixture has had a full run. Canary, injection other than SQL and other suites are mostly missing.

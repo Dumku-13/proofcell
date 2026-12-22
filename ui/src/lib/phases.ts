@@ -11,7 +11,15 @@ export type Phase = { id: (typeof PHASES)[number]; state: PhaseState; ms: number
  */
 export function phases(history: { status: SessionStatus; ts: string }[], now: number): Phase[] {
   const at = new Map<SessionStatus, number>();
-  for (const entry of history) if (!at.has(entry.status)) at.set(entry.status, Date.parse(entry.ts));
+  // A step ends where the next status begins. Order decides, not time: two
+  // changes can fall within the same millisecond.
+  const end = new Map<SessionStatus, number>();
+  history.forEach((entry, i) => {
+    if (at.has(entry.status)) return;
+    at.set(entry.status, Date.parse(entry.ts));
+    const next = history[i + 1];
+    if (next) end.set(entry.status, Date.parse(next.ts));
+  });
   const last = history[history.length - 1]?.status;
   const ended = last === "completed" || last === "failed" || last === "cancelled";
   // The furthest step reached before the run ended.
@@ -21,11 +29,10 @@ export function phases(history: { status: SessionStatus; ts: string }[], now: nu
   });
   // `cleaning` runs after a failure too; the step that broke is the one before it.
   const broken = last === "failed" || last === "cancelled" ? PHASES.reduce((b, id, i) => (id !== "cleaning" && at.has(id) ? i : b), -1) : -1;
-  const times = history.map((h) => Date.parse(h.ts));
 
   return PHASES.map((id, i): Phase => {
     const start = at.get(id);
-    const next = start === undefined ? undefined : times.find((t) => t > start);
+    const next = end.get(id);
     const ms = start === undefined ? null : next !== undefined ? next - start : ended ? null : Math.max(0, now - start);
     let state: PhaseState;
     if (last === "completed") state = "done";

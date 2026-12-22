@@ -10,8 +10,13 @@ fn scan(files: &[(&str, &str)]) -> Vec<Finding> {
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         std::fs::write(full, text).unwrap();
     }
-    run_static(dir.path(), Uuid::nil())
-        .unwrap()
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    assert!(
+        scan.skipped.is_empty(),
+        "unexpected skip: {:?}",
+        scan.skipped
+    );
+    scan.findings
         .into_iter()
         .filter(|f| f.rule_id != "static.missing-security-headers")
         .collect()
@@ -278,4 +283,83 @@ fn weak_configuration() {
         ["static.jwt-literal-secret"]
     );
     assert!(ids(r#"jwt.verify(token, process.env.KEY, { algorithms: ["HS256"] });"#).is_empty());
+}
+
+#[test]
+fn jwt_literal_secret_is_masked_in_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("auth.js"),
+        r#"const jwt = require("jsonwebtoken");
+jwt.sign({ id: 1 }, "s3cr3t-signing-key-not-real");"#,
+    )
+    .unwrap();
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    let found = scan
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "static.jwt-literal-secret")
+        .expect("expected a jwt-literal-secret finding");
+    let trace = found
+        .evidence
+        .trace
+        .first()
+        .expect("finding should carry a trace line");
+    assert!(
+        !trace.code.contains("s3cr3t-signing-key-not-real"),
+        "secret leaked into evidence: {}",
+        trace.code
+    );
+    assert!(trace.code.contains("jwt.sign"), "{}", trace.code);
+}
+
+#[test]
+fn unreadable_and_invalid_utf8_files_are_skipped_not_silently_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    // Invalid UTF-8: a lone continuation byte is never silently discarded.
+    std::fs::write(
+        dir.path().join("bad.js"),
+        [b'c', b'o', b'n', b's', b't', b' ', b'x', 0xFF, b';'],
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("good.js"),
+        r#"require("fs").readFile(require("express")().get("/x", (req, res) => req.query.f));"#,
+    )
+    .unwrap();
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    assert!(scan.files_read.contains(&"good.js".to_owned()));
+    // The bad file is either decoded lossily and read, or explicitly skipped
+    // with a reason -- never silently vanished, which would read as a pass.
+    assert!(
+        scan.files_read.contains(&"bad.js".to_owned())
+            || scan.skipped.iter().any(|(f, _)| f == "bad.js"),
+        "bad.js neither read nor skipped: {:?} / {:?}",
+        scan.files_read,
+        scan.skipped
+    );
+}
+
+#[test]
+fn deeply_nested_source_is_bounded_not_a_stack_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = "(".repeat(4000);
+    let close = ")".repeat(4000);
+    std::fs::write(
+        dir.path().join("deep.js"),
+        format!(
+            r#"require("express")().get("/x", (req, res) => {{
+    require("node:child_process").exec({open}req.query.cmd{close});
+}});"#
+        ),
+    )
+    .unwrap();
+    // Must return, not crash the process, and must say the file was not
+    // fully analyzed rather than silently reading as a clean pass.
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    assert!(
+        scan.skipped.iter().any(|(f, _)| f == "deep.js"),
+        "expected deep.js to be reported as not fully analyzed: {:?}",
+        scan.skipped
+    );
 }
