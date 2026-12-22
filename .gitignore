@@ -1,0 +1,9 @@
+.codex-history/
+target/
+node_modules/
+dist/
+*.db
+*.db-*
+.env
+.proofcell/
+.claude/worktrees/
