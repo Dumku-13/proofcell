@@ -1,7 +1,7 @@
 //! Which request inputs a handler reads.
 
 use crate::interp::{
-    Func, Interp, Value, field, is_function_kind, named, param_patterns, unwrap_expr,
+    Func, Interp, MAX_NAME, Value, field, is_function_kind, named, param_patterns, unwrap_expr,
 };
 use pc_core::{Param, ParamLocation};
 use std::collections::HashMap;
@@ -9,6 +9,8 @@ use tree_sitter::Node;
 
 /// How far a request object is followed into helper functions.
 const FOLLOW: u32 = 2;
+/// Inputs recorded for one endpoint.
+const MAX_PARAMS: usize = 200;
 
 /// What a local name stands for.
 #[derive(Clone)]
@@ -18,7 +20,14 @@ enum Alias {
     Part(ParamLocation, String),
 }
 
-pub(crate) fn collect<'a>(interp: &Interp<'a>, func: Func<'a>, out: &mut Vec<Param>) {
+/// Adds what `func` reads from the request. `budget` is the number of syntax nodes
+/// that may still be read, shared by every handler.
+pub(crate) fn collect<'a>(
+    interp: &Interp<'a>,
+    func: Func<'a>,
+    out: &mut Vec<Param>,
+    budget: &mut usize,
+) {
     let patterns = param_patterns(func.node);
     let Some(first) = patterns.first() else {
         return;
@@ -28,6 +37,7 @@ pub(crate) fn collect<'a>(interp: &Interp<'a>, func: Func<'a>, out: &mut Vec<Par
         func,
         aliases: HashMap::new(),
         out,
+        budget,
         follow: FOLLOW,
     };
     scan.bind(*first, &Alias::Request);
@@ -45,19 +55,23 @@ fn location_of(property: &str) -> Option<ParamLocation> {
     }
 }
 
-fn join(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_owned()
+/// `None` for a name too long to be a real input.
+fn join(prefix: &str, name: &str) -> Option<String> {
+    if prefix.len() + name.len() > MAX_NAME {
+        None
+    } else if prefix.is_empty() {
+        Some(name.to_owned())
     } else {
-        format!("{prefix}.{name}")
+        Some(format!("{prefix}.{name}"))
     }
 }
 
 struct Scan<'i, 'a, 'o> {
     interp: &'i Interp<'a>,
     func: Func<'a>,
-    aliases: HashMap<String, Alias>,
+    aliases: HashMap<&'a str, Alias>,
     out: &'o mut Vec<Param>,
+    budget: &'o mut usize,
     follow: u32,
 }
 
@@ -71,7 +85,7 @@ impl<'a> Scan<'_, 'a, '_> {
     }
 
     fn add(&mut self, location: ParamLocation, name: &str, node: Node<'_>) {
-        if name.is_empty() {
+        if name.is_empty() || name.len() > MAX_NAME || self.out.len() >= MAX_PARAMS {
             return;
         }
         let name = if location == ParamLocation::Header {
@@ -98,8 +112,12 @@ impl<'a> Scan<'_, 'a, '_> {
         let Some(body) = field(self.func.node, "body") else {
             return;
         };
+        if *self.budget == 0 {
+            return;
+        }
         let mut nodes = Vec::new();
         pc_js::walk(body, &mut |n| nodes.push(n));
+        *self.budget = self.budget.saturating_sub(nodes.len());
         for node in nodes {
             match node.kind() {
                 "variable_declarator" => {
@@ -140,7 +158,7 @@ impl<'a> Scan<'_, 'a, '_> {
                 let name = self.key(node)?;
                 match object {
                     Alias::Request => location_of(&name).map(|l| Alias::Part(l, String::new())),
-                    Alias::Part(l, prefix) => Some(Alias::Part(l, join(&prefix, &name))),
+                    Alias::Part(l, prefix) => Some(Alias::Part(l, join(&prefix, &name)?)),
                 }
             }
             // `req.body || {}`
@@ -229,6 +247,7 @@ impl<'a> Scan<'_, 'a, '_> {
             func: target,
             aliases: HashMap::new(),
             out: self.out,
+            budget: self.budget,
             follow: self.follow - 1,
         };
         for (i, alias) in &passed {
@@ -277,8 +296,7 @@ impl<'a> Scan<'_, 'a, '_> {
         };
         match pattern.kind() {
             "identifier" | "shorthand_property_identifier_pattern" => {
-                self.aliases
-                    .insert(self.text(pattern).to_owned(), alias.clone());
+                self.aliases.insert(self.text(pattern), alias.clone());
             }
             "object_pattern" => {
                 for part in named(pattern) {
@@ -300,7 +318,9 @@ impl<'a> Scan<'_, 'a, '_> {
                             None => continue,
                         },
                         Alias::Part(l, prefix) => {
-                            let name = join(prefix, key);
+                            let Some(name) = join(prefix, key) else {
+                                continue;
+                            };
                             // A nested pattern names deeper fields instead.
                             let nested = matches!(target.kind(), "object_pattern");
                             if !nested {

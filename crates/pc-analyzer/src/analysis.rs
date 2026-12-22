@@ -7,7 +7,7 @@ use crate::routes::{self, Route};
 use anyhow::{Context, Result};
 use pc_core::ProjectConfig;
 use pc_js::SourceFile;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 pub(crate) struct Analysis {
@@ -92,6 +92,26 @@ fn router_modules(
     file_count: usize,
 ) -> BTreeMap<FileId, BTreeSet<FileId>> {
     let mut found = BTreeMap::new();
+    // Which files mount each router, gathered once.
+    let mut mounted_by: HashMap<ObjId, BTreeSet<FileId>> = HashMap::new();
+    for file in 0..file_count {
+        interp.exports_of(file);
+    }
+    for object in &interp.objects {
+        let Object::Router(parent) = object else {
+            continue;
+        };
+        for layer in &parent.layers {
+            let Layer::Use { items, file, .. } = layer else {
+                continue;
+            };
+            for item in items {
+                if let Value::Obj(child) = item.value {
+                    mounted_by.entry(child).or_default().insert(*file);
+                }
+            }
+        }
+    }
     for file in 0..file_count {
         let exports = interp.exports_of(file);
         let router: Option<ObjId> = match exports {
@@ -112,26 +132,7 @@ fn router_modules(
         if r.is_app || !r.mounted || r.file != file {
             continue;
         }
-        let mounters: BTreeSet<FileId> = interp
-            .objects
-            .iter()
-            .filter_map(|o| match o {
-                Object::Router(parent) => Some(parent),
-                _ => None,
-            })
-            .flat_map(|parent| &parent.layers)
-            .filter_map(|layer| match layer {
-                Layer::Use { items, file, .. }
-                    if items
-                        .iter()
-                        .any(|i| matches!(i.value, Value::Obj(c) if c == router)) =>
-                {
-                    Some(*file)
-                }
-                _ => None,
-            })
-            .collect();
-        found.insert(file, mounters);
+        found.insert(file, mounted_by.get(&router).cloned().unwrap_or_default());
     }
     found
 }
