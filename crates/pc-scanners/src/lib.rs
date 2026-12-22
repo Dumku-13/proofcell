@@ -1,1 +1,14 @@
+//! Detectors. [`run_dynamic`] attacks one endpoint through a sandboxed
+//! [`Target`](pc_core::Target); [`run_static`] traces request input to dangerous
+//! calls in the source.
+//!
+//! Every dynamic detector reports a [`CheckResult`](pc_core::CheckResult), and a
+//! check that was never really exercised is `inconclusive`, not `passed`.
 
+mod dynamic;
+mod replay;
+mod statics;
+
+pub use dynamic::{DynamicContext, run_dynamic};
+pub use replay::reproduces;
+pub use statics::run_static;

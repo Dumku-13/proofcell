@@ -1,0 +1,281 @@
+//! Each case is a tiny project: a flow that must be found, or a safe form that
+//! must not be.
+
+use super::*;
+
+fn scan(files: &[(&str, &str)]) -> Vec<Finding> {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        let full = dir.path().join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    run_static(dir.path(), Uuid::nil())
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.rule_id != "static.missing-security-headers")
+        .collect()
+}
+
+fn rules(body: &str) -> Vec<String> {
+    let source = format!(
+        r#"const express = require("express");
+const fs = require("node:fs");
+const path = require("node:path");
+const cp = require("node:child_process");
+const db = require("./db");
+const app = express();
+app.post("/x/:id", async (req, res) => {{
+{body}
+}});
+"#
+    );
+    let mut ids: Vec<String> = scan(&[("app.js", &source), ("db.js", "module.exports = {};")])
+        .into_iter()
+        .map(|f| f.rule_id)
+        .filter(|r| r != "static.dangerous-call")
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+#[track_caller]
+fn found(body: &str, rule: &str) {
+    assert_eq!(rules(body), [rule], "should report: {body}");
+}
+
+#[track_caller]
+fn quiet(body: &str) {
+    assert_eq!(rules(body), Vec::<String>::new(), "should be quiet: {body}");
+}
+
+#[test]
+fn sql() {
+    found(
+        r#"const { name } = req.body; let q = "SELECT * FROM u WHERE n='"; q += name; db.query(q + "'");"#,
+        "static.sqli",
+    );
+    found(
+        r#"db.prepare(`SELECT * FROM u WHERE id = ${req.params.id}`).get();"#,
+        "static.sqli",
+    );
+    quiet(r#"db.query("SELECT * FROM u WHERE id = ?", [req.params.id]);"#);
+    quiet(r#"db.query(`SELECT * FROM u WHERE id = ${Number(req.params.id)}`);"#);
+    quiet(
+        r#"const id = req.query.id; if (!/^\d+$/.test(id)) return res.sendStatus(400); db.query("SELECT * FROM u WHERE id=" + id);"#,
+    );
+    quiet(
+        r#"const sort = req.query.sort; const col = ["name","age"].includes(sort) ? sort : "name"; db.query("SELECT * FROM u ORDER BY " + col);"#,
+    );
+    quiet(r#"await db.query(sql`SELECT * FROM u WHERE id = ${req.params.id}`);"#);
+}
+
+#[test]
+fn commands() {
+    found(
+        r#"cp.exec("ping -c 1 " + req.body.host);"#,
+        "static.command-injection",
+    );
+    found(
+        r#"const { exec } = require("child_process"); exec(`ls ${req.query.d}`);"#,
+        "static.command-injection",
+    );
+    found(
+        r#"cp.spawn("sh", ["-c", "ls " + req.query.d]);"#,
+        "static.command-injection",
+    );
+    quiet(r#"cp.execFile("ping", ["-c", "1", req.body.host]);"#);
+    quiet(
+        r#"const h = req.body.host; if (typeof h !== "string" || !/^[a-z0-9.-]+$/.test(h)) return; cp.exec("ping " + h);"#,
+    );
+    quiet(r#"/x/.exec(req.query.s);"#);
+}
+
+#[test]
+fn code_and_require() {
+    found(r#"eval(req.body.expr);"#, "static.code-injection");
+    found(
+        r#"const f = new Function("a", "return " + req.body.expr); f(1);"#,
+        "static.code-injection",
+    );
+    found(
+        r#"require("./plugins/" + req.query.name);"#,
+        "static.dynamic-require",
+    );
+    found(
+        r#"const r = new RegExp(req.query.q);"#,
+        "static.regex-injection",
+    );
+    quiet(r#"const r = new RegExp(req.query.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));"#);
+    quiet(r#"JSON.parse(req.body.text);"#);
+}
+
+#[test]
+fn paths() {
+    found(
+        r#"fs.readFile(path.join(__dirname, req.query.f), () => {});"#,
+        "static.path-traversal",
+    );
+    found(r#"res.sendFile(req.query.f);"#, "static.path-traversal");
+    quiet(r#"fs.readFile(path.join(__dirname, path.basename(req.query.f)), () => {});"#);
+    quiet(r#"res.sendFile(req.query.f, { root: __dirname });"#);
+    quiet(
+        r#"const full = path.resolve("/srv", req.query.f); if (!full.startsWith("/srv/")) return res.sendStatus(403); fs.readFileSync(full);"#,
+    );
+}
+
+#[test]
+fn html() {
+    found(r#"res.send("<p>" + req.query.n + "</p>");"#, "static.xss");
+    found(
+        r#"const n = req.query.n || "x"; res.status(200).send(`<b>${n}</b>`);"#,
+        "static.xss",
+    );
+    quiet(r#"res.json({ n: req.query.n });"#);
+    quiet(r#"res.send({ n: req.query.n });"#);
+    quiet(r#"res.send(req.body);"#);
+    quiet(r#"res.type("text/plain").send("hi " + req.query.n);"#);
+    quiet(r#"res.setHeader("Content-Type", "application/json"); res.end(req.query.n);"#);
+    quiet(
+        r#"const n = String(req.query.n).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`); res.send(`<b>${n}</b>`);"#,
+    );
+}
+
+#[test]
+fn redirects_requests_and_headers() {
+    found(r#"res.redirect(req.query.to);"#, "static.open-redirect");
+    found(
+        r#"res.redirect(302, `${req.query.to}/home`);"#,
+        "static.open-redirect",
+    );
+    quiet(r#"res.redirect("/users/" + req.params.id);"#);
+    quiet(
+        r#"const t = String(req.query.to); if (!t.startsWith("/") || t.startsWith("//")) return res.redirect("/"); res.redirect(t);"#,
+    );
+    found(r#"await fetch(req.body.url);"#, "static.ssrf");
+    quiet(r#"await fetch(`https://api.internal/v1/users/${req.params.id}`);"#);
+    quiet(
+        r#"const u = new URL(req.body.url); if (u.hostname !== "api.example.com") return res.sendStatus(400); await fetch(u);"#,
+    );
+    found(
+        r#"res.setHeader("Set-Cookie", "t=" + req.query.t);"#,
+        "static.header-injection",
+    );
+    quiet(r#"res.setHeader("Set-Cookie", "t=" + encodeURIComponent(req.query.t));"#);
+}
+
+#[test]
+fn nosql() {
+    found(
+        r#"await db.users.findOne({ name: req.body.name, pin: req.body.pin });"#,
+        "static.nosqli",
+    );
+    found(r#"await Users.find(req.body);"#, "static.nosqli");
+    quiet(r#"await Users.findOne({ name: String(req.body.name) });"#);
+    quiet(r#"await Users.findOne({ _id: req.params.id });"#);
+    quiet(r#"const list = [1]; list.find((x) => x === req.body.id);"#);
+}
+
+#[test]
+fn follows_functions_and_imports_across_files() {
+    let findings = scan(&[
+        (
+            "routes/users.js",
+            r#"const { findUser } = require("../services/users");
+const router = require("express").Router();
+router.get("/u", (req, res) => { findUser(req.query.name); });
+module.exports = router;"#,
+        ),
+        (
+            "services/users.js",
+            r#"const repo = require("../repo");
+function where(name) { return "name = '" + name + "'"; }
+exports.findUser = (name) => repo.run(where(name));"#,
+        ),
+        (
+            "repo.js",
+            r#"const db = require("./db");
+module.exports = { run(clause) { return db.query(`SELECT * FROM users WHERE ${clause}`); } };"#,
+        ),
+        ("db.js", "module.exports = {};"),
+    ]);
+    let sql: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.rule_id == "static.sqli")
+        .collect();
+    assert_eq!(sql.len(), 1, "{findings:#?}");
+    let trace = &sql[0].evidence.trace;
+    assert_eq!(sql[0].file.as_deref(), Some("repo.js"));
+    assert_eq!(sql[0].param.as_deref(), Some("name"));
+    assert_eq!(trace.first().unwrap().file, "routes/users.js");
+    assert!(
+        trace.iter().any(|s| s.file == "services/users.js"),
+        "{trace:#?}"
+    );
+}
+
+#[test]
+fn follows_esm_typescript_and_named_handlers() {
+    let findings = scan(&[
+        (
+            "src/routes.ts",
+            r#"import { Router } from "express";
+import { search } from "./handlers";
+export const router = Router();
+router.get("/s", search);"#,
+        ),
+        (
+            "src/handlers.ts",
+            r#"import { exec } from "node:child_process";
+import type { Request, Response } from "express";
+export async function search(req: Request, res: Response): Promise<void> {
+  const term = req.query.term as string;
+  exec(`grep ${term} log.txt`);
+}"#,
+        ),
+    ]);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule_id, "static.command-injection");
+    assert_eq!(findings[0].line, Some(5));
+}
+
+#[test]
+fn weak_configuration() {
+    let ids = |source: &str| -> Vec<String> {
+        scan(&[("a.js", source)])
+            .into_iter()
+            .map(|f| f.rule_id)
+            .collect()
+    };
+    assert_eq!(
+        ids(r#"new https.Agent({ rejectUnauthorized: false });"#),
+        ["static.tls-verification-disabled"]
+    );
+    assert_eq!(
+        ids(r#"const resetToken = Math.random().toString(36);"#),
+        ["static.insecure-random"]
+    );
+    assert!(ids(r#"const delay = Math.random() * 100;"#).is_empty());
+    assert_eq!(
+        ids(r#"const passwordHash = crypto.createHash("md5").update(password).digest("hex");"#),
+        ["static.weak-password-hash"]
+    );
+    assert!(ids(r#"const etag = crypto.createHash("md5").update(body).digest("hex");"#).is_empty());
+    assert_eq!(
+        ids(r#"res.cookie("session", id);"#),
+        ["static.insecure-cookie"]
+    );
+    assert!(ids(r#"res.cookie("session", id, { httpOnly: true, secure: true });"#).is_empty());
+    assert!(ids(r#"res.cookie("theme", "dark");"#).is_empty());
+    assert_eq!(
+        ids(r#"app.use(cors({ origin: true, credentials: true }));"#),
+        ["static.cors-credentials"]
+    );
+    assert!(ids(r#"app.use(cors({ origin: "*" }));"#).is_empty());
+    assert_eq!(
+        ids(r#"jwt.sign(claims, "s3cr3t");"#),
+        ["static.jwt-literal-secret"]
+    );
+    assert!(ids(r#"jwt.verify(token, process.env.KEY, { algorithms: ["HS256"] });"#).is_empty());
+}

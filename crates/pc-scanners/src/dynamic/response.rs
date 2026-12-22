@@ -1,0 +1,105 @@
+//! Reading responses: error signatures, comparisons, and the markers that
+//! detectors plant and replays look for.
+
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// Strings that detectors send and then look for.
+pub(crate) mod markers {
+    pub const REDIRECT_HOST: &str = "pc-redirect.invalid";
+    pub const HEADER: &str = "x-pc-injected";
+    pub const COOKIE: &str = "pc-injected";
+    /// Starts the harmless tag used to prove unencoded reflection.
+    pub const TAG: &str = "pcx";
+}
+
+fn rx(pattern: &str) -> Regex {
+    // The patterns are constants, and the tests build every one of them.
+    #[allow(clippy::unwrap_used)]
+    Regex::new(pattern).unwrap()
+}
+
+static SQL_ERROR: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|syntax error at or near|unterminated quoted string|SQLSTATE\[|ORA-0\d{4}|unclosed quotation mark|PSQLException|SequelizeDatabaseError"#,
+    )
+});
+
+/// The database error text in a response or log, if any.
+pub(crate) fn sql_error(text: &str) -> Option<&str> {
+    SQL_ERROR.find(text).map(|m| m.as_str())
+}
+
+static STACK: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r#"\bat\s+(?:[^\s()<>]+(?:\s[^\s()<>]+){0,3}\s+)?\(?(?:file://)?(?:/|[A-Za-z]:\\|node:)[^\s():<>]*:\d+:\d+|"stack"\s*:\s*"|Traceback \(most recent call last\)"#,
+    )
+});
+
+/// A stack trace that reached the client.
+pub(crate) fn stack_trace(text: &str) -> Option<String> {
+    let plain = text.replace("&nbsp;", " ").replace("<br>", "\n");
+    STACK.find(&plain).map(|m| m.as_str().trim().to_owned())
+}
+
+static VOLATILE: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\d{4}-\d\d-\d\dT[\d:.]+Z?|\b\d{9,}\b"));
+
+/// A body with the parts that change between identical requests blanked out.
+pub(crate) fn shape(body: &str) -> String {
+    VOLATILE.replace_all(body, "#").into_owned()
+}
+
+/// Removes the input's own reflections, so two answers can be compared by what
+/// the server did and not by what it echoed.
+pub(crate) fn without_echo(body: &str, sent: &str) -> String {
+    let mut out = shape(body);
+    if sent.len() < 2 {
+        return out;
+    }
+    let html = sent
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let forms = [
+        html.replace('\'', "&#39;").replace('"', "&quot;"),
+        html.replace('\'', "&#x27;").replace('"', "&quot;"),
+        html,
+        serde_json::Value::from(sent)
+            .to_string()
+            .trim_matches('"')
+            .to_owned(),
+        super::request::encode(sent),
+        sent.to_owned(),
+    ];
+    for form in forms {
+        out = out.replace(&shape(&form), "");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognises_database_errors() {
+        assert!(sql_error(r#"{"error":"unrecognized token: \"'%\""}"#).is_some());
+        assert!(sql_error(r#"near \"x\": syntax error"#).is_some());
+        assert!(sql_error("error: syntax error at or near \"'\"").is_some());
+        assert!(sql_error("Your search had no results").is_none());
+    }
+
+    #[test]
+    fn recognises_stack_traces_in_json_and_express_html() {
+        assert!(stack_trace(r#"{"stack":"Error: x\n  at a"}"#).is_some());
+        let html = "<pre>SyntaxError: x<br> &nbsp; &nbsp;at parse (/app/node_modules/body-parser/lib/types/json.js:77:19)</pre>";
+        assert!(stack_trace(html).is_some());
+        assert!(stack_trace("meet me at 10:30:00").is_none());
+    }
+
+    #[test]
+    fn echo_is_removed_in_every_encoding() {
+        assert_eq!(without_echo("a <b> &lt;b&gt; %3Cb%3E z", "<b>"), "a    z");
+    }
+}

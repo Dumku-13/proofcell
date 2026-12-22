@@ -1,0 +1,46 @@
+//! Black-box detectors. Every request goes through [`Runner::send`], which caps
+//! the volume, reports it, and watches for planted canaries.
+
+mod access;
+mod injection;
+mod request;
+mod response;
+mod runner;
+
+use pc_core::{Endpoint, EventSink, Finding, ProjectConfig, Suite, Target};
+use uuid::Uuid;
+
+pub(crate) use response::{markers, shape, sql_error, stack_trace};
+use runner::{Runner, Stop};
+
+pub struct DynamicContext<'a> {
+    pub project_id: Uuid,
+    pub session_id: Uuid,
+    pub endpoint: &'a Endpoint,
+    pub config: &'a ProjectConfig,
+    pub suites: &'a [Suite],
+    pub target: &'a dyn Target,
+    pub sink: &'a dyn EventSink,
+}
+
+/// Runs the selected suites against one endpoint. Emits `request`, `response`,
+/// `check`, `matrix` and `finding` events, and stops as soon as the guard
+/// refuses a request.
+pub async fn run_dynamic(ctx: DynamicContext<'_>) -> anyhow::Result<Vec<Finding>> {
+    let mut runner = Runner::new(ctx);
+    if let Err(Stop::Refused(reason)) = run_suites(&mut runner).await {
+        runner.abort(&reason);
+    }
+    Ok(runner.into_findings())
+}
+
+async fn run_suites(r: &mut Runner<'_>) -> Result<(), Stop> {
+    let baseline = request::establish(r).await?;
+    if r.wants(Suite::Injection) {
+        injection::run(r, &baseline).await?;
+    }
+    if r.wants(Suite::Authentication) || r.wants(Suite::Authorization) {
+        access::run(r, &baseline).await?;
+    }
+    Ok(())
+}
