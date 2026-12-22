@@ -1,6 +1,6 @@
 import { WarningOctagonIcon } from "@phosphor-icons/react";
 import type { AuthzMatrix, MatrixCell } from "../../api/types";
-import { cx, Empty, Panel } from "../../components/ui";
+import { cx, Empty, Panel, Prose } from "../../components/ui";
 import { plural } from "../../lib/format";
 import { ROLE_LABEL, toGrid } from "../../lib/matrix";
 
@@ -30,7 +30,7 @@ export function Matrix({ matrix }: { matrix: AuthzMatrix | null }) {
       <div className="overflow-x-auto p-3">
         <table className="w-full min-w-[20rem] border-collapse text-sm">
           <caption className="mb-2 text-left text-sm text-ink-3">
-            Rows are who sent the request. Expectations: {matrix.basis}.
+            Rows are who sent the request. Expectations: <Prose text={matrix.basis} />.
           </caption>
           <thead>
             <tr>
