@@ -93,14 +93,20 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
     walk(file.root(), &mut |node| {
         let line = file.line(node);
         let code = file.line_text(line).to_owned();
-        let mut add = |rule, title, cwe, severity, fix| {
+        let mut add = |rule, title, cwe, severity, fix, literal: Option<&str>| {
+            let detail = match literal {
+                // Never show a secret literal the syntax tree gave us, even
+                // when the generic patterns in `secrets` would not catch it.
+                Some(value) => super::secrets::mask_literal(&code, value),
+                None => code.clone(),
+            };
             out.push(Weakness {
                 rule,
                 title,
                 cwe,
                 severity,
                 line,
-                detail: code.clone(),
+                detail,
                 fix,
             });
         };
@@ -121,6 +127,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                         "CWE-295",
                         Severity::High,
                         "Remove `rejectUnauthorized: false`. For a private certificate authority, pass it in `ca` instead.",
+                        None,
                     );
                 }
             }
@@ -140,6 +147,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                         "CWE-295",
                         Severity::High,
                         "Delete this line. For a private certificate authority, set NODE_EXTRA_CA_CERTS.",
+                        None,
                     );
                 }
             }
@@ -185,6 +193,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                                 "CWE-916",
                                 Severity::High,
                                 "Hash passwords with scrypt, bcrypt or Argon2 and a salt per password.",
+                                None,
                             );
                         }
                     }
@@ -196,6 +205,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                                 "CWE-338",
                                 Severity::Medium,
                                 "Use `crypto.randomBytes` or `crypto.randomUUID`.",
+                                None,
                             );
                         }
                     }
@@ -219,6 +229,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                                     "CWE-1004",
                                     Severity::Medium,
                                     "Set `httpOnly: true`, `secure: true` and `sameSite: 'lax'` or stricter.",
+                                    None,
                                 );
                             }
                         }
@@ -235,6 +246,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                                     "CWE-942",
                                     Severity::High,
                                     "List the origins you trust instead of allowing all of them with credentials.",
+                                    None,
                                 );
                             }
                         }
@@ -257,8 +269,9 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                             || object == "jsonwebtoken" =>
                     {
                         let secret = arguments.get(1);
+                        let literal = secret.and_then(|s| string_value(file, *s));
                         if name != "decode"
-                            && secret.is_some_and(|s| string_value(file, *s).is_some())
+                            && let Some(literal) = &literal
                         {
                             add(
                                 "static.jwt-literal-secret",
@@ -266,6 +279,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                                 "CWE-798",
                                 Severity::High,
                                 "Read the signing key from the environment and rotate the one in the code.",
+                                Some(literal),
                             );
                         }
                         if name == "decode" && !uses_jwt_verify {
@@ -275,6 +289,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                                 "CWE-347",
                                 Severity::High,
                                 "Use `jwt.verify` with a fixed `algorithms` list.",
+                                None,
                             );
                         }
                         let none = arguments.iter().any(|a| {
@@ -289,6 +304,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                                 "CWE-347",
                                 Severity::Critical,
                                 "Remove `none` from `algorithms`.",
+                                None,
                             );
                         }
                     }
