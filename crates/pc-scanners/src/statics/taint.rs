@@ -274,7 +274,13 @@ impl<'t> Engine<'t> {
         depth: usize,
     ) -> Val<'t> {
         let id = (file, node.id());
-        if depth > MAX_DEPTH || self.calls > MAX_CALLS || self.stack.contains(&id) {
+        if self.stack.contains(&id) {
+            // Already being evaluated higher up: a real cycle, not a loss of
+            // coverage, so this file is not marked as incompletely analyzed.
+            return Val::default();
+        }
+        if depth > MAX_DEPTH || self.calls > MAX_CALLS {
+            self.overflowed.insert(file);
             return Val::default();
         }
         self.calls += 1;
@@ -345,8 +351,13 @@ impl<'t> Engine<'t> {
             Some(env) => env.clone(),
             None => self.module(file).env.clone(),
         };
+        let overflowed_before = self.overflowed.len();
         let result = self.run_function(file, node, env, &args, depth);
-        self.memo.insert(key, result.clone());
+        // A truncated result must not be reused at another call site as if
+        // it were complete.
+        if self.overflowed.len() == overflowed_before {
+            self.memo.insert(key, result.clone());
+        }
         result
     }
 
@@ -1069,10 +1080,11 @@ impl<'t> Engine<'t> {
             };
             let value = self.eval(inner, env, frame);
             text.push_str(value.text());
+            text = cap_text(text);
             taint = join(taint, stringified(value).taint);
         }
         if head.is_none() {
-            return Val::of(Kind::Literal(text));
+            return Val::of(Kind::Literal(cap_text(text)));
         }
         let mut value = Val::tainted(taint);
         if let Some(t) = &mut value.taint {
@@ -1158,7 +1170,9 @@ fn pin_url<'t>(value: Val<'t>, head: &str) -> Val<'t> {
 fn concat<'t>(left: Val<'t>, right: Val<'t>) -> Val<'t> {
     if left.taint.is_none() && right.taint.is_none() {
         return match (&left.kind, &right.kind) {
-            (Kind::Literal(a), Kind::Literal(b)) => Val::of(Kind::Literal(format!("{a}{b}"))),
+            (Kind::Literal(a), Kind::Literal(b)) => {
+                Val::of(Kind::Literal(cap_text(format!("{a}{b}"))))
+            }
             // Keep the fixed part, so that `"SELECT " + columns` still reads as SQL.
             (Kind::Literal(a), _) => Val::of(Kind::Literal(a.clone())),
             _ => Val::default(),

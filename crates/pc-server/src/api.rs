@@ -485,9 +485,33 @@ async fn scan(
     let found = tokio::task::spawn_blocking(move || {
         engine.scan(Path::new(&project.workspace_path), project.id)
     });
-    s.store
-        .replace_scan(id, &found.await.map_err(bad)??.findings)
-        .await?;
+    let mut scan = found.await.map_err(bad)??;
+    if !scan.skipped.is_empty() {
+        // A file this scan could not (fully) read must not read as clean: do
+        // not wipe out whatever a previous, complete scan found there.
+        tracing::warn!(
+            project = %id,
+            skipped = ?scan.skipped,
+            "static scan did not fully cover every file; keeping prior findings for those files",
+        );
+        let skipped_files: HashSet<&str> = scan.skipped.iter().map(|(f, _)| f.as_str()).collect();
+        let previous = s.store.findings(Some(id), None).await?;
+        for old in previous {
+            if old.session_id.is_none()
+                && old
+                    .file
+                    .as_deref()
+                    .is_some_and(|f| skipped_files.contains(f))
+                && !scan
+                    .findings
+                    .iter()
+                    .any(|f| f.fingerprint == old.fingerprint)
+            {
+                scan.findings.push(old);
+            }
+        }
+    }
+    s.store.replace_scan(id, &scan.findings).await?;
     // Read back, so the order is the same as everywhere else.
     let all = s.store.findings(Some(id), None).await?;
     Ok(Json(

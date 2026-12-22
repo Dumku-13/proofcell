@@ -402,13 +402,21 @@ async fn scan_files(
         }
     }
     let unique: std::collections::BTreeSet<_> = files.iter().collect();
-    // A file this endpoint actually uses was not (or not fully) read: the
-    // absence of a finding there proves nothing, so this can never pass.
-    let missed: Vec<String> = scan
-        .skipped
+    // A file this endpoint actually uses was not (fully) read -- whether it
+    // was explicitly skipped, or simply never part of the scanned set (not
+    // JS/TS, over the size limit, under node_modules) -- the absence of a
+    // finding there proves nothing, so this can never read as a clean pass.
+    let missed: Vec<String> = files
         .iter()
-        .filter(|(f, _)| files.contains(&f.as_str()))
-        .map(|(f, reason)| format!("{f} ({reason})"))
+        .filter(|f| !scan.files_read.iter().any(|r| r == *f))
+        .map(|f| {
+            let reason = scan
+                .skipped
+                .iter()
+                .find(|(skipped, _)| skipped == f)
+                .map_or("outside the scanned set", |(_, reason)| reason);
+            format!("{f} ({reason})")
+        })
         .collect();
     let outcome = if !missed.is_empty() {
         CheckOutcome::Inconclusive
