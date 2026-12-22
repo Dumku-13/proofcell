@@ -611,3 +611,21 @@ fn secret_files_never_reach_a_plan() {
     let plan = plan(dir.path(), get(&endpoints, "GET /")).unwrap();
     assert_eq!(plan.files, ["public/ok.txt", "server.js"]);
 }
+
+#[test]
+fn large_strings_cannot_be_multiplied_through_arrays() {
+    let long = "x".repeat(8_000);
+    let nested = "for (const i of [1,2,3,4,5,6,7,8,9,10])".repeat(4);
+    let found = endpoints_of(&[(
+        "server.js",
+        &format!(
+            r#"const app = require('express')();
+            app.get('/ok', h);
+            const s = '{long}';
+            let a = [s, s, s, s];
+            {nested} {{ const copy = [...a, s]; a = copy; app.use(copy); }}
+            "#
+        ),
+    )]);
+    assert!(ids(&found).contains(&"GET /ok"));
+}

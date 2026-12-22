@@ -20,6 +20,9 @@ const MAX_STRING: usize = 8 * 1024;
 /// Total elements of an array, nested ones included.
 const MAX_ARRAY: usize = 1_000;
 const MAX_ARRAY_DEPTH: usize = 8;
+/// Text held by one array, and by all values copied during a whole analysis.
+const MAX_ARRAY_BYTES: usize = 64 * 1024;
+const MAX_COPIED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_WRAPPED: usize = 8;
 const MAX_PACKAGE: usize = 200;
 const MAX_OBJECTS: usize = 100_000;
@@ -117,6 +120,7 @@ pub(crate) struct Interp<'a> {
     depth: u32,
     calls: u32,
     steps: u32,
+    copied: usize,
     /// Nested blocks and module loads, both of which recurse.
     nesting: u32,
     layers: u32,
@@ -206,6 +210,7 @@ impl<'a> Interp<'a> {
             depth: 0,
             calls: 0,
             steps: 0,
+            copied: 0,
             nesting: 0,
             layers: 0,
         }
@@ -763,7 +768,7 @@ impl<'a> Interp<'a> {
                     && let Value::Array(items) = self.eval(file, *inner, scope)
                 {
                     for item in items {
-                        size += 1 + weight(&item.value).0;
+                        size += 1 + weight(&item.value).elements;
                         out.push(item);
                         if size > MAX_ARRAY {
                             break;
@@ -773,7 +778,7 @@ impl<'a> Interp<'a> {
                 continue;
             }
             let value = self.eval(file, *arg, scope);
-            size += 1 + weight(&value).0;
+            size += 1 + weight(&value).elements;
             out.push(Item {
                 name: self.name_of(file, *arg),
                 value,
@@ -799,10 +804,18 @@ impl<'a> Interp<'a> {
         self.depth += 1;
         let value = self.eval_inner(file, node, scope);
         self.depth -= 1;
-        match value {
-            Value::Str(s) if s.len() > MAX_STRING => Value::Unknown,
-            value => value,
+        if matches!(&value, Value::Str(s) if s.len() > MAX_STRING) {
+            return Value::Unknown;
         }
+        // Every copy of a value passes through here, so this bounds what is held.
+        let cost = weight(&value);
+        self.copied = self
+            .copied
+            .saturating_add(cost.bytes + cost.elements * size_of::<Item<'_>>());
+        if self.copied > MAX_COPIED_BYTES {
+            return Value::Unknown;
+        }
+        value
     }
 
     fn eval_inner(&mut self, file: FileId, node: Node<'a>, scope: ScopeId) -> Value<'a> {
@@ -1411,22 +1424,43 @@ fn is_router_factory(package: &str) -> bool {
     )
 }
 
-/// Elements and nesting depth of a value. Cheap, because every array is bounded.
-fn weight(value: &Value<'_>) -> (usize, usize) {
+/// What a value costs to copy or walk. Cheap, because every array is bounded.
+#[derive(Default)]
+struct Weight {
+    elements: usize,
+    depth: usize,
+    bytes: usize,
+}
+
+fn weight(value: &Value<'_>) -> Weight {
     match value {
-        Value::Array(items) => items.iter().fold((0, 1), |(count, depth), item| {
-            let (c, d) = weight(&item.value);
-            (count + 1 + c, depth.max(d + 1))
-        }),
-        _ => (0, 0),
+        Value::Str(s) | Value::Package(s) => Weight {
+            bytes: s.len(),
+            ..Weight::default()
+        },
+        Value::Array(items) => items.iter().fold(
+            Weight {
+                depth: 1,
+                ..Weight::default()
+            },
+            |total, item| {
+                let inner = weight(&item.value);
+                Weight {
+                    elements: total.elements + 1 + inner.elements,
+                    depth: total.depth.max(inner.depth + 1),
+                    bytes: total.bytes + inner.bytes + item.name.as_ref().map_or(0, String::len),
+                }
+            },
+        ),
+        _ => Weight::default(),
     }
 }
 
 /// The only way to make an array value, so copying or walking one stays cheap.
 fn array(items: Vec<Item<'_>>) -> Value<'_> {
     let value = Value::Array(items);
-    let (count, depth) = weight(&value);
-    if count > MAX_ARRAY || depth > MAX_ARRAY_DEPTH {
+    let cost = weight(&value);
+    if cost.elements > MAX_ARRAY || cost.depth > MAX_ARRAY_DEPTH || cost.bytes > MAX_ARRAY_BYTES {
         Value::Unknown
     } else {
         value
