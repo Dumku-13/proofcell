@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { diffQuery } from "../../api/queries";
 import type { Finding } from "../../api/types";
-import { cx, Empty, ErrorNote, Loading, Panel, SeverityTag } from "../../components/ui";
+import { cx, Empty, ErrorNote, Loading, Panel, SeverityTag, Prose } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { bySeverity } from "../../lib/severity";
 
@@ -53,7 +53,7 @@ export function Changes({ sessionId }: { sessionId: string }) {
                     <Link to="/runs/$sessionId/result" params={{ sessionId: group.run }} search={{ finding: f.id }} className="row-link px-3 py-1.5">
                       <SeverityTag severity={f.severity} className="text-xs" />
                       <span className={cx("block text-sm [overflow-wrap:anywhere]", group.title === "Fixed" && "line-through decoration-ink-3")}>
-                        {f.title}
+                        <Prose text={f.title} />
                       </span>
                     </Link>
                   </li>

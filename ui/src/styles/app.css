@@ -66,6 +66,10 @@
     line-height: var(--text-base--line-height);
     min-height: 100dvh;
   }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-edge) transparent;
+  }
   h1 {
     font-size: var(--text-xl);
     line-height: var(--text-xl--line-height);
