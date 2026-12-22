@@ -1,0 +1,53 @@
+import { useQuery } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { findingsQuery, useScanProject } from "../../api/queries";
+import { FindingsBrowser } from "../../components/FindingsBrowser";
+import { Empty, ErrorNote, Loading, SeveritySummary } from "../../components/ui";
+import { countSeverities } from "../../lib/severity";
+
+export function ScanTab({ projectId }: { projectId: string }) {
+  const { finding } = useSearch({ from: "/projects/$projectId" });
+  const navigate = useNavigate({ from: "/projects/$projectId" });
+  const findings = useQuery(findingsQuery({ project: projectId }));
+  const scan = useScanProject(projectId);
+  // The project-wide scan has no session; run findings belong to their run.
+  const scanned = findings.data?.filter((f) => f.session_id === null) ?? [];
+
+  return (
+    <div>
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <button type="button" className="btn btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>
+          {scan.isPending ? "Scanning source..." : "Scan whole project"}
+        </button>
+        <p className="max-w-[60ch] text-sm text-ink-3">
+          Reads every source file for input reaching dangerous calls, hard-coded secrets and weak settings. Nothing is run.
+        </p>
+      </div>
+      {scan.isError && <ErrorNote error={scan.error} className="mb-3" />}
+      {scan.isSuccess && (
+        <p role="status" className="mb-3 text-sm">
+          Scan finished: <SeveritySummary counts={countSeverities(scan.data)} empty="no problems found in the source." />
+        </p>
+      )}
+      {findings.isPending ? (
+        <Loading />
+      ) : findings.isError ? (
+        <ErrorNote error={findings.error} onRetry={() => void findings.refetch()} />
+      ) : !scanned.length ? (
+        <div className="panel">
+          <Empty title={scan.isSuccess ? "No problems found in the source" : "No scan results"}>
+            {scan.isSuccess
+              ? "A clean scan does not prove the app is safe. Test its endpoints as well."
+              : "Run a scan to list source findings with file and line."}
+          </Empty>
+        </div>
+      ) : (
+        <FindingsBrowser
+          findings={scanned}
+          selected={finding}
+          onSelect={(id) => void navigate({ search: id ? { tab: "scan", finding: id } : { tab: "scan" }, replace: true })}
+        />
+      )}
+    </div>
+  );
+}

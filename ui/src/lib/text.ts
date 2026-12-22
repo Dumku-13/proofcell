@@ -1,0 +1,22 @@
+/**
+ * Text that came out of a tested application. It is only ever rendered as text,
+ * and characters that could reorder or hide what the reader sees are spelled out.
+ */
+
+// C0/C1 controls except tab and newline, plus zero-width and bidirectional controls.
+// eslint-disable-next-line no-control-regex
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+export function reveal(text: string): string {
+  return text.replace(HIDDEN, (char) =>
+    char === "\r" ? "\\r" : char === "\u001b" ? "\\e" : `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+export function clip(text: string, max: number): { text: string; clipped: boolean } {
+  return text.length > max ? { text: text.slice(0, max), clipped: true } : { text, clipped: false };
+}
+
+/** Strips terminal colour codes from log lines before showing them. */
+// eslint-disable-next-line no-control-regex
+export const stripAnsi = (line: string) => line.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");

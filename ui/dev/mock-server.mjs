@@ -1,0 +1,797 @@
+/**
+ * DEVELOPMENT ONLY. A stand-in for the Proofcell server that follows API.md, so
+ * the UI can be built and tested without Docker. Everything it reports is made
+ * up, and `GET /api/health` says so (`mock: true`), which makes the UI show a
+ * banner. Nothing here is imported by the application or shipped in `dist`.
+ *
+ * Run with `pnpm dev:mock`. It browses the repository's `fixtures/` folder.
+ */
+import { randomUUID } from "node:crypto";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const PORT = Number(process.env.MOCK_PORT ?? 7879);
+/** Delay multiplier for scripted runs: 0.05 makes a run finish in about a second. */
+const SPEED = Number(process.env.MOCK_SPEED ?? 1);
+/** Extra injection requests per run, to exercise long streams. */
+const FLOOD = Number(process.env.MOCK_FLOOD ?? 0);
+const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), "../../fixtures");
+
+const now = () => new Date().toISOString();
+const zero = () => ({ critical: 0, high: 0, medium: 0, low: 0, info: 0 });
+const count = (findings) =>
+  findings.reduce((c, f) => ((c[f.severity] += 1), c), zero());
+
+let db;
+function reset({ empty = false, docker = true } = {}) {
+  db?.sessions.forEach((s) => (s.cancelled = true));
+  db = { docker, kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
+}
+
+function audit(action, allowed = true, reason = null, sandbox = null) {
+  db.audit.unshift({ ts: now(), sandbox, action, allowed, reason });
+  db.audit.length = Math.min(db.audit.length, 1000);
+}
+
+// ---------------------------------------------------------------- project data
+
+const inside = (root, path) => path === root || path.startsWith(root + sep);
+
+const ENDPOINTS = [
+  ["GET", "/admin/stats", "server.js", 23, null, ["requireAuth"], []],
+  ["GET", "/debug", "server.js", 28, null, [], []],
+  ["GET", "/orders/:id", "server.js", 15, null, ["requireAuth"], [["id", "path", 17]]],
+  ["GET", "/tools/files", "routes/tools.js", 10, null, [], [["name", "query", 11]]],
+  ["POST", "/tools/ping", "routes/tools.js", 18, null, [], [["host", "body", 19]]],
+  ["GET", "/users/greet", "routes/users.js", 18, null, [], [["name", "query", 19]]],
+  ["GET", "/users/search", "routes/users.js", 7, null, [], [["q", "query", 8]]],
+].map(([method, path, file, line, handler, middlewares, params]) => ({
+  id: `${method} ${path}`,
+  method,
+  path,
+  file,
+  line,
+  handler,
+  middlewares,
+  params: params.map(([name, location, at]) => ({ name, location, file, line: at })),
+}));
+
+function addProject(source, name) {
+  const project = {
+    id: randomUUID(),
+    name: name || source.split(sep).pop(),
+    source_path: source,
+    workspace_path: `${source} (mock copy)`,
+    created_at: now(),
+    endpoint_count: ENDPOINTS.length,
+  };
+  db.projects.set(project.id, project);
+  audit(`import ${project.name}`);
+  return project;
+}
+
+async function tree(root, dir = root) {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name.startsWith(".env")) continue;
+    const full = join(dir, entry.name);
+    const path = relative(root, full).split(sep).join("/");
+    if (entry.isDirectory()) {
+      out.push({ path, dir: true, size: 0 }, ...(await tree(root, full)));
+    } else {
+      out.push({ path, dir: false, size: (await stat(full)).size });
+    }
+  }
+  return out;
+}
+
+const config = async (project) => {
+  try {
+    const raw = JSON.parse(await readFile(join(project.source_path, "proofcell.json"), "utf8"));
+    return {
+      entry: raw.entry ?? null,
+      port: raw.port ?? null,
+      env: raw.env ?? {},
+      identities: (raw.identities ?? []).map((i) => ({ role: i.role, headers: i.headers ?? {}, owns: i.owns ?? {} })),
+      access: raw.access ?? {},
+      samples: raw.samples ?? {},
+      services: raw.services ?? [],
+    };
+  } catch {
+    return { entry: "server.js", port: null, env: {}, identities: [], access: {}, samples: {}, services: [] };
+  }
+};
+
+function graph(endpoint) {
+  const node = (id, kind, label, status, file = null, note = null) => ({ id, kind, label, status, file, note });
+  const nodes = [
+    node("endpoint", "endpoint", endpoint.id, "real", endpoint.file),
+    node("f:server.js", "file", "server.js", "real", "server.js", "Entry file that mounts the route."),
+    node("p:express", "package", "express", "real", null, "Installed at build time with scripts disabled."),
+  ];
+  const edges = [
+    { from: "endpoint", to: "f:server.js", kind: "handles" },
+    { from: "f:server.js", to: "p:express", kind: "imports" },
+  ];
+  const add = (from, kind, n) => {
+    nodes.push(n);
+    edges.push({ from, to: n.id, kind });
+  };
+  if (endpoint.file !== "server.js") {
+    add("f:server.js", "imports", node(`f:${endpoint.file}`, "file", endpoint.file, "real", endpoint.file, "Defines the handler."));
+  }
+  const from = endpoint.file === "server.js" ? "f:server.js" : `f:${endpoint.file}`;
+  for (const other of ["routes/users.js", "routes/tools.js"]) {
+    if (other !== endpoint.file) {
+      add("f:server.js", "imports", node(`f:${other}`, "file", other, "mocked", other, "Sibling router replaced by an empty one."));
+    }
+  }
+  if (/users|orders|admin/.test(endpoint.path)) {
+    add(from, "imports", node("f:db.js", "file", "db.js", "real", "db.js", "Required by the handler."));
+    add("f:db.js", "queries", node("d:sqlite", "database", "SQLite (in memory)", "real", null, "Created and seeded by db.js itself."));
+  }
+  if (endpoint.middlewares.includes("requireAuth")) {
+    add("f:server.js", "imports", node("f:auth.js", "file", "auth.js", "real", "auth.js", "Middleware on this route."));
+  }
+  add("f:server.js", "reads", node("e:PORT", "env", "PORT", "mocked", null, "Set to the sandbox port."));
+  if (endpoint.path === "/debug") {
+    add("f:server.js", "reads", node("e:APP_SECRET", "env", "APP_SECRET", "mocked", null, "Fake value from proofcell.json."));
+    add("f:server.js", "reads", node("s:mail", "service", "SMTP server", "missing", null, "No stand-in exists for this service."));
+  }
+  return { nodes, edges };
+}
+
+// ------------------------------------------------------------------- findings
+
+const enc = encodeURIComponent;
+const req = (method, path, headers = {}, body = null) => ({ method, path, headers: { host: "app:3000", ...headers }, body });
+const res = (status, body, type = "application/json", ms = 12) => ({
+  status,
+  headers: { "content-type": `${type}; charset=utf-8`, "content-length": String(Buffer.byteLength(body)), "x-powered-by": "Express" },
+  body,
+  truncated: false,
+  duration_ms: ms,
+});
+
+const step = (file, line, code, note) => ({ file, line, code, note });
+
+/** What a mock run "discovers" per endpoint. */
+const PROBLEMS = {
+  "GET /users/search": [
+    {
+      rule: "sqli.error-based",
+      suite: "injection",
+      title: "SQL injection in query parameter q",
+      severity: "critical",
+      cwe: "CWE-89",
+      param: "q",
+      line: 10,
+      description: "The value of q is concatenated into a SQL statement. A quote changes the query's structure.",
+      note: "A single quote made SQLite report a syntax error from the statement built with the input.",
+      request: req("GET", `/users/search?q=${enc("zz'")}`),
+      response: res(500, JSON.stringify({ error: 'near "\'": syntax error', stack: "Error: near \"'\": syntax error\n    at /app/routes/users.js:11:20" })),
+      highlights: ['near \\"\'\\": syntax error'],
+      trace: [
+        step("routes/users.js", 8, 'const q = req.query.q || "";', "q comes from the query string."),
+        step("routes/users.js", 10, "const sql = \"SELECT id, name FROM users WHERE name LIKE '%\" + q + \"%'\";", "q is concatenated into SQL."),
+        step("routes/users.js", 11, "res.json(db.prepare(sql).all());", "The statement is run."),
+      ],
+      recommendation: "Use a bound parameter:\ndb.prepare(\"SELECT id, name FROM users WHERE name LIKE ?\").all(`%${q}%`)",
+    },
+    {
+      rule: "error.stack-trace",
+      suite: "validation",
+      title: "Stack trace returned to the client",
+      severity: "medium",
+      cwe: "CWE-209",
+      param: "q",
+      line: 13,
+      description: "Errors are sent to the client with the stack, which reveals file paths and code structure.",
+      note: "The response body contains a server side stack trace.",
+      request: req("GET", `/users/search?q=${enc("zz'")}`),
+      response: res(500, JSON.stringify({ stack: "Error: syntax error\n    at /app/routes/users.js:11:20" })),
+      highlights: ["at /app/routes/users.js:11:20"],
+      trace: [],
+      recommendation: "Log the stack on the server and answer with a generic message.",
+    },
+  ],
+  "GET /users/greet": [
+    {
+      rule: "xss.reflected",
+      suite: "injection",
+      title: "Reflected cross-site scripting in name",
+      severity: "high",
+      cwe: "CWE-79",
+      param: "name",
+      line: 19,
+      description: "name is placed into an HTML page without escaping.",
+      note: "A script tag sent in name came back unchanged in an HTML response.",
+      request: req("GET", `/users/greet?name=${enc("<script>alert(7)</script>")}`),
+      response: res(200, "<h1>Hello <script>alert(7)</script></h1>", "text/html"),
+      highlights: ["<script>alert(7)</script>"],
+      trace: [step("routes/users.js", 19, "res.send(`<h1>Hello ${req.query.name || \"there\"}</h1>`);", "Input is written into HTML.")],
+      recommendation: "Escape the value for HTML, or return JSON and let the client render text.",
+    },
+  ],
+  "GET /tools/files": [
+    {
+      rule: "path.traversal",
+      suite: "injection",
+      title: "Path traversal reads files outside the public folder",
+      severity: "high",
+      cwe: "CWE-22",
+      param: "name",
+      line: 11,
+      description: "name is joined to the public folder without checking where the result points.",
+      note: "A planted canary file outside the app was returned.",
+      request: req("GET", `/tools/files?name=${enc("../../etc/proofcell-canary")}`),
+      response: res(200, "pc-canary-7f3a91c2\n", "text/plain"),
+      highlights: ["pc-canary-7f3a91c2"],
+      trace: [
+        step("routes/tools.js", 11, 'fs.readFile(path.join(PUBLIC, String(req.query.name || "hello.txt")), "utf8", ...)', "Input reaches the file read."),
+      ],
+      recommendation: "Resolve the path and refuse it unless it stays inside PUBLIC.",
+    },
+  ],
+  "POST /tools/ping": [
+    {
+      rule: "cmd.injection",
+      suite: "injection",
+      title: "Command injection in host",
+      severity: "critical",
+      cwe: "CWE-78",
+      param: "host",
+      line: 20,
+      description: "host is appended to a shell command line.",
+      note: "The injected command called the sandbox callback listener.",
+      request: req("POST", "/tools/ping", { "content-type": "application/json" }, JSON.stringify({ host: "x; wget -qO- http://callback.proofcell:9000/c1" })),
+      response: res(200, "pinging x\n", "text/plain", 148),
+      highlights: [],
+      trace: [
+        step("routes/tools.js", 19, 'const host = (req.body && req.body.host) || "127.0.0.1";', "host comes from the body."),
+        step("routes/tools.js", 20, 'exec("echo pinging " + host, ...)', "It is run by a shell."),
+      ],
+      recommendation: "Do not use a shell. Use execFile with an argument list and validate the host.",
+    },
+  ],
+  "GET /orders/:id": [
+    {
+      rule: "authz.bola",
+      suite: "authorization",
+      title: "Any signed-in user can read another user's order",
+      severity: "high",
+      cwe: "CWE-639",
+      param: "id",
+      line: 17,
+      description: "The order is looked up by id alone, without checking that it belongs to the caller.",
+      note: "bob received alice's order.",
+      request: req("GET", "/orders/1", { authorization: "Bearer token-bob" }),
+      response: res(200, JSON.stringify({ id: 1, user_id: 1, item: "keyboard", total: 49 })),
+      highlights: ['"user_id":1'],
+      trace: [],
+      recommendation: "Filter by owner: WHERE id = ? AND user_id = ?, and answer 404 otherwise.",
+    },
+  ],
+  "GET /admin/stats": [
+    {
+      rule: "authz.function-level",
+      suite: "authorization",
+      title: "Ordinary users reach the admin statistics",
+      severity: "high",
+      cwe: "CWE-862",
+      param: null,
+      line: 23,
+      description: "The route requires a login but never checks the role.",
+      note: "alice, who is not an admin, received 200.",
+      request: req("GET", "/admin/stats", { authorization: "Bearer token-alice" }),
+      response: res(200, JSON.stringify({ users: 3, orders: 2, revenue: 248 })),
+      highlights: [],
+      trace: [],
+      recommendation: "Add a role check after requireAuth and answer 403 for non-admins.",
+    },
+  ],
+  "GET /debug": [
+    {
+      rule: "leak.canary",
+      suite: "canary",
+      title: "Environment variables returned to anyone",
+      severity: "critical",
+      cwe: "CWE-200",
+      param: null,
+      line: 29,
+      description: "The route returns the whole process environment without authentication.",
+      note: "The planted secret appeared in the response.",
+      request: req("GET", "/debug"),
+      response: res(200, JSON.stringify({ env: { APP_SECRET: "fixture-not-a-real-secret", PROOFCELL_CANARY: "pc-canary-5d0e44ab", PORT: "3000" } })),
+      highlights: ["pc-canary-5d0e44ab"],
+      trace: [step("server.js", 29, "res.json({ env: process.env });", "The whole environment is sent.")],
+      recommendation: "Remove the route, or return only named, non-secret values to administrators.",
+    },
+  ],
+};
+
+function finding(projectId, sessionId, endpoint, p, source = "dynamic") {
+  const evidence =
+    source === "static"
+      ? { request: null, response: null, trace: p.trace, note: null }
+      : { request: p.request, response: p.response, trace: p.trace, note: p.note, highlights: p.highlights };
+  return {
+    id: randomUUID(),
+    project_id: projectId,
+    session_id: sessionId,
+    source,
+    rule_id: source === "static" ? `static.${p.rule}` : p.rule,
+    title: p.title,
+    severity: p.severity,
+    confidence: source === "static" ? "medium" : "high",
+    cwe: p.cwe,
+    file: endpoint.file,
+    line: p.line,
+    endpoint_id: endpoint.id,
+    param: p.param,
+    fingerprint: `${source}:${p.rule}:${endpoint.id}:${p.param}`,
+    description: p.description,
+    evidence,
+    recommendation: p.recommendation,
+  };
+}
+
+function scan(projectId) {
+  const found = [];
+  for (const endpoint of ENDPOINTS) {
+    for (const p of PROBLEMS[endpoint.id] ?? []) {
+      if (p.trace.length) found.push(finding(projectId, null, endpoint, p, "static"));
+    }
+  }
+  db.scans.set(projectId, found);
+  return found;
+}
+
+const allFindings = () => [...[...db.scans.values()].flat(), ...[...db.sessions.values()].flatMap((s) => s.findings)];
+const RANK = ["critical", "high", "medium", "low", "info"];
+const sortFindings = (list) => [...list].sort((a, b) => RANK.indexOf(a.severity) - RANK.indexOf(b.severity));
+
+// ------------------------------------------------------------------ sessions
+
+function emit(run, kind, data) {
+  const event = { seq: run.events.length + 1, session_id: run.session.id, ts: now(), kind, data };
+  run.events.push(event);
+  for (const client of run.clients) send(client, event);
+  if (kind === "status" && ["completed", "failed", "cancelled"].includes(data.status)) {
+    for (const client of run.clients) client.end();
+    run.clients.clear();
+  }
+}
+
+const send = (client, event) => client.write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms * SPEED));
+
+async function pause(run, ms) {
+  await sleep(ms);
+  if (run.cancelled) throw new Error("cancelled");
+}
+
+function setStatus(run, status) {
+  run.session.status = status;
+  if (["completed", "failed", "cancelled"].includes(status)) run.session.finished_at = now();
+  emit(run, "status", { status });
+}
+
+async function simulate(run, project, endpoint) {
+  const log = (stream, line) => emit(run, "log", { stream, line });
+  const suites = run.session.suites;
+  const sandbox = {
+    id: run.session.id,
+    state: "building",
+    image: "node:24-alpine",
+    network: `proofcell-${run.session.id.slice(0, 8)}`,
+    internet_access: false,
+    user: "node (uid 1000)",
+    memory_limit_bytes: 536870912,
+    cpu_limit: 1,
+    pids_limit: 128,
+    read_only_root: true,
+    containers: [],
+    files_included: endpoint.file === "server.js" ? 4 : 5,
+    files_excluded: endpoint.file === "server.js" ? 5 : 4,
+    stubbed: ["routes/users.js", "routes/tools.js"].filter((f) => f !== endpoint.file),
+  };
+  const update = (changes) => {
+    Object.assign(sandbox, changes);
+    run.sandbox = { ...sandbox, containers: [...sandbox.containers] };
+    emit(run, "sandbox", run.sandbox);
+  };
+  let n = 0;
+  let metrics = null;
+  const exchange = async (suite, rule, identity, request, response, ms = 25) => {
+    n += 1;
+    run.requestCount = n;
+    emit(run, "request", { n, suite, rule_id: rule, identity, request });
+    await pause(run, ms);
+    emit(run, "response", { n, response });
+    if (response.status >= 500) log("app", `[error] ${request.method} ${request.path} -> ${response.status}`);
+    else if (n % 5 === 1) log("app", `${request.method} ${request.path} -> ${response.status}`);
+  };
+  const check = (rule_id, title, suite, outcome, requests, note = null) => {
+    const result = { rule_id, title, suite, outcome, requests, note };
+    run.checks.push(result);
+    emit(run, "check", result);
+  };
+
+  try {
+    setStatus(run, "queued");
+    await pause(run, 300);
+    setStatus(run, "analyzing");
+    await pause(run, 700);
+    run.graph = graph(endpoint);
+    emit(run, "graph", run.graph);
+    setStatus(run, "building");
+    update({ state: "building" });
+    audit(`build sandbox for ${endpoint.id}`, true, null, sandbox.id);
+    for (const line of [
+      "Copying 4 source files",
+      "npm install express@5 --ignore-scripts --omit=dev",
+      "added 66 packages in 3s",
+      "Image ready",
+    ]) {
+      await pause(run, 500);
+      log("build", line);
+    }
+    update({ state: "starting" });
+    setStatus(run, "running");
+    await pause(run, 500);
+    update({
+      state: "ready",
+      containers: [
+        { name: `pc-app-${sandbox.id.slice(0, 8)}`, role: "app", image: "node:24-alpine" },
+        { name: `pc-gw-${sandbox.id.slice(0, 8)}`, role: "gateway", image: "node:24-alpine" },
+      ],
+    });
+    log("system", "Network is internal. Internet access: none.");
+    log("app", "vuln-express listening");
+    metrics = setInterval(() => {
+      if (run.session.status !== "cancelled") {
+        emit(run, "metrics", { cpu_percent: 5 + Math.random() * 40, memory_bytes: 48e6 + Math.random() * 3e7, pids: 7 + Math.floor(Math.random() * 4) });
+      }
+    }, Math.max(2000 * SPEED, 60));
+    emit(run, "metrics", { cpu_percent: 12, memory_bytes: 51e6, pids: 7 });
+    setStatus(run, "testing");
+
+    const problems = PROBLEMS[endpoint.id] ?? [];
+    // A repeat run "fixes" the milder problems, so the comparison has something to show.
+    const repeat = [...db.sessions.values()].some(
+      (o) => o !== run && o.session.endpoint_id === endpoint.id && o.session.project_id === project.id && o.session.status === "completed",
+    );
+    const found = problems.filter((p) => suites.includes(p.suite) && !(repeat && p.severity === "medium") && !project.name.includes("fixed"));
+    const path = endpoint.path.replace(":id", "1");
+    const payloads = ["' OR 1=1 --", "<svg onload=alert(1)>", "../../etc/passwd", "$(id)", "{{7*7}}", "%00", "A".repeat(64)];
+    const param = endpoint.params[0];
+    const probe = (value) =>
+      param?.location === "body"
+        ? req(endpoint.method, path, { "content-type": "application/json" }, JSON.stringify({ [param.name]: value }))
+        : req(endpoint.method, param?.location === "query" ? `${path}?${param.name}=${enc(value)}` : path);
+
+    for (const suite of suites) {
+      if (suite === "static") continue;
+      log("system", `Running ${suite} checks`);
+      for (const p of found.filter((x) => x.suite === suite)) {
+        await exchange(suite, p.rule, "anonymous", p.request, p.response, 180);
+        const f = finding(project.id, run.session.id, endpoint, p);
+        run.findings.push(f);
+        run.session.counts = count(run.findings);
+        emit(run, "finding", f);
+        check(p.rule, p.title, suite, "failed", 1);
+      }
+      if (suite === "injection") {
+        for (const value of payloads) {
+          await exchange(suite, "injection.probe", "anonymous", probe(value), res(200, "[]", "application/json", 3 + Math.floor(Math.random() * 30)), 70);
+        }
+        for (let i = 0; i < FLOOD; i += 1) {
+          n += 1;
+          run.requestCount = n;
+          emit(run, "request", { n, suite, rule_id: "injection.fuzz", identity: "anonymous", request: probe(`fuzz-${i}`) });
+          emit(run, "response", { n, response: res(i % 37 === 0 ? 400 : 200, "[]", "application/json", i % 50) });
+          if (i % 250 === 249) await pause(run, 120);
+        }
+        if (!found.some((p) => p.rule === "sqli.error-based")) check("sqli.error-based", "Error-based SQL injection", suite, "passed", payloads.length);
+        check("ssrf.callback", "Server-side request forgery", suite, "skipped", 0, "No input of this endpoint is used as a URL.");
+        check("sqli.time-based", "Time-based SQL injection", suite, "inconclusive", 6, "Response times varied too much to judge.");
+        check("template.injection", "Template injection", suite, "passed", 2);
+      } else if (suite === "validation") {
+        await exchange(suite, "validation.oversized", "anonymous", probe("x".repeat(400)), res(400, '{"error":"too long"}'), 90);
+        await exchange(suite, "validation.type", "anonymous", probe("[object]"), res(200, "[]"), 90);
+        check("validation.oversized", "Oversized input is handled", suite, "passed", 1);
+        check("validation.type", "Wrong types are handled", suite, "passed", 1);
+      } else if (suite === "authentication") {
+        const guarded = endpoint.middlewares.includes("requireAuth");
+        if (!guarded) check("authn.forged-token", "Forged token is refused", suite, "skipped", 0, "The endpoint has no authentication to test.");
+        else {
+          await exchange(suite, "authn.missing", "anonymous", req(endpoint.method, path), res(401, '{"error":"unauthorized"}'), 90);
+          await exchange(suite, "authn.forged-token", "anonymous", req(endpoint.method, path, { authorization: "Bearer forged" }), res(401, '{"error":"unauthorized"}'), 90);
+          check("authn.missing", "Missing credentials are refused", suite, "passed", 1);
+          check("authn.forged-token", "Forged token is refused", suite, "passed", 1);
+        }
+      } else if (suite === "authorization") {
+        const owned = endpoint.path.includes(":id");
+        const admin = endpoint.path.startsWith("/admin");
+        const guarded = endpoint.middlewares.includes("requireAuth");
+        const cells = [];
+        for (const identity of ["anonymous", "user", "other", "admin"]) {
+          for (const owner of owned ? ["user", "other"] : [null]) {
+            const expected = !guarded && !admin ? "allow" : identity === "anonymous" ? "deny" : identity === "admin" ? "allow" : admin ? "deny" : !owned || identity === owner ? "allow" : "deny";
+            const actual = !guarded ? "allow" : identity === "anonymous" ? "deny" : "allow";
+            const status = actual === "allow" ? 200 : 401;
+            const target = owned ? endpoint.path.replace(":id", owner === "other" ? "2" : "1") : path;
+            await exchange(suite, "authz.matrix", identity, req(endpoint.method, target), res(status, status === 200 ? '{"ok":true}' : '{"error":"unauthorized"}'), 60);
+            cells.push({ identity, resource_owner: owner, expected, actual, status, violation: expected === "deny" && actual === "allow" });
+          }
+        }
+        run.matrix = { endpoint_id: endpoint.id, cells, basis: owned || admin ? "guessed from the path" : "proofcell.json" };
+        emit(run, "matrix", run.matrix);
+        if (!found.some((p) => p.suite === suite)) check("authz.matrix", "Access matches the expected roles", suite, "passed", cells.length);
+      } else if (suite === "canary") {
+        await exchange(suite, "leak.canary", "anonymous", req(endpoint.method, path), res(200, "{}"), 90);
+        if (!found.some((p) => p.suite === suite)) check("leak.canary", "Planted secrets stay inside", suite, "passed", 1);
+      }
+    }
+    if (suites.includes("static")) {
+      const before = run.findings.length;
+      for (const p of problems.filter((x) => x.trace.length && !project.name.includes("fixed"))) {
+        const f = finding(project.id, run.session.id, endpoint, p, "static");
+        run.findings.push(f);
+        run.session.counts = count(run.findings);
+        emit(run, "finding", f);
+      }
+      check("static.taint", "Input does not reach dangerous calls", "static", run.findings.length > before ? "failed" : "passed", 0);
+    }
+
+    setStatus(run, "cleaning");
+    clearInterval(metrics);
+    await pause(run, 600);
+    update({ state: "destroyed", containers: [] });
+    audit(`destroy sandbox for ${endpoint.id}`, true, null, sandbox.id);
+    setStatus(run, "completed");
+  } catch (error) {
+    clearInterval(metrics);
+    if (error.message !== "cancelled") {
+      run.session.error = String(error.message);
+      emit(run, "error", { message: run.session.error });
+    }
+    if (run.sandbox) update({ state: "destroyed", containers: [] });
+    setStatus(run, error.message === "cancelled" ? "cancelled" : "failed");
+  }
+}
+
+function result(run) {
+  const project = db.projects.get(run.session.project_id);
+  return {
+    session: run.session,
+    project_name: project?.name ?? "",
+    endpoint: ENDPOINTS.find((e) => e.id === run.session.endpoint_id) ?? null,
+    graph: run.graph,
+    sandbox: run.sandbox,
+    checks: run.checks,
+    matrix: run.matrix,
+    findings: sortFindings(run.findings),
+    request_count: run.requestCount,
+  };
+}
+
+function diff(after) {
+  const before = [...db.sessions.values()]
+    .filter(
+      (o) =>
+        o !== after &&
+        o.session.status === "completed" &&
+        o.session.endpoint_id === after.session.endpoint_id &&
+        o.session.project_id === after.session.project_id &&
+        o.session.created_at < after.session.created_at,
+    )
+    .pop();
+  if (!before) return null;
+  const had = new Set(before.findings.map((f) => f.fingerprint));
+  const has = new Set(after.findings.map((f) => f.fingerprint));
+  const gone = before.findings.filter((f) => !has.has(f.fingerprint));
+  const ran = new Set(after.session.suites);
+  return {
+    before: before.session,
+    after: after.session,
+    fixed: gone.filter((f) => ran.has(f.evidence.request ? "validation" : "static")),
+    new: after.findings.filter((f) => !had.has(f.fingerprint)),
+    remaining: after.findings.filter((f) => had.has(f.fingerprint)),
+    unverified: gone.filter((f) => !ran.has(f.evidence.request ? "validation" : "static")),
+  };
+}
+
+// ---------------------------------------------------------------------- HTTP
+
+class Problem extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+const need = (value, what) => {
+  if (!value) throw new Problem(404, `No such ${what}.`);
+  return value;
+};
+
+async function route(method, url, body) {
+  const parts = url.pathname.split("/").slice(2).map(decodeURIComponent);
+  const q = url.searchParams;
+  const [head, id, sub] = parts;
+  const project = () => need(db.projects.get(id), "project");
+  const run = () => need(db.sessions.get(id), "session");
+
+  if (head === "__mock" && id === "reset" && method === "POST") return (reset(body), { ok: true });
+  if (head === "health") return { ok: true, version: "mock", docker: db.docker, docker_version: db.docker ? "29.6.1 (mock)" : null, kill_switch: db.kill, mock: true };
+  if (head === "stats") {
+    const sessions = [...db.sessions.values()].map((s) => s.session).reverse();
+    return { projects: db.projects.size, sessions: sessions.length, findings: count(allFindings()), recent_sessions: sessions.slice(0, 8) };
+  }
+  if (head === "fs") {
+    const path = resolve(q.get("path") || FIXTURES);
+    if (!inside(FIXTURES, path)) throw new Problem(400, "The mock server only browses the fixtures folder.");
+    const entries = await readdir(path, { withFileTypes: true }).catch(() => null);
+    if (!entries) throw new Problem(400, "No folder at that path.");
+    const dirs = [];
+    for (const e of entries.filter((x) => x.isDirectory() && x.name !== "node_modules")) {
+      const full = join(path, e.name);
+      dirs.push({ name: e.name, path: full, is_project: !!(await stat(join(full, "package.json")).catch(() => null)) });
+    }
+    return { path, parent: path === FIXTURES ? null : dirname(path), dirs };
+  }
+  if (head === "projects" && !id) {
+    if (method === "GET") return [...db.projects.values()].reverse();
+    if (typeof body.path !== "string") throw new Problem(400, "A path is required.");
+    const path = resolve(body.path);
+    if (!inside(FIXTURES, path)) throw new Problem(400, "The mock server only imports folders under fixtures/.");
+    if (!(await stat(join(path, "package.json")).catch(() => null))) throw new Problem(400, "That folder has no package.json, so it is not a Node project.");
+    await sleep(400);
+    return addProject(path, body.name);
+  }
+  if (head === "projects") {
+    const p = project();
+    if (!sub && method === "GET") return p;
+    if (!sub && method === "DELETE") {
+      db.projects.delete(p.id);
+      db.scans.delete(p.id);
+      for (const [key, s] of db.sessions) if (s.session.project_id === p.id) db.sessions.delete(key);
+      audit(`remove project ${p.name}`);
+      return null;
+    }
+    if (sub === "tree") return tree(p.source_path);
+    if (sub === "file") {
+      const full = resolve(p.source_path, q.get("path") ?? "");
+      if (!inside(p.source_path, full) || /(^|[\\/])\.env/.test(full)) throw new Problem(400, "That path is not part of the project.");
+      const content = await readFile(full, "utf8").catch(() => null);
+      if (content === null) throw new Problem(404, "No such file.");
+      return { path: q.get("path"), content };
+    }
+    if (sub === "config") return config(p);
+    if (sub === "endpoints") return ENDPOINTS;
+    if (sub === "graph") return graph(need(ENDPOINTS.find((e) => e.id === q.get("endpoint")), "endpoint"));
+    if (sub === "scan" && method === "POST") {
+      await sleep(600);
+      audit(`scan source of ${p.name}`);
+      return sortFindings(p.name.includes("fixed") ? [] : scan(p.id));
+    }
+  }
+  if (head === "sessions" && !id) {
+    if (method === "GET") {
+      const project_id = q.get("project");
+      return [...db.sessions.values()].map((s) => s.session).filter((s) => !project_id || s.project_id === project_id).reverse();
+    }
+    const p = need(db.projects.get(body.project_id), "project");
+    const endpoint = need(ENDPOINTS.find((e) => e.id === body.endpoint_id), "endpoint");
+    if (db.kill) {
+      audit(`start ${endpoint.id}`, false, "kill switch engaged");
+      throw new Problem(409, "The kill switch is engaged.");
+    }
+    if (!db.docker) throw new Problem(503, "Docker is not running.");
+    const session = { id: randomUUID(), project_id: p.id, endpoint_id: endpoint.id, status: "queued", suites: body.suites ?? [], created_at: now(), finished_at: null, error: null, counts: zero() };
+    const state = { session, events: [], clients: new Set(), findings: [], checks: [], graph: null, sandbox: null, matrix: null, requestCount: 0, cancelled: false };
+    db.sessions.set(session.id, state);
+    audit(`start run ${endpoint.id}`, true, null, session.id);
+    void simulate(state, p, endpoint);
+    return session;
+  }
+  if (head === "sessions") {
+    const s = run();
+    if (!sub) return s.session;
+    if (sub === "result") return result(s);
+    if (sub === "diff") return need(diff(s), "earlier completed run of this endpoint");
+    if (sub === "events") return s.events.filter((e) => e.seq > Number(q.get("after") ?? 0));
+    if (sub === "cancel" && method === "POST") {
+      if (!["completed", "failed", "cancelled"].includes(s.session.status)) {
+        s.cancelled = true;
+        audit(`cancel run ${s.session.endpoint_id}`, true, null, s.session.id);
+        await sleep(200);
+      }
+      return s.session;
+    }
+  }
+  if (head === "findings" && !id) {
+    return sortFindings(allFindings().filter((f) => (!q.get("project") || f.project_id === q.get("project")) && (!q.get("session") || f.session_id === q.get("session"))));
+  }
+  if (head === "findings" && sub === "replay") {
+    const f = need(allFindings().find((x) => x.id === id), "finding");
+    if (db.kill) throw new Problem(409, "The kill switch is engaged.");
+    if (!db.docker) throw new Problem(503, "Docker is not running.");
+    await sleep(1500);
+    audit(`replay ${f.rule_id}`);
+    return { request: f.evidence.request, response: f.evidence.response, reproduced: f.rule_id === "cmd.injection" ? null : true };
+  }
+  if (head === "audit") return db.audit.slice(0, Number(q.get("limit") ?? 200));
+  if (head === "kill" && method === "POST") {
+    db.kill = body.engaged === true;
+    audit(db.kill ? "engage kill switch" : "release kill switch");
+    if (db.kill) db.sessions.forEach((s) => (s.cancelled = true));
+    return { kill_switch: db.kill };
+  }
+  throw new Problem(404, "No such route.");
+}
+
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url ?? "/", `http://127.0.0.1:${PORT}`);
+  const json = (status, value) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(value === null ? undefined : JSON.stringify(value));
+  };
+  try {
+    // The same refusals as the real server, so proxy mistakes show up here.
+    const hosts = [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
+    const origin = request.headers.origin;
+    if (!hosts.includes(request.headers.host ?? "")) throw new Problem(403, "Unknown host.");
+    if (origin && !hosts.map((h) => `http://${h}`).includes(origin)) throw new Problem(403, "Unknown origin.");
+    if (request.method !== "GET" && !(request.headers["content-type"] ?? "").startsWith("application/json")) {
+      throw new Problem(403, "Bodies must be application/json.");
+    }
+
+    const stream = url.pathname.match(/^\/api\/sessions\/([^/]+)\/stream$/);
+    if (stream) {
+      const run = need(db.sessions.get(stream[1]), "session");
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      const after = Number(request.headers["last-event-id"] ?? 0);
+      for (const event of run.events) if (event.seq > after) send(response, event);
+      if (["completed", "failed", "cancelled"].includes(run.session.status)) return response.end();
+      run.clients.add(response);
+      request.on("close", () => run.clients.delete(response));
+      return;
+    }
+
+    const report = url.pathname.match(/^\/api\/sessions\/([^/]+)\/report$/);
+    if (report) return exportReport(response, need(db.sessions.get(report[1]), "session"), url.searchParams.get("format") ?? "json");
+
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const value = await route(request.method, url, raw ? JSON.parse(raw) : {});
+    json(value === null ? 204 : 200, value);
+  } catch (error) {
+    json(error.status ?? 500, { error: error.message });
+  }
+});
+
+function exportReport(response, run, format) {
+  const data = result(run);
+  const md = [`# Mock report: ${data.session.endpoint_id}`, "", ...data.findings.map((f) => `- ${f.severity}: ${f.title}`)].join("\n");
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const [type, body] =
+    format === "md"
+      ? ["text/markdown", md]
+      : format === "html"
+        ? ["text/html", `<!doctype html><meta charset="utf-8"><title>Mock report</title><pre>${esc(md)}</pre>`]
+        : ["application/json", JSON.stringify(data, null, 2)];
+  response.writeHead(200, {
+    "content-type": `${type}; charset=utf-8`,
+    "content-disposition": `attachment; filename="proofcell-${run.session.id.slice(0, 8)}.${format}"`,
+  });
+  response.end(body);
+}
+
+reset();
+server.listen(PORT, "127.0.0.1", () => console.log(`Proofcell MOCK server on http://127.0.0.1:${PORT}`));

@@ -1,0 +1,37 @@
+import type { SessionStatus } from "../api/types";
+
+export const PHASES = ["queued", "analyzing", "building", "running", "testing", "cleaning"] as const;
+
+export type PhaseState = "done" | "active" | "pending" | "stopped";
+export type Phase = { id: (typeof PHASES)[number]; state: PhaseState; ms: number | null };
+
+/**
+ * Where a run is, and how long each step took, from its status changes. `now`
+ * times the step still in progress.
+ */
+export function phases(history: { status: SessionStatus; ts: string }[], now: number): Phase[] {
+  const at = new Map<SessionStatus, number>();
+  for (const entry of history) if (!at.has(entry.status)) at.set(entry.status, Date.parse(entry.ts));
+  const last = history[history.length - 1]?.status;
+  const ended = last === "completed" || last === "failed" || last === "cancelled";
+  // The furthest step reached before the run ended.
+  let reached = -1;
+  PHASES.forEach((id, i) => {
+    if (at.has(id)) reached = i;
+  });
+  // `cleaning` runs after a failure too; the step that broke is the one before it.
+  const broken = last === "failed" || last === "cancelled" ? PHASES.reduce((b, id, i) => (id !== "cleaning" && at.has(id) ? i : b), -1) : -1;
+  const times = history.map((h) => Date.parse(h.ts));
+
+  return PHASES.map((id, i): Phase => {
+    const start = at.get(id);
+    const next = start === undefined ? undefined : times.find((t) => t > start);
+    const ms = start === undefined ? null : next !== undefined ? next - start : ended ? null : Math.max(0, now - start);
+    let state: PhaseState;
+    if (i === broken) state = "stopped";
+    else if (last === "completed" || i < reached || (ended && i === reached)) state = "done";
+    else if (i === reached) state = "active";
+    else state = "pending";
+    return { id, state, ms };
+  });
+}

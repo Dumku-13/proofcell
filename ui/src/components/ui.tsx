@@ -1,0 +1,363 @@
+import {
+  CheckCircleIcon,
+  CircleDashedIcon,
+  QuestionIcon,
+  WarningOctagonIcon,
+  XCircleIcon,
+  type Icon,
+} from "@phosphor-icons/react";
+import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { ApiError } from "../api/client";
+import type { CheckOutcome, NodeStatus, SessionStatus, Severity, SeverityCounts } from "../api/types";
+import { isFinal, STATUS_LABEL } from "../lib/format";
+import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../lib/severity";
+
+export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
+
+export function Page({ children, wide }: { children: ReactNode; wide?: boolean }) {
+  return <div className={cx("mx-auto w-full px-3 py-4 sm:px-5", wide ? "max-w-[1600px]" : "max-w-6xl")}>{children}</div>;
+}
+
+export function PageHeader({
+  title,
+  meta,
+  actions,
+  mono,
+}: {
+  title: ReactNode;
+  meta?: ReactNode;
+  actions?: ReactNode;
+  mono?: boolean;
+}) {
+  return (
+    <header className="mb-4 flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h1 className={cx("break-words", mono && "font-mono text-lg font-medium")}>{title}</h1>
+        {meta && <div className="mt-1 text-sm text-ink-3">{meta}</div>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+    </header>
+  );
+}
+
+export function Panel({
+  title,
+  actions,
+  children,
+  className,
+  bodyClass,
+}: {
+  title?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+  className?: string;
+  bodyClass?: string;
+}) {
+  const id = useId();
+  return (
+    <section className={cx("panel flex flex-col", className)} aria-labelledby={title ? id : undefined}>
+      {title && (
+        <div className="panel-head">
+          <h2 id={id} className="text-base">
+            {title}
+          </h2>
+          {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+        </div>
+      )}
+      <div className={cx("min-h-0 min-w-0", bodyClass)}>{children}</div>
+    </section>
+  );
+}
+
+export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="px-4 py-8 text-center">
+      <p className="font-medium">{title}</p>
+      {children && <p className="mx-auto mt-1 max-w-[52ch] text-sm text-ink-3">{children}</p>}
+      {action && <div className="mt-3 flex justify-center gap-2">{action}</div>}
+    </div>
+  );
+}
+
+export function ErrorNote({ error, onRetry, className }: { error: unknown; onRetry?: () => void; className?: string }) {
+  const message = error instanceof Error ? error.message : "Something went wrong.";
+  const offline = error instanceof ApiError && error.status === 0;
+  return (
+    <div role="alert" className={cx("rounded-md border border-danger/60 bg-danger/10 px-3 py-2 text-sm", className)}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex min-w-0 items-start gap-2">
+          <WarningOctagonIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
+          <span className="min-w-0 break-words">
+            {message}
+            {offline && " Start the server, then try again."}
+          </span>
+        </span>
+        {onRetry && (
+          <button type="button" className="btn" onClick={onRetry}>
+            Try again
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function Loading({ rows = 4, label = "Loading" }: { rows?: number; label?: string }) {
+  return (
+    <div role="status" className="space-y-2 p-3">
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="skeleton h-5" style={{ width: `${[92, 74, 85, 66, 90][i % 5] ?? 80}%` }} />
+      ))}
+    </div>
+  );
+}
+
+export function SeverityTag({ severity, className }: { severity: Severity; className?: string }) {
+  return (
+    <span className={cx("inline-flex items-center gap-1.5 text-sm font-semibold", SEVERITY_TEXT[severity], className)}>
+      <SeverityMark severity={severity} />
+      {SEVERITY_LABEL[severity]}
+    </span>
+  );
+}
+
+/** Four bars, filled by rank, so severity reads without colour. */
+export function SeverityMark({ severity }: { severity: Severity }) {
+  const filled = 4 - SEVERITIES.indexOf(severity);
+  return (
+    <span aria-hidden className="inline-flex h-3 items-end gap-px">
+      {[1, 2, 3, 4].map((level) => (
+        <span
+          key={level}
+          className={cx("w-[3px] rounded-[1px] bg-current", level > filled && "opacity-20")}
+          style={{ height: `${25 * level}%` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+export function SeveritySummary({ counts, empty = "No findings" }: { counts: SeverityCounts; empty?: string }) {
+  if (!total(counts)) return <span className="text-sm text-ink-3">{empty}</span>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm tabular-nums">
+      {SEVERITIES.filter((s) => counts[s] > 0).map((s) => (
+        <span key={s} className={cx("inline-flex items-center gap-1", SEVERITY_TEXT[s])} title={SEVERITY_LABEL[s]}>
+          <SeverityMark severity={s} />
+          <span className="font-semibold">{counts[s]}</span>
+          <span className="sr-only">{SEVERITY_LABEL[s]}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+export function Method({ method }: { method: string }) {
+  return (
+    <span className="inline-block w-[3.75rem] shrink-0 font-mono text-xs font-semibold text-ink-2">{method}</span>
+  );
+}
+
+export function StatusTag({ status }: { status: SessionStatus }) {
+  const running = !isFinal(status);
+  return (
+    <span
+      className={cx(
+        "inline-flex items-center gap-1.5 whitespace-nowrap text-sm font-medium",
+        running && "text-running",
+        status === "completed" && "text-ink-2",
+        status === "failed" && "text-danger",
+        status === "cancelled" && "text-ink-3",
+      )}
+    >
+      {running && <span aria-hidden className="running-dot size-2 rounded-full bg-running" />}
+      {STATUS_LABEL[status]}
+    </span>
+  );
+}
+
+export const OUTCOME: Record<CheckOutcome, { label: string; icon: Icon; className: string; means: string }> = {
+  failed: {
+    label: "Failed",
+    icon: XCircleIcon,
+    className: "border-high bg-high/15 text-high",
+    means: "Produced at least one finding.",
+  },
+  passed: {
+    label: "Passed",
+    icon: CheckCircleIcon,
+    className: "border-pass/70 text-pass",
+    means: "Ran properly and found nothing.",
+  },
+  inconclusive: {
+    label: "Inconclusive",
+    icon: QuestionIcon,
+    className: "hatch border-medium border-dashed text-medium",
+    means: "Ran, but the result proves nothing either way.",
+  },
+  skipped: {
+    label: "Skipped",
+    icon: CircleDashedIcon,
+    className: "border-edge border-dotted text-ink-3",
+    means: "Did not run.",
+  },
+};
+
+export function OutcomeTag({ outcome }: { outcome: CheckOutcome }) {
+  const { label, icon: IconFor, className } = OUTCOME[outcome];
+  return (
+    <span className={cx("inline-flex items-center gap-1 whitespace-nowrap rounded-sm border px-1.5 text-xs font-semibold", className)}>
+      <IconFor aria-hidden weight={outcome === "skipped" ? "regular" : "bold"} className="size-3.5" />
+      {label}
+    </span>
+  );
+}
+
+export const NODE_STATUS: Record<NodeStatus, { label: string; border: string; text: string; means: string }> = {
+  real: { label: "Real", border: "border-solid border-ink-2", text: "text-ink", means: "Runs as it is in your source." },
+  mocked: {
+    label: "Mocked",
+    border: "border-dashed border-mocked hatch",
+    text: "text-mocked",
+    means: "Replaced by a stand-in or a fake value.",
+  },
+  missing: {
+    label: "Missing",
+    border: "border-dotted border-danger",
+    text: "text-danger",
+    means: "Needed, but could not be provided.",
+  },
+};
+
+export function NodeStatusTag({ status }: { status: NodeStatus }) {
+  const s = NODE_STATUS[status];
+  return (
+    <span className={cx("inline-block rounded-sm border-2 px-1.5 text-xs font-semibold", s.border, s.text)}>{s.label}</span>
+  );
+}
+
+export type TabItem<T extends string> = { id: T; label: string; count?: number | undefined };
+
+/** WAI-ARIA tabs: arrows move between them. The panel is `role="tabpanel"`. */
+export function Tabs<T extends string>({
+  tabs,
+  active,
+  onChange,
+  label,
+  id,
+}: {
+  tabs: TabItem<T>[];
+  active: T;
+  onChange: (tab: T) => void;
+  label: string;
+  id: string;
+}) {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const at = tabs.findIndex((t) => t.id === active);
+    const to =
+      event.key === "ArrowRight"
+        ? (at + 1) % tabs.length
+        : event.key === "ArrowLeft"
+          ? (at - 1 + tabs.length) % tabs.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? tabs.length - 1
+              : null;
+    if (to === null) return;
+    event.preventDefault();
+    const next = tabs[to];
+    if (!next) return;
+    onChange(next.id);
+    event.currentTarget.querySelector<HTMLElement>(`#${id}-tab-${next.id}`)?.focus();
+  };
+  return (
+    <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex max-w-full gap-1 overflow-x-auto overflow-y-hidden border-b border-line">
+      {tabs.map((tab) => (
+        <button
+          key={tab.id}
+          type="button"
+          role="tab"
+          id={`${id}-tab-${tab.id}`}
+          aria-controls={`${id}-panel`}
+          aria-selected={tab.id === active}
+          tabIndex={tab.id === active ? 0 : -1}
+          onClick={() => onChange(tab.id)}
+          className={cx(
+            "-mb-px flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium focus-visible:-outline-offset-2",
+            tab.id === active ? "border-ink text-ink" : "border-transparent text-ink-3 hover:text-ink",
+          )}
+        >
+          {tab.label}
+          {tab.count !== undefined && <span className="rounded-sm bg-raised px-1 text-xs tabular-nums">{tab.count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function TabPanel({ id, tab, children, className }: { id: string; tab: string; children: ReactNode; className?: string }) {
+  return (
+    <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${tab}`} className={className}>
+      {children}
+    </div>
+  );
+}
+
+/** A modal built on `<dialog>`: focus is trapped and Escape closes it. */
+export function Dialog({
+  open,
+  onClose,
+  title,
+  children,
+  className,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    if (!open && dialog.open) dialog.close();
+  }, [open]);
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={id}
+      onClose={onClose}
+      className={cx(
+        "m-auto w-[min(32rem,calc(100vw-1.5rem))] rounded-md border border-edge bg-surface p-0 text-ink backdrop:bg-black/70",
+        className,
+      )}
+    >
+      {open && (
+        <div className="p-4">
+          <h2 id={id} className="mb-2">
+            {title}
+          </h2>
+          {children}
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: (id: string) => ReactNode }) {
+  const id = useId();
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <label htmlFor={id} className="text-sm font-medium text-ink-2">
+        {label}
+      </label>
+      {children(id)}
+      {hint && <p className="text-xs text-ink-3">{hint}</p>}
+    </div>
+  );
+}
