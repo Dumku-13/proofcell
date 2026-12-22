@@ -28,6 +28,15 @@ export function inlineCode(text: string): Span[] {
   return spans;
 }
 
+/** A stack trace in one line for a table cell: what happened, and the error itself. */
+export function errorHeadline(text: string, max = 200): string {
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const [first = ""] = lines;
+  const cause = lines.slice(1).find((l) => /^\w*Error\b/.test(l));
+  const headline = cause ? `${first} ${cause}` : first;
+  return headline.length > max ? `${headline.slice(0, max)}...` : headline;
+}
+
 export function clip(text: string, max: number): { text: string; clipped: boolean } {
   return text.length > max ? { text: text.slice(0, max), clipped: true } : { text, clipped: false };
 }

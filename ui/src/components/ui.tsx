@@ -87,10 +87,21 @@ export function Panel({
   );
 }
 
-export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+export function Empty({
+  title,
+  children,
+  action,
+  heading: Title = "p",
+}: {
+  title: string;
+  children?: ReactNode;
+  action?: ReactNode;
+  /** `h1` when this is the whole screen. */
+  heading?: "p" | "h1";
+}) {
   return (
     <div className="px-4 py-8 text-center">
-      <p className="font-medium">{title}</p>
+      <Title className="text-base font-medium">{title}</Title>
       {children && <p className="mx-auto mt-1 max-w-[52ch] text-sm text-ink-3">{children}</p>}
       {action && <div className="mt-3 flex justify-center gap-2">{action}</div>}
     </div>

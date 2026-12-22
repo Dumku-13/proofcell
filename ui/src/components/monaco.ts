@@ -23,7 +23,7 @@ monaco.editor.defineTheme("proofcell", {
   ],
   colors: {
     "editor.background": "#13171c",
-    "editorLineNumber.foreground": "#66748a",
+    "editorLineNumber.foreground": "#8f9bad",
     "editorLineNumber.activeForeground": "#e7ecf2",
     "editor.lineHighlightBackground": "#1c222b",
     "editorGutter.background": "#13171c",
