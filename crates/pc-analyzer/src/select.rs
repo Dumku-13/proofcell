@@ -56,7 +56,7 @@ pub(crate) struct Selection {
 }
 
 /// Never copied into a sandbox, whatever refers to them.
-pub(crate) fn is_secret(path: &str) -> bool {
+pub fn is_secret(path: &str) -> bool {
     let path = path.to_lowercase();
     if path
         .split('/')
@@ -227,7 +227,11 @@ impl Selection {
                 .any(|e| p.ends_with(e))
         }) {
             let configs = analysis.aliases.files.iter();
-            assets.extend(configs.filter(|p| known.contains(p.as_str())).cloned());
+            assets.extend(
+                configs
+                    .filter(|p| known.contains(p.as_str()) && !is_secret(p))
+                    .cloned(),
+            );
         }
         assets.retain(|path| !holds_a_private_key(root, path));
 

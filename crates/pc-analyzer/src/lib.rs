@@ -18,6 +18,8 @@ mod tests;
 
 pub use config::load_config;
 
+pub use select::is_secret;
+
 use analysis::Analysis;
 use anyhow::Result;
 use pc_core::{BuildPlan, DependencyGraph, Endpoint};
