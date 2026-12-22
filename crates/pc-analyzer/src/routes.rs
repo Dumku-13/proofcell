@@ -19,6 +19,7 @@ struct Walk<'i, 'a> {
     app_file: FileId,
     routes: Vec<Route>,
     index: HashMap<String, usize>,
+    visits: u32,
 }
 
 #[derive(Clone)]
@@ -34,6 +35,7 @@ pub(crate) fn flatten(interp: &Interp<'_>) -> Vec<Route> {
         app_file: 0,
         routes: Vec::new(),
         index: HashMap::new(),
+        visits: 0,
     };
     for (id, object) in interp.objects.iter().enumerate() {
         if let Object::Router(r) = object
@@ -106,7 +108,9 @@ impl<'a> Walk<'_, 'a> {
         let Object::Router(router) = &interp.objects[id] else {
             return;
         };
-        if visiting.contains(&id) || visiting.len() > 16 {
+        // Routers mounted into each other many times over would multiply without end.
+        self.visits += 1;
+        if visiting.contains(&id) || visiting.len() > 16 || self.visits > 10_000 {
             return;
         }
         visiting.push(id);
@@ -215,7 +219,7 @@ impl<'a> Walk<'_, 'a> {
     ) {
         let endpoint_id = format!("{method} {path}");
         // Express runs the first registration that answers.
-        if self.index.contains_key(&endpoint_id) {
+        if self.index.contains_key(&endpoint_id) || self.routes.len() >= 2_000 {
             return;
         }
         let path_file = self.interp.files[file].path.clone();

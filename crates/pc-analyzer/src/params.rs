@@ -127,11 +127,16 @@ impl<'a> Scan<'_, 'a, '_> {
 
     /// What an expression refers to, if it is the request or a part of it.
     fn resolve(&self, node: Node<'a>) -> Option<Alias> {
+        self.resolve_within(node, 32)
+    }
+
+    fn resolve_within(&self, node: Node<'a>, depth: u32) -> Option<Alias> {
+        let depth = depth.checked_sub(1)?;
         let node = unwrap_expr(node);
         match node.kind() {
             "identifier" => self.aliases.get(self.text(node)).cloned(),
             "member_expression" | "subscript_expression" => {
-                let object = self.resolve(field(node, "object")?)?;
+                let object = self.resolve_within(field(node, "object")?, depth)?;
                 let name = self.key(node)?;
                 match object {
                     Alias::Request => location_of(&name).map(|l| Alias::Part(l, String::new())),
@@ -139,7 +144,7 @@ impl<'a> Scan<'_, 'a, '_> {
                 }
             }
             // `req.body || {}`
-            "binary_expression" => self.resolve(field(node, "left")?),
+            "binary_expression" => self.resolve_within(field(node, "left")?, depth),
             _ => None,
         }
     }

@@ -517,3 +517,63 @@ fn vulnerable_and_fixed_fixtures_expose_the_same_routes() {
     assert!(kept.contains(&"db.js".to_owned()));
     assert_eq!(stubbed, ["routes/tools.js", "routes/users.js"]);
 }
+
+#[test]
+fn hostile_code_stays_within_budget() {
+    let deep = format!(
+        "const app = require('express')(); app.get('/ok', h); {}{}; x = req{};",
+        "{".repeat(5_000),
+        "}".repeat(5_000),
+        ".a".repeat(5_000),
+    );
+    let found = endpoints_of(&[(
+        "server.js",
+        &format!(
+            r#"{deep}
+            let s = 'aaaaaaaaaaaaaaaa';
+            let a = [1, 2];
+            for (const i of [1,2,3,4,5,6,7,8,9,10]) for (const j of [1,2,3,4,5,6,7,8,9,10])
+              for (const k of [1,2,3,4,5,6,7,8,9,10]) {{ s = s + s; a = [...a, ...a]; app.get('/n' + k, h); }}
+            const x = process.env || {{}};
+            "#
+        ),
+    )]);
+    assert!(ids(&found).contains(&"GET /ok"));
+}
+
+#[test]
+fn secret_files_never_reach_a_plan() {
+    use crate::select::is_secret;
+    for path in [
+        ".env",
+        "config/prod.env",
+        "a/.ssh/config",
+        "keys/server.pem",
+        "secrets.yaml",
+        "my-service_account.json",
+        "app-firebase-adminsdk-x1.json",
+        "client_secret_42.json",
+    ] {
+        assert!(is_secret(path), "{path}");
+    }
+    for path in [
+        "server.js",
+        "src/secrets.ts",
+        "views/env.ejs",
+        "package.json",
+    ] {
+        assert!(!is_secret(path), "{path}");
+    }
+
+    let dir = project(&[
+        (
+            "server.js",
+            "const app = require('express')(); app.use(require('express').static('public')); app.get('/', h);",
+        ),
+        ("public/ok.txt", "hi"),
+        ("public/innocent.txt", "-----BEGIN RSA PRIVATE KEY-----"),
+    ]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let plan = plan(dir.path(), get(&endpoints, "GET /")).unwrap();
+    assert_eq!(plan.files, ["public/ok.txt", "server.js"]);
+}
