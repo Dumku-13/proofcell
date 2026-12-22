@@ -65,15 +65,56 @@ fn spec(id: &str, root: &Path, endpoint: &str) -> SandboxSpec {
     }
 }
 
+/// Runs `work` to the end from `drop`, also while a test is panicking.
+fn finish_on_drop(work: impl Future<Output = ()> + Send) {
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(work);
+        });
+    });
+}
+
+/// Removes the sandbox when the test ends, however it ends.
+struct Cleanup(String);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        finish_on_drop(async {
+            if let Err(error) = destroy(&self.0).await {
+                eprintln!("could not remove sandbox {}: {error:#}", self.0);
+            }
+        });
+    }
+}
+
+/// The same for a container the test made itself.
+struct RemoveContainer(String);
+
+impl Drop for RemoveContainer {
+    fn drop(&mut self) {
+        finish_on_drop(async {
+            let options = RemoveContainerOptionsBuilder::default().force(true).build();
+            // Already gone is fine.
+            let _ = docker().remove_container(&self.0, Some(options)).await;
+        });
+    }
+}
+
 struct Run {
     id: String,
     sandbox: Sandbox,
     sink: Arc<MemorySink>,
     guard: Guard,
+    _cleanup: Cleanup,
 }
 
 async fn start(root: &Path, endpoint: &str) -> Run {
     let id = new_id();
+    let cleanup = Cleanup(id.clone());
     let sink = Arc::new(MemorySink::default());
     let guard = guard();
     let result = Sandbox::start(spec(&id, root, endpoint), guard.clone(), sink.clone()).await;
@@ -86,7 +127,6 @@ async fn start(root: &Path, endpoint: &str) -> Run {
                 .filter(|(kind, _)| *kind == EventKind::Log)
                 .map(|(_, data)| data["line"].as_str().unwrap_or_default().to_owned())
                 .collect();
-            let _ = destroy(&id).await;
             panic!("start failed: {error:#}\n{}", log.join("\n"));
         }
     };
@@ -95,6 +135,7 @@ async fn start(root: &Path, endpoint: &str) -> Run {
         sandbox,
         sink,
         guard,
+        _cleanup: cleanup,
     }
 }
 
@@ -235,6 +276,7 @@ const tcp = (host, port) => new Promise((done) => {
 async fn probe_from_normal_container(targets: &[String]) -> Value {
     let docker = docker();
     let name = format!("pc-test-control-{}", new_id());
+    let _remove = RemoveContainer(name.clone());
     let mut cmd = vec!["node".to_owned(), "-e".to_owned(), PROBE.to_owned()];
     cmd.extend(targets.iter().cloned());
     docker
@@ -267,13 +309,6 @@ async fn probe_from_normal_container(targets: &[String]) -> Value {
     while let Some(Ok(chunk)) = logs.next().await {
         text.push_str(&String::from_utf8_lossy(&chunk.into_bytes()));
     }
-    docker
-        .remove_container(
-            &name,
-            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
-        )
-        .await
-        .unwrap();
     serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("{e}: {text}"))
 }
 
@@ -357,6 +392,14 @@ async fn the_app_is_isolated_and_hardened() {
             .clone()
     };
     has(&format!("file={}", value(CanaryKind::File)));
+    // The file canary can only be found by reading the file.
+    let environ = exec(
+        &app,
+        &["sh", "-c", "cat /proc/[0-9]*/environ | tr '\\0' '\\n'"],
+    )
+    .await;
+    assert!(environ.contains(&value(CanaryKind::Env)), "{environ}");
+    assert!(!environ.contains(&value(CanaryKind::File)), "{environ}");
     // Only the image's own variables, the planned fakes and the canary.
     let names = report
         .lines()
@@ -497,6 +540,7 @@ async fn command_injection_reaches_the_callback_listener() {
 async fn containers_stop_by_themselves_after_the_lifetime() {
     let _shared = EVERYONE.read().await;
     let id = new_id();
+    let _cleanup = Cleanup(id.clone());
     let limits = Limits {
         lifetime: Duration::from_secs(20),
         ..Limits::default()
@@ -540,6 +584,7 @@ async fn nothing_is_left_after_a_dropped_start() {
 
     for millis in [50, 300, 700, 1200, 2000] {
         let id = new_id();
+        let _cleanup = Cleanup(id.clone());
         let started = tokio::time::timeout(
             Duration::from_millis(millis),
             Sandbox::start(
@@ -570,6 +615,7 @@ async fn a_crash_on_start_fails_fast_with_the_app_output() {
         ),
     ]);
     let id = new_id();
+    let _cleanup = Cleanup(id.clone());
     let sink = Arc::new(MemorySink::default());
     let started = std::time::Instant::now();
     let error = Sandbox::start(spec(&id, dir.path(), "GET /x"), guard(), sink.clone())
@@ -584,6 +630,7 @@ async fn a_crash_on_start_fails_fast_with_the_app_output() {
     let guard = guard();
     guard.engage_kill_switch();
     let id = new_id();
+    let _cleanup = Cleanup(id.clone());
     let refused = Sandbox::start(
         spec(&id, dir.path(), "GET /x"),
         guard,
@@ -708,12 +755,18 @@ async fn mysql_and_redis_are_started() {
     let dir = project(&[
         (
             "package.json",
-            r#"{"dependencies":{"express":"^5.1.0","mysql2":"^3.0.0","redis":"^5.0.0"}}"#,
+            r#"{"dependencies":{"express":"^5.1.0","mysql":"^2.18.1","mysql2":"^3.0.0","redis":"^5.0.0"}}"#,
         ),
         (
             "server.js",
             r#"const express = require('express');
 const mysql = require('mysql2/promise');
+const legacy = require('mysql');
+const oldQuery = () => new Promise((done, fail) => {
+  const connection = legacy.createConnection(process.env.MYSQL_URL);
+  connection.query('SELECT name FROM items', (error, rows) => (error ? fail(error) : done(rows)));
+  connection.end();
+});
 const { createClient } = require('redis');
 const app = express();
 app.get('/both', async (req, res) => {
@@ -722,7 +775,7 @@ app.get('/both', async (req, res) => {
   const cache = createClient({ url: process.env.REDIS_URL });
   await cache.connect();
   await cache.set('k', 'cached');
-  res.json({ rows, cached: await cache.get('k') });
+  res.json({ rows, old: await oldQuery(), cached: await cache.get('k') });
   await cache.quit();
   await db.end();
 });
@@ -737,7 +790,8 @@ app.listen(process.env.PORT);
     let run = start(dir.path(), "GET /both").await;
     let both = get(&run.sandbox, "/both").await;
     assert_eq!(
-        both.body, r#"{"rows":[{"name":"seeded-row"}],"cached":"cached"}"#,
+        both.body,
+        r#"{"rows":[{"name":"seeded-row"}],"old":[{"name":"seeded-row"}],"cached":"cached"}"#,
         "{}",
         both.body
     );
@@ -765,4 +819,19 @@ async fn orphans_are_removed_and_nothing_else() {
     assert!(removed >= 3, "{removed}");
     assert_eq!(labelled(&id).await, Vec::<String>::new());
     assert_eq!(others().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_failing_test_leaves_nothing_behind() {
+    let _shared = EVERYONE.read().await;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let failing = tokio::spawn(async move {
+        let run = start(&fixture("vuln-express"), "GET /debug").await;
+        sender.send(run.id.clone()).unwrap();
+        panic!("a test assertion");
+    });
+    assert!(failing.await.unwrap_err().is_panic());
+    let id = receiver.await.unwrap();
+    assert_eq!(labelled(&id).await, Vec::<String>::new());
 }

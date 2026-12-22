@@ -1,10 +1,11 @@
 //! Docker plumbing. Everything created here carries our labels, and everything
 //! removed is found by them, so other containers on the machine are never touched.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use bollard::Docker;
+use bollard::exec::{StartExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerCreateBody, ContainerInspectResponse, EndpointSettings, HostConfig,
+    ContainerCreateBody, ContainerInspectResponse, EndpointSettings, ExecConfig, HostConfig,
     HostConfigLogConfig, NetworkCreateRequest, NetworkingConfig, ResourcesUlimits,
 };
 use bollard::query_parameters::{
@@ -187,6 +188,45 @@ pub(crate) async fn inspect(docker: &Docker, name: &str) -> Result<ContainerInsp
         .inspect_container(name, None::<InspectContainerOptions>)
         .await
         .with_context(|| format!("inspect container {name}"))
+}
+
+/// Writes a small private file inside a running container, as the container's user.
+/// The content goes through an `exec`, so it is in no environment the app can read.
+pub(crate) async fn write_file(
+    docker: &Docker,
+    name: &str,
+    path: &str,
+    content: &str,
+) -> Result<()> {
+    let script = r#"umask 077 && printf '%s\n' "$1" > "$2""#;
+    let command = ["sh", "-c", script, "sh", content, path];
+    let exec = docker
+        .create_exec(
+            name,
+            ExecConfig {
+                cmd: Some(command.map(str::to_owned).to_vec()),
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .with_context(|| format!("write {path} in {name}"))?;
+    if let StartExecResults::Attached { mut output, .. } = docker
+        .start_exec(&exec.id, None::<StartExecOptions>)
+        .await
+        .with_context(|| format!("write {path} in {name}"))?
+    {
+        while let Some(chunk) = output.next().await {
+            chunk.with_context(|| format!("write {path} in {name}"))?;
+        }
+    }
+    let code = docker.inspect_exec(&exec.id).await?.exit_code;
+    ensure!(
+        code == Some(0),
+        "could not write {path} in {name}: {code:?}"
+    );
+    Ok(())
 }
 
 /// `Some(exit code)` if the container has stopped.
