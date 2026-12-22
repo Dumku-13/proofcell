@@ -1,0 +1,266 @@
+//! Docker plumbing. Everything created here carries our labels, and everything
+//! removed is found by them, so other containers on the machine are never touched.
+
+use anyhow::{Context, Result, bail};
+use bollard::Docker;
+use bollard::models::{
+    ContainerCreateBody, ContainerInspectResponse, EndpointSettings, HostConfig,
+    HostConfigLogConfig, NetworkCreateRequest, NetworkingConfig, ResourcesUlimits,
+};
+use bollard::query_parameters::{
+    CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectContainerOptions,
+    InspectImageOptions, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
+};
+use futures_util::StreamExt;
+use pc_core::EventSink;
+use std::collections::HashMap;
+use std::time::Duration;
+
+pub(crate) const LABEL: &str = "proofcell";
+pub(crate) const SANDBOX_LABEL: &str = "proofcell.sandbox";
+pub(crate) const NODE_IMAGE: &str = "node:24-slim";
+
+pub(crate) fn connect() -> Result<Docker> {
+    Docker::connect_with_local_defaults().context("cannot reach Docker; is Docker Desktop running?")
+}
+
+pub(crate) fn labels(id: &str) -> HashMap<String, String> {
+    HashMap::from([
+        (LABEL.to_owned(), "1".to_owned()),
+        (SANDBOX_LABEL.to_owned(), id.to_owned()),
+    ])
+}
+
+pub(crate) async fn ensure_image(docker: &Docker, image: &str, sink: &dyn EventSink) -> Result<()> {
+    if docker
+        .inspect_image(image, None::<InspectImageOptions>)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    sink.log("build", &format!("pulling {image} (first time only)"));
+    let (name, tag) = image.rsplit_once(':').unwrap_or((image, "latest"));
+    let options = CreateImageOptionsBuilder::default()
+        .from_image(name)
+        .tag(tag)
+        .build();
+    let mut progress = docker.create_image(Some(options), None, None);
+    while let Some(step) = progress.next().await {
+        let step = step.with_context(|| format!("pull {image}"))?;
+        if let Some(error) = step.error_detail.and_then(|e| e.message) {
+            bail!("pull {image}: {error}");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn create_network(docker: &Docker, name: &str, id: &str) -> Result<()> {
+    docker
+        .create_network(NetworkCreateRequest {
+            name: name.to_owned(),
+            driver: Some("bridge".to_owned()),
+            // No route to the internet, the LAN or the host.
+            internal: Some(true),
+            enable_ipv6: Some(false),
+            labels: Some(labels(id)),
+            ..Default::default()
+        })
+        .await
+        .context("create the sandbox network")?;
+    Ok(())
+}
+
+/// What differs between the containers of a sandbox.
+#[derive(Default)]
+pub(crate) struct ContainerSpec {
+    pub name: String,
+    pub image: String,
+    pub network: String,
+    pub aliases: Vec<String>,
+    pub entrypoint: Option<Vec<String>>,
+    pub cmd: Vec<String>,
+    pub env: Vec<String>,
+    pub user: Option<String>,
+    pub working_dir: Option<String>,
+    pub memory: i64,
+    pub cpus: f64,
+    pub pids: i64,
+    pub read_only: bool,
+    pub cap_add: Vec<String>,
+    pub tmpfs: Vec<(String, String)>,
+    /// Keep stdin open for the host to talk to the process.
+    pub stdin: bool,
+    /// Whether Docker keeps the output on disk.
+    pub keep_logs: bool,
+}
+
+pub(crate) async fn create(docker: &Docker, id: &str, spec: ContainerSpec) -> Result<()> {
+    let log_config = if spec.keep_logs {
+        HostConfigLogConfig {
+            typ: Some("json-file".to_owned()),
+            config: Some(HashMap::from([
+                ("max-size".to_owned(), "5m".to_owned()),
+                ("max-file".to_owned(), "1".to_owned()),
+            ])),
+        }
+    } else {
+        HostConfigLogConfig {
+            typ: Some("none".to_owned()),
+            config: None,
+        }
+    };
+    let host = HostConfig {
+        network_mode: Some(spec.network.clone()),
+        cap_drop: Some(vec!["ALL".to_owned()]),
+        cap_add: Some(spec.cap_add),
+        security_opt: Some(vec!["no-new-privileges".to_owned()]),
+        privileged: Some(false),
+        readonly_rootfs: Some(spec.read_only),
+        tmpfs: Some(spec.tmpfs.into_iter().collect()),
+        memory: Some(spec.memory),
+        // Equal to the memory limit: no swap on top.
+        memory_swap: Some(spec.memory),
+        nano_cpus: Some((spec.cpus * 1e9) as i64),
+        pids_limit: Some(spec.pids),
+        ulimits: Some(vec![ResourcesUlimits {
+            name: Some("nofile".to_owned()),
+            soft: Some(4096),
+            hard: Some(4096),
+        }]),
+        log_config: Some(log_config),
+        ..Default::default()
+    };
+    let endpoint = EndpointSettings {
+        aliases: Some(spec.aliases),
+        ..Default::default()
+    };
+    let body = ContainerCreateBody {
+        image: Some(spec.image),
+        entrypoint: spec.entrypoint,
+        cmd: Some(spec.cmd),
+        env: Some(spec.env),
+        user: spec.user,
+        working_dir: spec.working_dir,
+        labels: Some(labels(id)),
+        open_stdin: Some(spec.stdin),
+        attach_stdin: Some(spec.stdin),
+        attach_stdout: Some(spec.stdin),
+        attach_stderr: Some(spec.stdin),
+        stdin_once: Some(spec.stdin),
+        host_config: Some(host),
+        networking_config: Some(NetworkingConfig {
+            endpoints_config: Some(HashMap::from([(spec.network, endpoint)])),
+        }),
+        ..Default::default()
+    };
+    let options = CreateContainerOptionsBuilder::default()
+        .name(&spec.name)
+        .build();
+    docker
+        .create_container(Some(options), body)
+        .await
+        .with_context(|| format!("create container {}", spec.name))?;
+    Ok(())
+}
+
+pub(crate) async fn start(docker: &Docker, name: &str) -> Result<()> {
+    docker
+        .start_container(name, None::<StartContainerOptions>)
+        .await
+        .with_context(|| format!("start container {name}"))?;
+    Ok(())
+}
+
+pub(crate) async fn inspect(docker: &Docker, name: &str) -> Result<ContainerInspectResponse> {
+    docker
+        .inspect_container(name, None::<InspectContainerOptions>)
+        .await
+        .with_context(|| format!("inspect container {name}"))
+}
+
+/// `Some(exit code)` if the container has stopped.
+pub(crate) async fn exit_code(docker: &Docker, name: &str) -> Option<i64> {
+    let state = inspect(docker, name).await.ok()?.state?;
+    (state.running == Some(false)).then(|| state.exit_code.unwrap_or(-1))
+}
+
+pub(crate) async fn last_log_lines(docker: &Docker, name: &str, count: u32) -> String {
+    let options = LogsOptionsBuilder::default()
+        .stdout(true)
+        .stderr(true)
+        .tail(&count.to_string())
+        .build();
+    let mut stream = docker.logs(name, Some(options));
+    let mut text = String::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        text.push_str(&String::from_utf8_lossy(&chunk.into_bytes()));
+        if text.len() > 16 * 1024 {
+            break;
+        }
+    }
+    text.trim_end().to_owned()
+}
+
+/// Removes our containers and networks matching the label filter. Returns how many
+/// were removed in total. Repeats until two passes in a row find nothing, because a
+/// create request that was abandoned half way can still complete.
+pub(crate) async fn remove_labelled(docker: &Docker, sandbox: Option<&str>) -> Result<usize> {
+    let mut wanted = vec![format!("{LABEL}=1")];
+    wanted.extend(sandbox.map(|id| format!("{SANDBOX_LABEL}={id}")));
+    let filters = HashMap::from([("label".to_owned(), wanted)]);
+
+    let mut removed = 0;
+    let mut empty_passes = 0;
+    let mut failure = None;
+    for _ in 0..12 {
+        let containers = docker
+            .list_containers(Some(
+                ListContainersOptionsBuilder::default()
+                    .all(true)
+                    .filters(&filters)
+                    .build(),
+            ))
+            .await
+            .context("list our containers")?;
+        let networks = docker
+            .list_networks(Some(
+                ListNetworksOptionsBuilder::default()
+                    .filters(&filters)
+                    .build(),
+            ))
+            .await
+            .context("list our networks")?;
+        if containers.is_empty() && networks.is_empty() {
+            empty_passes += 1;
+            if empty_passes == 2 {
+                return Ok(removed);
+            }
+        } else {
+            empty_passes = 0;
+        }
+        for container in containers.into_iter().filter_map(|c| c.id) {
+            let options = RemoveContainerOptionsBuilder::default()
+                .force(true)
+                // Anonymous volumes of our own containers.
+                .v(true)
+                .build();
+            match docker.remove_container(&container, Some(options)).await {
+                Ok(()) => removed += 1,
+                Err(e) => failure = Some(e.to_string()),
+            }
+        }
+        for network in networks.into_iter().filter_map(|n| n.id) {
+            match docker.remove_network(&network).await {
+                Ok(()) => removed += 1,
+                Err(e) => failure = Some(e.to_string()),
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    bail!(
+        "could not remove everything: {}",
+        failure.unwrap_or_else(|| "new resources keep appearing".to_owned())
+    )
+}

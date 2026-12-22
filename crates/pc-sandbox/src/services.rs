@@ -1,0 +1,236 @@
+//! Disposable databases next to the app, on the same internal network, with fake
+//! credentials and data held in memory.
+
+use crate::docker::{self, ContainerSpec};
+use anyhow::{Context, Result, ensure};
+use bollard::Docker;
+use bollard::query_parameters::UploadToContainerOptionsBuilder;
+use bytes::Bytes;
+use pc_core::{ServiceKind, ServiceSpec};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+const MIB: i64 = 1024 * 1024;
+const USER: &str = "proofcell";
+const PASSWORD: &str = "proofcell-fake";
+const DATABASE: &str = "app";
+const MAX_SEED_BYTES: u64 = 20 * 1024 * 1024;
+
+pub(crate) struct Service {
+    /// Also the host name inside the sandbox.
+    pub role: &'static str,
+    pub image: &'static str,
+    pub port: u16,
+    pub url: &'static str,
+    memory: i64,
+    entrypoint: &'static str,
+    cmd: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+    data_dirs: &'static [&'static str],
+    seed_name: Option<&'static str>,
+    pub startup: Duration,
+}
+
+pub(crate) fn definition(kind: ServiceKind) -> Service {
+    // The analyzer hands out these URLs too.
+    match kind {
+        ServiceKind::Postgres => Service {
+            role: "postgres",
+            image: "postgres:16-alpine",
+            port: 5432,
+            url: "postgres://proofcell:proofcell-fake@postgres:5432/app",
+            memory: 512 * MIB,
+            entrypoint: "docker-entrypoint.sh",
+            cmd: &["postgres"],
+            env: &[
+                ("POSTGRES_USER", USER),
+                ("POSTGRES_PASSWORD", PASSWORD),
+                ("POSTGRES_DB", DATABASE),
+            ],
+            data_dirs: &["/var/lib/postgresql/data"],
+            seed_name: Some("seed.sql"),
+            startup: Duration::from_secs(60),
+        },
+        ServiceKind::Mysql => Service {
+            role: "mysql",
+            image: "mysql:8.4",
+            port: 3306,
+            url: "mysql://proofcell:proofcell-fake@mysql:3306/app",
+            // Its in-memory data directory counts against this.
+            memory: 1536 * MIB,
+            entrypoint: "docker-entrypoint.sh",
+            cmd: &["mysqld"],
+            env: &[
+                ("MYSQL_USER", USER),
+                ("MYSQL_PASSWORD", PASSWORD),
+                ("MYSQL_ROOT_PASSWORD", PASSWORD),
+                ("MYSQL_DATABASE", DATABASE),
+            ],
+            data_dirs: &["/var/lib/mysql"],
+            seed_name: Some("seed.sql"),
+            startup: Duration::from_secs(180),
+        },
+        ServiceKind::Mongo => Service {
+            role: "mongo",
+            image: "mongo:8.0",
+            port: 27017,
+            url: "mongodb://proofcell:proofcell-fake@mongo:27017/app?authSource=admin",
+            memory: 1024 * MIB,
+            entrypoint: "docker-entrypoint.sh",
+            cmd: &["mongod", "--wiredTigerCacheSizeGB", "0.25"],
+            env: &[
+                ("MONGO_INITDB_ROOT_USERNAME", USER),
+                ("MONGO_INITDB_ROOT_PASSWORD", PASSWORD),
+                ("MONGO_INITDB_DATABASE", DATABASE),
+            ],
+            data_dirs: &["/data/db", "/data/configdb"],
+            seed_name: Some("seed.js"),
+            startup: Duration::from_secs(90),
+        },
+        ServiceKind::Redis => Service {
+            role: "redis",
+            image: "redis:7-alpine",
+            port: 6379,
+            url: "redis://redis:6379",
+            memory: 256 * MIB,
+            entrypoint: "docker-entrypoint.sh",
+            cmd: &["redis-server", "--save", "", "--appendonly", "no"],
+            env: &[],
+            data_dirs: &["/data"],
+            seed_name: None,
+            startup: Duration::from_secs(30),
+        },
+    }
+}
+
+/// Connection variables the app needs for its databases.
+pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>) {
+    for spec in specs {
+        let service = definition(spec.kind);
+        if !spec.env.is_empty() {
+            env.insert(spec.env.clone(), service.url.to_owned());
+        }
+        // `new Pool()` with no arguments reads these.
+        if spec.kind == ServiceKind::Postgres {
+            for (name, value) in [
+                ("PGHOST", "postgres"),
+                ("PGPORT", "5432"),
+                ("PGUSER", USER),
+                ("PGPASSWORD", PASSWORD),
+                ("PGDATABASE", DATABASE),
+            ] {
+                env.entry(name.to_owned())
+                    .or_insert_with(|| value.to_owned());
+            }
+        }
+    }
+}
+
+/// Creates the container and puts the seed file where its entrypoint looks.
+pub(crate) async fn create(
+    docker: &Docker,
+    id: &str,
+    network: &str,
+    spec: &ServiceSpec,
+    root: &Path,
+    lifetime: Duration,
+) -> Result<String> {
+    let service = definition(spec.kind);
+    let name = format!("proofcell-{id}-{}", service.role);
+    let entrypoint = [
+        "timeout",
+        "-s",
+        "KILL",
+        &lifetime.as_secs().to_string(),
+        service.entrypoint,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    docker::create(
+        docker,
+        id,
+        ContainerSpec {
+            name: name.clone(),
+            image: service.image.to_owned(),
+            network: network.to_owned(),
+            aliases: vec![service.role.to_owned()],
+            entrypoint: Some(entrypoint),
+            cmd: service.cmd.iter().map(|c| (*c).to_owned()).collect(),
+            env: service
+                .env
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect(),
+            memory: service.memory,
+            cpus: 1.0,
+            pids: 256,
+            // What the official entrypoints need to prepare their folders and drop to
+            // their own user.
+            cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+                .map(str::to_owned)
+                .to_vec(),
+            tmpfs: service
+                .data_dirs
+                .iter()
+                .map(|d| ((*d).to_owned(), "rw,nosuid,size=768m".to_owned()))
+                .collect(),
+            keep_logs: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    if let (Some(seed), Some(target)) = (&spec.seed, service.seed_name) {
+        let data = read_seed(root, seed)?;
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, target, data.as_slice())?;
+        let options = UploadToContainerOptionsBuilder::default()
+            .path("/docker-entrypoint-initdb.d")
+            .build();
+        docker
+            .upload_to_container(
+                &name,
+                Some(options),
+                bollard::body_full(Bytes::from(tar.into_inner()?)),
+            )
+            .await
+            .with_context(|| format!("copy the seed file {seed} into {}", service.role))?;
+    }
+    Ok(name)
+}
+
+fn read_seed(root: &Path, seed: &str) -> Result<Vec<u8>> {
+    let root = root.canonicalize().context("project folder")?;
+    let path = root
+        .join(seed)
+        .canonicalize()
+        .with_context(|| format!("seed file {seed} is missing"))?;
+    ensure!(
+        path.starts_with(&root) && path.is_file(),
+        "seed file {seed} is outside the project"
+    );
+    let real = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    ensure!(
+        !(real.starts_with(".env") || real.ends_with(".pem") || real.ends_with(".key")),
+        "seed file {seed} is really a secret file"
+    );
+    ensure!(
+        path.metadata()?.len() <= MAX_SEED_BYTES,
+        "seed file {seed} is too large"
+    );
+    let data = std::fs::read(path).with_context(|| format!("read {seed}"))?;
+    ensure!(
+        !data.windows(16).any(|w| w == b"PRIVATE KEY-----"),
+        "seed file {seed} holds a private key"
+    );
+    Ok(data)
+}

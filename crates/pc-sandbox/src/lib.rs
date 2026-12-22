@@ -1,1 +1,573 @@
+//! A temporary, isolated copy of one endpoint of an app, and the only door into it.
+//!
+//! Layout of a sandbox: one Docker network with no route out, a gateway container the
+//! host talks to over stdin/stdout, the app, and the databases it needs. Nothing is
+//! published on the host and nothing of the host is mounted.
 
+mod docker;
+mod gateway;
+mod image;
+mod services;
+mod watch;
+
+use anyhow::{Context, Result, bail, ensure};
+use async_trait::async_trait;
+use bollard::Docker;
+use docker::{ContainerSpec, NODE_IMAGE};
+use gateway::{Gateway, lock};
+use pc_core::{
+    BuildPlan, Callback, Canary, CanaryKind, EventKind, EventSink, Guard, HttpRequest,
+    HttpResponse, ProjectConfig, SandboxContainer, SandboxInfo, SandboxState, Target, TargetError,
+};
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use watch::Watch;
+
+const PRELOAD: &str = include_str!("../assets/preload.cjs");
+const CALLBACK_HOST: &str = "callback.proofcell";
+const CALLBACK_PORT: u16 = 9000;
+const FILE_CANARY_PATH: &str = "/run/secrets/app_secret";
+const ENV_CANARY_NAME: &str = "INTERNAL_API_SECRET";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Log lines and callbacks arrive a moment after the response they belong to.
+const SETTLE: Duration = Duration::from_millis(150);
+const MIB: i64 = 1024 * 1024;
+
+pub struct SandboxSpec {
+    pub id: String,
+    pub root: PathBuf,
+    pub config: ProjectConfig,
+    pub plan: BuildPlan,
+}
+
+/// Resource limits of the app container.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub memory_bytes: u64,
+    pub cpus: f64,
+    pub pids: u32,
+    /// Every container stops by itself after this, even if this process is gone.
+    pub lifetime: Duration,
+    /// How long the app may take to start listening.
+    pub startup: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            memory_bytes: 512 * MIB as u64,
+            cpus: 1.0,
+            pids: 128,
+            lifetime: Duration::from_secs(15 * 60),
+            startup: Duration::from_secs(30),
+        }
+    }
+}
+
+/// What `destroy` needs to report a sandbox it did not get a handle to.
+static LIVE: LazyLock<Mutex<HashMap<String, (Arc<dyn EventSink>, SandboxInfo)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub struct Sandbox {
+    id: String,
+    guard: Guard,
+    docker: Docker,
+    gateway: Arc<Gateway>,
+    app: String,
+    canaries: Vec<Canary>,
+    watch: Watch,
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        self.guard.close(&self.id);
+    }
+}
+
+/// Takes the sandbox out of scope again if `start` fails or is dropped.
+struct Scope {
+    guard: Guard,
+    id: String,
+    armed: bool,
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if self.armed {
+            self.guard.close(&self.id);
+        }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+fn publish(id: &str, sink: &Arc<dyn EventSink>, info: &SandboxInfo) {
+    lock(&LIVE).insert(id.to_owned(), (sink.clone(), info.clone()));
+    emit_info(sink.as_ref(), info);
+}
+
+fn emit_info(sink: &dyn EventSink, info: &SandboxInfo) {
+    match serde_json::to_value(info) {
+        Ok(data) => sink.emit(EventKind::Sandbox, data),
+        Err(e) => tracing::error!("sandbox info: {e}"),
+    }
+}
+
+impl Sandbox {
+    pub async fn start(
+        spec: SandboxSpec,
+        guard: Guard,
+        sink: Arc<dyn EventSink>,
+    ) -> Result<Sandbox> {
+        Self::start_with_limits(spec, guard, sink, Limits::default()).await
+    }
+
+    pub async fn start_with_limits(
+        spec: SandboxSpec,
+        guard: Guard,
+        sink: Arc<dyn EventSink>,
+        limits: Limits,
+    ) -> Result<Sandbox> {
+        ensure!(valid_id(&spec.id), "invalid sandbox id {:?}", spec.id);
+        let id = spec.id.clone();
+        guard.open(&id)?;
+        let mut scope = Scope {
+            guard: guard.clone(),
+            id: id.clone(),
+            armed: true,
+        };
+        let mut info = SandboxInfo {
+            id: id.clone(),
+            state: SandboxState::Building,
+            image: String::new(),
+            network: String::new(),
+            internet_access: false,
+            user: String::new(),
+            memory_limit_bytes: 0,
+            cpu_limit: 0.0,
+            pids_limit: 0,
+            read_only_root: false,
+            containers: Vec::new(),
+            files_included: spec.plan.files.len() as u32,
+            files_excluded: spec.plan.excluded,
+            stubbed: spec.plan.stub_modules.clone(),
+        };
+        publish(&id, &sink, &info);
+
+        match launch(&spec, &guard, &sink, limits, &mut info).await {
+            Ok(sandbox) => {
+                scope.armed = false;
+                Ok(sandbox)
+            }
+            Err(error) => {
+                info.state = SandboxState::Failed;
+                publish(&id, &sink, &info);
+                if let Err(cleanup) = destroy(&id).await {
+                    sink.log("system", &format!("cleanup after the failure: {cleanup:#}"));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Why a request could not be delivered, with the app's last words if it died.
+    async fn explain(&self, error: TargetError) -> TargetError {
+        match docker::exit_code(&self.docker, &self.app).await {
+            Some(code) => TargetError::Unreachable(format!(
+                "the app stopped with exit code {code}:\n{}",
+                docker::last_log_lines(&self.docker, &self.app, 15).await
+            )),
+            None => error,
+        }
+    }
+}
+
+#[async_trait]
+impl Target for Sandbox {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TargetError> {
+        self.guard
+            .check(&self.id, &format!("{} {}", request.method, request.path))?;
+        let method = request.method.as_str();
+        if method.is_empty()
+            || !method.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')
+            || method == "CONNECT"
+        {
+            return Err(TargetError::Other(format!("unsupported method {method:?}")));
+        }
+        if !request.path.starts_with('/')
+            || request.path.contains(|c: char| c.is_control() || c == ' ')
+        {
+            return Err(TargetError::Other(
+                "the path must start with / and be percent-encoded".to_owned(),
+            ));
+        }
+        let message = json!({
+            "op": "http",
+            "method": request.method,
+            "path": request.path,
+            "headers": request.headers,
+            "body": request.body,
+            "timeout": REQUEST_TIMEOUT.as_millis() as u64,
+        });
+        let wait = REQUEST_TIMEOUT + Duration::from_secs(5);
+        let reply = match self.gateway.call(message, wait).await {
+            Ok(reply) => reply,
+            Err(error) => return Err(self.explain(error).await),
+        };
+        if reply["timeout"] == true {
+            return Err(TargetError::Timeout);
+        }
+        if let Some(error) = reply["error"].as_str() {
+            let error = if error.contains("ECONNREFUSED") || error.contains("ENOTFOUND") {
+                TargetError::Unreachable(error.to_owned())
+            } else {
+                TargetError::Other(error.to_owned())
+            };
+            return Err(self.explain(error).await);
+        }
+        Ok(HttpResponse {
+            status: reply["status"].as_u64().unwrap_or_default() as u16,
+            headers: serde_json::from_value(reply["headers"].clone()).unwrap_or_default(),
+            body: reply["body"].as_str().unwrap_or_default().to_owned(),
+            truncated: reply["truncated"] == true,
+            duration_ms: reply["ms"].as_u64().unwrap_or_default(),
+        })
+    }
+
+    async fn drain_logs(&self) -> Vec<String> {
+        tokio::time::sleep(SETTLE).await;
+        self.watch.drain()
+    }
+
+    fn canaries(&self) -> Vec<Canary> {
+        self.canaries.clone()
+    }
+
+    fn callback_url(&self) -> Option<String> {
+        Some(format!("http://{CALLBACK_HOST}:{CALLBACK_PORT}"))
+    }
+
+    async fn drain_callbacks(&self) -> Vec<Callback> {
+        tokio::time::sleep(SETTLE).await;
+        self.gateway.drain_callbacks()
+    }
+}
+
+fn secret(kind: &str) -> String {
+    format!("pcanary-{kind}-{}", uuid::Uuid::new_v4().simple())
+}
+
+/// Everything after the sandbox is in scope. The caller cleans up on failure.
+async fn launch(
+    spec: &SandboxSpec,
+    guard: &Guard,
+    sink: &Arc<dyn EventSink>,
+    limits: Limits,
+    info: &mut SandboxInfo,
+) -> Result<Sandbox> {
+    let id = spec.id.as_str();
+    let docker = docker::connect()?;
+    docker
+        .ping()
+        .await
+        .context("cannot reach Docker; is Docker Desktop running?")?;
+
+    // Build first: it needs the network and may take a while.
+    docker::ensure_image(&docker, NODE_IMAGE, sink.as_ref()).await?;
+    let context = image::context(&spec.root, &spec.plan, PRELOAD, sink.as_ref())?;
+    let (tag, typescript) = (context.tag.clone(), context.typescript);
+    image::build(&docker, context, sink.as_ref()).await?;
+    for service in &spec.plan.services {
+        let image = services::definition(service.kind).image;
+        docker::ensure_image(&docker, image, sink.as_ref()).await?;
+    }
+
+    // The kill switch may have been engaged during the build.
+    guard.check(id, "sandbox.start")?;
+    info.state = SandboxState::Starting;
+    info.image = tag.clone();
+    publish(id, sink, info);
+
+    let network = format!("proofcell-{id}");
+    docker::create_network(&docker, &network, id).await?;
+    let lifetime = limits.lifetime.as_secs().to_string();
+    let port = spec.config.port.unwrap_or(3000);
+
+    let gateway_name = format!("proofcell-{id}-gateway");
+    docker::create(
+        &docker,
+        id,
+        ContainerSpec {
+            name: gateway_name.clone(),
+            image: NODE_IMAGE.to_owned(),
+            network: network.clone(),
+            aliases: vec![CALLBACK_HOST.to_owned()],
+            entrypoint: Some(
+                ["timeout", "-s", "KILL", &lifetime, "node", "-e"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ),
+            cmd: vec![gateway::SCRIPT.to_owned()],
+            env: vec![
+                format!("APP_PORT={port}"),
+                format!("CALLBACK_PORT={CALLBACK_PORT}"),
+            ],
+            user: Some("node".to_owned()),
+            memory: 192 * MIB,
+            cpus: 0.5,
+            pids: 64,
+            read_only: true,
+            stdin: true,
+            // Its output is the data channel; it does not belong on disk.
+            keep_logs: false,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let (gateway, ready) = Gateway::attach(&docker, &gateway_name).await?;
+    docker::start(&docker, &gateway_name).await?;
+    tokio::time::timeout(Duration::from_secs(20), ready)
+        .await
+        .context("the gateway did not start in time")?
+        .context("the gateway stopped while starting")?;
+    let gateway = Arc::new(gateway);
+    let mut containers = vec![container(&gateway_name, "gateway", NODE_IMAGE)];
+
+    for service in &spec.plan.services {
+        guard.check(id, "sandbox.start")?;
+        let definition = services::definition(service.kind);
+        sink.log("system", &format!("starting {}", definition.role));
+        let name =
+            services::create(&docker, id, &network, service, &spec.root, limits.lifetime).await?;
+        docker::start(&docker, &name).await?;
+        wait_for(
+            &docker,
+            &gateway,
+            &name,
+            (definition.role, definition.port),
+            definition.startup,
+        )
+        .await?;
+        containers.push(container(&name, definition.role, definition.image));
+    }
+
+    // Planned fake values and canaries. Nothing of this process's environment.
+    let mut env: BTreeMap<String, String> = spec.plan.env.clone();
+    env.extend(spec.config.env.clone());
+    services::app_env(&spec.plan.services, &mut env);
+    let env_canary = secret("env");
+    let env_canary_name = if env.contains_key(ENV_CANARY_NAME) {
+        "PROOFCELL_CANARY"
+    } else {
+        ENV_CANARY_NAME
+    };
+    let file_canary = secret("file");
+    env.insert(env_canary_name.to_owned(), env_canary.clone());
+    env.insert("PORT".to_owned(), port.to_string());
+    for (name, value) in [
+        ("PC_PORT", port.to_string()),
+        ("PC_ENTRY", spec.plan.entry.clone()),
+        ("PC_CANARY_FILE", FILE_CANARY_PATH.to_owned()),
+        ("PC_CANARY_VALUE", file_canary.clone()),
+    ] {
+        env.insert(name.to_owned(), value);
+    }
+
+    let mut command = vec![
+        "node".to_owned(),
+        "--require".to_owned(),
+        "/pc/preload.cjs".to_owned(),
+    ];
+    if typescript {
+        command.extend([
+            "--import".to_owned(),
+            "file:///pc-tools/node_modules/tsx/dist/loader.mjs".to_owned(),
+        ]);
+    }
+    command.push(format!("/app/{}", spec.plan.entry));
+
+    guard.check(id, "sandbox.start")?;
+    let app = format!("proofcell-{id}-app");
+    docker::create(
+        &docker,
+        id,
+        ContainerSpec {
+            name: app.clone(),
+            image: tag.clone(),
+            network: network.clone(),
+            aliases: vec!["app".to_owned()],
+            entrypoint: Some(
+                ["timeout", "-s", "KILL", &lifetime]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ),
+            cmd: command,
+            env: env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
+            user: Some("node".to_owned()),
+            working_dir: Some("/app".to_owned()),
+            memory: limits.memory_bytes as i64,
+            cpus: limits.cpus,
+            pids: i64::from(limits.pids),
+            read_only: true,
+            tmpfs: vec![
+                ("/tmp".to_owned(), "rw,noexec,nosuid,size=64m".to_owned()),
+                (
+                    "/run/secrets".to_owned(),
+                    "rw,noexec,nosuid,size=1m,mode=0700,uid=1000,gid=1000".to_owned(),
+                ),
+            ],
+            keep_logs: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    docker::start(&docker, &app).await?;
+    let watch = Watch::start(docker.clone(), app.clone(), sink.clone());
+    wait_for(&docker, &gateway, &app, ("app", port), limits.startup).await?;
+    containers.push(container(&app, "app", &tag));
+
+    // Report what Docker says it did, not what we asked for.
+    let inspected = docker::inspect(&docker, &app).await?;
+    let network_info = docker
+        .inspect_network(
+            &network,
+            None::<bollard::query_parameters::InspectNetworkOptions>,
+        )
+        .await
+        .context("inspect the sandbox network")?;
+    let host = inspected.host_config.unwrap_or_default();
+    info.state = SandboxState::Ready;
+    info.network = network.clone();
+    info.internet_access = network_info.internal != Some(true);
+    info.user = inspected.config.and_then(|c| c.user).unwrap_or_default();
+    info.memory_limit_bytes = host.memory.unwrap_or_default().max(0) as u64;
+    info.cpu_limit = host.nano_cpus.unwrap_or_default() as f64 / 1e9;
+    info.pids_limit = host.pids_limit.unwrap_or_default().max(0) as u32;
+    info.read_only_root = host.readonly_rootfs == Some(true);
+    info.containers = containers;
+    ensure!(
+        !info.internet_access,
+        "Docker reports the sandbox network as not internal; refusing to use it"
+    );
+    publish(id, sink, info);
+
+    Ok(Sandbox {
+        id: id.to_owned(),
+        guard: guard.clone(),
+        docker,
+        gateway,
+        app,
+        canaries: vec![
+            Canary {
+                kind: CanaryKind::Env,
+                location: env_canary_name.to_owned(),
+                value: env_canary,
+            },
+            Canary {
+                kind: CanaryKind::File,
+                location: FILE_CANARY_PATH.to_owned(),
+                value: file_canary,
+            },
+        ],
+        watch,
+    })
+}
+
+fn container(name: &str, role: &str, image: &str) -> SandboxContainer {
+    SandboxContainer {
+        name: name.to_owned(),
+        role: role.to_owned(),
+        image: image.to_owned(),
+    }
+}
+
+/// Waits until `host:port` accepts connections inside the sandbox, or says why not.
+async fn wait_for(
+    docker: &Docker,
+    gateway: &Gateway,
+    container: &str,
+    (host, port): (&str, u16),
+    limit: Duration,
+) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        if gateway.probe(host, port).await {
+            return Ok(());
+        }
+        if let Some(code) = docker::exit_code(docker, container).await {
+            bail!(
+                "{host} stopped while starting (exit code {code}):\n{}",
+                docker::last_log_lines(docker, container, 25).await
+            );
+        }
+        if started.elapsed() > limit {
+            bail!(
+                "{host} did not listen on port {port} within {} s:\n{}",
+                limit.as_secs(),
+                docker::last_log_lines(docker, container, 25).await
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Removes every container and network labelled with this id, however far `start` got.
+/// Never gated by the guard.
+pub async fn destroy(id: &str) -> Result<()> {
+    // Nothing can have been created under an id that `start` refuses.
+    if !valid_id(id) {
+        return Ok(());
+    }
+    let docker = docker::connect()?;
+    docker::remove_labelled(&docker, Some(id)).await?;
+    let live = lock(&LIVE).remove(id);
+    if let Some((sink, mut info)) = live {
+        info.state = SandboxState::Destroyed;
+        emit_info(sink.as_ref(), &info);
+    }
+    Ok(())
+}
+
+pub async fn docker_version() -> Option<String> {
+    let docker = docker::connect().ok()?;
+    tokio::time::timeout(Duration::from_secs(5), docker.version())
+        .await
+        .ok()?
+        .ok()?
+        .version
+}
+
+/// Removes every sandbox left behind, for example by a crash. Built images are kept
+/// as a cache.
+pub async fn cleanup_orphans() -> Result<usize> {
+    let docker = docker::connect()?;
+    let removed = docker::remove_labelled(&docker, None).await?;
+    lock(&LIVE).clear();
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_that_could_escape_names_or_filters_are_refused() {
+        assert!(valid_id("5f0c9a1e-7b3d-4c2a-9f41-0d6e8b2c1a90"));
+        for bad in ["", "-x", "a b", "a/b", "a=b", "../x", &"x".repeat(65)] {
+            assert!(!valid_id(bad), "{bad:?}");
+        }
+    }
+}
