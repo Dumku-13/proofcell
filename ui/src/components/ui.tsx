@@ -105,7 +105,7 @@ export function ErrorNote({ error, onRetry, className }: { error: unknown; onRet
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex min-w-0 items-start gap-2">
           <WarningOctagonIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
-          <span className="min-w-0 break-words">
+          <span className="max-h-48 min-w-0 overflow-auto whitespace-pre-wrap break-words">
             <Prose text={message} />
             {offline && " Start the server, then try again."}
           </span>

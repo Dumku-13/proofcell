@@ -271,3 +271,15 @@ describe("dependency layout", () => {
     expect(Math.max(...perRow.values())).toBeLessThanOrEqual(4);
   });
 });
+
+describe("phase durations", () => {
+  it("ends a step at the next status even within the same millisecond", () => {
+    const at = (status: "running" | "testing" | "cleaning", ts: string) => ({ status, ts });
+    const result = phases(
+      [at("running", "2026-12-22T20:32:50.470523Z"), at("testing", "2026-12-22T20:32:50.470961Z"), at("cleaning", "2026-12-22T20:32:55.380Z")],
+      0,
+    );
+    expect(result.find((p) => p.id === "running")?.ms).toBe(0);
+    expect(result.find((p) => p.id === "testing")?.ms).toBe(4910);
+  });
+});

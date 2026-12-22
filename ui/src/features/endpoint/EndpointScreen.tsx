@@ -96,7 +96,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
           </span>
         }
       />
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="min-w-0 space-y-4">
           <Panel title="Dependency map">
             {graph.isPending ? (
@@ -123,7 +123,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
             <FileView projectId={projectId} path={file.path} line={file.line} marks={marks} height="26rem" />
           </Panel>
         </div>
-        <div className="min-w-0 space-y-4 max-lg:order-first">
+        <div className="min-w-0 space-y-4 max-xl:order-first">
           <RunPanel projectId={projectId} endpoint={endpoint} />
           <Inputs endpoint={endpoint} />
           <Identities projectId={projectId} />

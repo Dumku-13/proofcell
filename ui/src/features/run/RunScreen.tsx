@@ -129,7 +129,7 @@ function Run({ session }: { session: Session }) {
               <ul className="max-h-80 divide-y divide-line overflow-auto">
                 {state.checks.map((check) => (
                   <li key={`${check.suite}-${check.rule_id}`} className="flex items-center justify-between gap-2 px-3 py-1.5">
-                    <span className="min-w-0 truncate text-sm" title={check.note ?? check.title}>
+                    <span className="min-w-0 text-sm [overflow-wrap:anywhere]" title={check.note ?? undefined}>
                       <Prose text={check.title} />
                     </span>
                     <OutcomeTag outcome={check.outcome} />
