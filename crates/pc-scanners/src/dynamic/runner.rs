@@ -86,6 +86,10 @@ pub(crate) struct Draft {
     pub request: HttpRequest,
     pub response: Option<HttpResponse>,
     pub note: Option<String>,
+    /// Exact substrings of the response that prove it, for the UI and reports
+    /// to mark. Empty when the proof is not one short piece of the body (a
+    /// status-code comparison, a matrix cell).
+    pub highlights: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

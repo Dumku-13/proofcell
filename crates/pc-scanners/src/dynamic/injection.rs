@@ -44,7 +44,18 @@ pub(crate) async fn probe(r: &mut Runner<'_>, base: &Baseline, spec: Spec) -> Re
     r.send(base.identity, spec.build()).await
 }
 
-fn sql_draft(input: &Input, reply: &Reply, rule_id: &'static str, proof: String) -> Draft {
+fn sql_draft(
+    input: &Input,
+    reply: &Reply,
+    rule_id: &'static str,
+    proof: String,
+    highlight: &str,
+) -> Draft {
+    let highlights = if highlight.is_empty() {
+        Vec::new()
+    } else {
+        vec![highlight.to_owned()]
+    };
     Draft {
         rule_id,
         title: format!(
@@ -65,6 +76,7 @@ fn sql_draft(input: &Input, reply: &Reply, rule_id: &'static str, proof: String)
         request: reply.request.clone(),
         response: reply.response.clone(),
         note: Some(proof),
+        highlights,
     }
 }
 
@@ -114,6 +126,7 @@ async fn sql_error_based(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop
                 format!(
                     "A single {quote} produced the database error `{error}` in the {place}, twice; a doubled {quote}{quote} did not."
                 ),
+                if in_body { &error } else { "" },
             );
             if !in_body {
                 draft.confidence = Confidence::Medium;
@@ -184,6 +197,7 @@ async fn sql_boolean(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
                     "`{yes}` answered like the original request and `{no}` did not (status {} with a different body), both repeated.",
                     false_reply.status()
                 ),
+                "",
             ));
             break;
         }
