@@ -1,0 +1,68 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { diffQuery } from "../../api/queries";
+import type { Finding } from "../../api/types";
+import { cx, Empty, ErrorNote, Loading, Panel, SeverityTag } from "../../components/ui";
+import { formatDateTime } from "../../lib/format";
+import { bySeverity } from "../../lib/severity";
+
+export function Changes({ sessionId }: { sessionId: string }) {
+  const diff = useQuery(diffQuery(sessionId));
+  if (diff.isPending) return <Loading />;
+  if (diff.isError) return <ErrorNote error={diff.error} onRetry={() => void diff.refetch()} />;
+  if (!diff.data) {
+    return (
+      <div className="panel">
+        <Empty title="Nothing to compare with">
+          This is the first completed run of the endpoint. Run it again after a change to see what was fixed.
+        </Empty>
+      </div>
+    );
+  }
+  const { before, fixed, remaining, unverified } = diff.data;
+  const added = diff.data.new;
+  const groups: { title: string; means: string; findings: Finding[]; run: string; tone: string }[] = [
+    { title: "New", means: "Not in the earlier run.", findings: added, run: sessionId, tone: "text-high" },
+    { title: "Still there", means: "Found in both runs.", findings: remaining, run: sessionId, tone: "text-ink" },
+    {
+      title: "Not verified",
+      means: "Gone, but the check that found it did not pass this time, so it is not proven fixed.",
+      findings: unverified,
+      run: before.id,
+      tone: "text-medium",
+    },
+    { title: "Fixed", means: "Gone, and the check that found it passed.", findings: fixed, run: before.id, tone: "text-pass" },
+  ];
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-ink-3">
+        Compared with the run of{" "}
+        <Link to="/runs/$sessionId/result" params={{ sessionId: before.id }} className="link">
+          {formatDateTime(before.created_at)}
+        </Link>
+        .
+      </p>
+      <div className="grid gap-3 lg:grid-cols-2">
+        {groups.map((group) => (
+          <Panel key={group.title} title={<span className={group.tone}>{`${group.title} (${group.findings.length})`}</span>}>
+            <p className="px-3 py-1.5 text-xs text-ink-3">{group.means}</p>
+            {group.findings.length > 0 && (
+              <ul className="divide-y divide-line border-t border-line">
+                {[...group.findings].sort(bySeverity).map((f) => (
+                  <li key={f.id}>
+                    <Link to="/runs/$sessionId/result" params={{ sessionId: group.run }} search={{ finding: f.id }} className="row-link px-3 py-1.5">
+                      <SeverityTag severity={f.severity} className="text-xs" />
+                      <span className={cx("block text-sm [overflow-wrap:anywhere]", group.title === "Fixed" && "line-through decoration-ink-3")}>
+                        {f.title}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+        ))}
+      </div>
+    </div>
+  );
+}

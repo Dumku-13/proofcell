@@ -8,10 +8,10 @@ import { ImportScreen } from "../features/import/ImportScreen";
 import { OverviewScreen } from "../features/overview/OverviewScreen";
 import { ProjectScreen } from "../features/project/ProjectScreen";
 import { ProjectsScreen } from "../features/projects/ProjectsScreen";
-import { ResultScreen } from "../features/result/ResultScreen";
 import { RunScreen } from "../features/run/RunScreen";
 import { oneOf, severityList, str } from "../lib/filters";
 import { STATUS_LABEL } from "../lib/format";
+import { RESULT_TABS } from "../lib/resultTabs";
 import { Shell } from "./Shell";
 
 const notFound = () => (
@@ -53,12 +53,10 @@ export const runRoute = createRoute({
   component: RunScreen,
 });
 
-export const RESULT_TABS = ["findings", "checks", "matrix", "changes", "environment"] as const;
-
 export const resultRoute = createRoute({
   getParentRoute: () => root,
   path: "/runs/$sessionId/result",
-  component: ResultScreen,
+  component: lazyRouteComponent(() => import("../features/result/ResultScreen"), "ResultScreen"),
   validateSearch: (s: Record<string, unknown>): { tab?: (typeof RESULT_TABS)[number]; finding?: string } => ({
     ...optional("tab", oneOf(s.tab, RESULT_TABS)),
     ...optional("finding", str(s.finding)),
