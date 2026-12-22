@@ -11,8 +11,8 @@ use bollard::query_parameters::{
 };
 use futures_util::StreamExt;
 use pc_core::{
-    CanaryKind, EventKind, Guard, GuardError, HttpRequest, HttpResponse, MemorySink, Target,
-    TargetError,
+    CanaryKind, EventKind, EventSink, Guard, GuardError, HttpRequest, HttpResponse, MemorySink,
+    Target, TargetError,
 };
 use pc_sandbox::{Limits, Sandbox, SandboxSpec, cleanup_orphans, destroy, docker_version};
 use serde_json::Value;
@@ -834,4 +834,85 @@ async fn a_failing_test_leaves_nothing_behind() {
     assert!(failing.await.unwrap_err().is_panic());
     let id = receiver.await.unwrap();
     assert_eq!(labelled(&id).await, Vec::<String>::new());
+}
+
+/// Keeps when each log line and state change happened.
+#[derive(Default)]
+struct Timeline(std::sync::Mutex<Vec<(std::time::Instant, String)>>);
+
+impl EventSink for Timeline {
+    fn emit(&self, kind: EventKind, data: Value) {
+        let line = match kind {
+            EventKind::Log => data["line"].as_str().unwrap_or_default().to_owned(),
+            EventKind::Sandbox => format!("state {}", data["state"]),
+            _ => return,
+        };
+        self.0
+            .lock()
+            .unwrap()
+            .push((std::time::Instant::now(), line));
+    }
+}
+
+/// Copies a fixture under a new package name, so that no image of it exists yet.
+fn unseen_copy(name: &str) -> tempfile::TempDir {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                if entry.file_name() != "node_modules" {
+                    copy(&entry.path(), &target);
+                }
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    copy(&fixture(name), dir.path());
+    let manifest = dir.path().join("package.json");
+    let mut package: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    package["name"] = new_id().into();
+    std::fs::write(&manifest, package.to_string()).unwrap();
+    dir
+}
+
+async fn timed_start(label: &str, root: &Path, endpoint: &str) -> (Duration, Vec<String>) {
+    let id = new_id();
+    let _cleanup = Cleanup(id.clone());
+    let spec = spec(&id, root, endpoint);
+    let sink = Arc::new(Timeline::default());
+    let began = std::time::Instant::now();
+    let _sandbox = Sandbox::start(spec, guard(), sink.clone()).await.unwrap();
+    let took = began.elapsed();
+    let lines = sink.0.lock().unwrap();
+    println!("{label}: {:.1} s", took.as_secs_f64());
+    for (at, line) in lines.iter() {
+        println!("  {:6.2} {line}", (*at - began).as_secs_f64());
+    }
+    (took, lines.iter().map(|(_, line)| line.clone()).collect())
+}
+
+/// Run alone to measure: `-- --ignored --nocapture second_run`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_second_run_skips_the_build() {
+    let _shared = EVERYONE.read().await;
+    for (name, endpoint) in [
+        ("vuln-express", "GET /debug"),
+        ("engine-ts-postgres", "GET /api/users/:id"),
+    ] {
+        let project = unseen_copy(name);
+        let (cold, first) = timed_start(&format!("{name} cold"), project.path(), endpoint).await;
+        let (warm, second) = timed_start(&format!("{name} warm"), project.path(), endpoint).await;
+        assert!(first.iter().any(|l| l.starts_with("Step 1/")), "{first:?}");
+        assert!(!second.iter().any(|l| l.starts_with("Step ")), "{second:?}");
+        assert!(
+            second.iter().any(|l| l.contains("reusing the image")),
+            "{second:?}"
+        );
+        assert!(warm < cold, "warm {warm:?}, cold {cold:?}");
+    }
 }
