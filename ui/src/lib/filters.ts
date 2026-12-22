@@ -1,0 +1,66 @@
+import type { Endpoint, Finding, FindingSource, Severity, Session, SessionStatus } from "../api/types";
+import { bySeverity, SEVERITIES } from "./severity";
+
+const tokens = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean);
+
+const matches = (haystack: (string | null | undefined)[], query: string) => {
+  const text = haystack.filter(Boolean).join("\n").toLowerCase();
+  return tokens(query).every((token) => text.includes(token));
+};
+
+/** Every word must appear in the method, path, file, handler, middleware or parameter names. */
+export function filterEndpoints(endpoints: Endpoint[], query: string): Endpoint[] {
+  if (!query.trim()) return endpoints;
+  return endpoints.filter((e) =>
+    matches([e.method, e.path, e.file, e.handler, ...e.middlewares, ...e.params.map((p) => p.name)], query),
+  );
+}
+
+export type FindingFilter = {
+  severity?: Severity[] | undefined;
+  source?: FindingSource | undefined;
+  project?: string | undefined;
+  q?: string | undefined;
+};
+
+export function filterFindings(findings: Finding[], filter: FindingFilter): Finding[] {
+  return findings
+    .filter(
+      (f) =>
+        (!filter.severity?.length || filter.severity.includes(f.severity)) &&
+        (!filter.source || f.source === filter.source) &&
+        (!filter.project || f.project_id === filter.project) &&
+        (!filter.q || matches([f.title, f.rule_id, f.cwe, f.file, f.endpoint_id, f.param], filter.q)),
+    )
+    .sort(bySeverity);
+}
+
+export type SessionFilter = {
+  project?: string | undefined;
+  status?: SessionStatus | undefined;
+  q?: string | undefined;
+};
+
+export function filterSessions(sessions: Session[], filter: SessionFilter): Session[] {
+  return sessions.filter(
+    (s) =>
+      (!filter.project || s.project_id === filter.project) &&
+      (!filter.status || s.status === filter.status) &&
+      (!filter.q || matches([s.endpoint_id, s.error], filter.q)),
+  );
+}
+
+/* URL search parameters are typed by anyone. Keep only what is understood. */
+
+export const str = (value: unknown): string | undefined =>
+  typeof value === "string" && value !== "" ? value : typeof value === "number" ? String(value) : undefined;
+
+export function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
+  return allowed.find((a) => a === value);
+}
+
+export function severityList(value: unknown): Severity[] | undefined {
+  const parts = (Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : []) as unknown[];
+  const list = SEVERITIES.filter((s) => parts.includes(s));
+  return list.length ? list : undefined;
+}

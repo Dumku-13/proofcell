@@ -1,0 +1,221 @@
+import { QueryClient, queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { api, ApiError, enc } from "./client";
+import type {
+  AuditLine,
+  DependencyGraph,
+  Endpoint,
+  FileContent,
+  Finding,
+  FsListing,
+  Health,
+  Project,
+  ProjectConfig,
+  Replay,
+  Session,
+  SessionDiff,
+  SessionResult,
+  Stats,
+  Suite,
+  TreeEntry,
+} from "./types";
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 5_000,
+      // A 4xx will not fix itself; anything else gets one more try.
+      retry: (failures, error) =>
+        failures < 1 && !(error instanceof ApiError && error.status >= 400 && error.status < 500),
+    },
+  },
+});
+
+export const healthQuery = queryOptions({
+  queryKey: ["health"],
+  queryFn: ({ signal }) => api<Health>("/api/health", { signal }),
+  refetchInterval: 5_000,
+  retry: false,
+});
+
+export const statsQuery = queryOptions({
+  queryKey: ["stats"],
+  queryFn: ({ signal }) => api<Stats>("/api/stats", { signal }),
+  refetchInterval: 10_000,
+});
+
+export const fsQuery = (path: string | null) =>
+  queryOptions({
+    queryKey: ["fs", path],
+    queryFn: ({ signal }) =>
+      api<FsListing>(path === null ? "/api/fs" : `/api/fs?path=${enc(path)}`, { signal }),
+  });
+
+export const projectsQuery = queryOptions({
+  queryKey: ["projects"],
+  queryFn: ({ signal }) => api<Project[]>("/api/projects", { signal }),
+});
+
+export const projectQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["projects", id],
+    queryFn: ({ signal }) => api<Project>(`/api/projects/${enc(id)}`, { signal }),
+  });
+
+export const treeQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "tree"],
+    queryFn: ({ signal }) => api<TreeEntry[]>(`/api/projects/${enc(id)}/tree`, { signal }),
+  });
+
+export const fileQuery = (id: string, path: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "file", path],
+    queryFn: ({ signal }) =>
+      api<FileContent>(`/api/projects/${enc(id)}/file?path=${enc(path)}`, { signal }),
+    staleTime: Infinity,
+  });
+
+export const configQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "config"],
+    queryFn: ({ signal }) => api<ProjectConfig>(`/api/projects/${enc(id)}/config`, { signal }),
+  });
+
+export const endpointsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "endpoints"],
+    queryFn: ({ signal }) => api<Endpoint[]>(`/api/projects/${enc(id)}/endpoints`, { signal }),
+  });
+
+export const graphQuery = (id: string, endpoint: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "graph", endpoint],
+    queryFn: ({ signal }) =>
+      api<DependencyGraph>(`/api/projects/${enc(id)}/graph?endpoint=${enc(endpoint)}`, { signal }),
+  });
+
+export const sessionsQuery = (project?: string) =>
+  queryOptions({
+    queryKey: ["sessions", { project: project ?? null }],
+    queryFn: ({ signal }) =>
+      api<Session[]>(project ? `/api/sessions?project=${enc(project)}` : "/api/sessions", { signal }),
+  });
+
+export const sessionQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["session", id],
+    queryFn: ({ signal }) => api<Session>(`/api/sessions/${enc(id)}`, { signal }),
+  });
+
+export const resultQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["session", id, "result"],
+    queryFn: ({ signal }) => api<SessionResult>(`/api/sessions/${enc(id)}/result`, { signal }),
+  });
+
+/** `null` means there is no earlier completed run of this endpoint to compare with. */
+export const diffQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["session", id, "diff"],
+    queryFn: async ({ signal }) => {
+      try {
+        return await api<SessionDiff>(`/api/sessions/${enc(id)}/diff`, { signal });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+  });
+
+export const findingsQuery = (filter: { project?: string; session?: string } = {}) =>
+  queryOptions({
+    queryKey: ["findings", filter],
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams();
+      if (filter.project) params.set("project", filter.project);
+      if (filter.session) params.set("session", filter.session);
+      const query = params.toString();
+      return api<Finding[]>(query ? `/api/findings?${query}` : "/api/findings", { signal });
+    },
+  });
+
+export const auditQuery = (limit: number) =>
+  queryOptions({
+    queryKey: ["audit", limit],
+    queryFn: ({ signal }) => api<AuditLine[]>(`/api/audit?limit=${limit}`, { signal }),
+    refetchInterval: 5_000,
+  });
+
+export function useImportProject() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { path: string; name?: string }) =>
+      api<Project>("/api/projects", { method: "POST", body }),
+    onSuccess: () => client.invalidateQueries(),
+  });
+}
+
+export function useDeleteProject() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<undefined>(`/api/projects/${enc(id)}`, { method: "DELETE" }),
+    onSuccess: (_, id) => {
+      client.removeQueries({ queryKey: ["projects", id] });
+      return client.invalidateQueries();
+    },
+  });
+}
+
+export function useScanProject(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationKey: ["scan", id],
+    mutationFn: () => api<Finding[]>(`/api/projects/${enc(id)}/scan`, { method: "POST" }),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["findings"] }),
+        client.invalidateQueries({ queryKey: ["stats"] }),
+      ]),
+  });
+}
+
+export function useStartSession() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { project_id: string; endpoint_id: string; suites: Suite[] }) =>
+      api<Session>("/api/sessions", { method: "POST", body }),
+    onSuccess: (session) => {
+      client.setQueryData(["session", session.id], session);
+      return Promise.all([
+        client.invalidateQueries({ queryKey: ["sessions"] }),
+        client.invalidateQueries({ queryKey: ["stats"] }),
+      ]);
+    },
+  });
+}
+
+export function useCancelSession(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<Session>(`/api/sessions/${enc(id)}/cancel`, { method: "POST" }),
+    onSuccess: (session) => {
+      client.setQueryData(["session", id], session);
+    },
+  });
+}
+
+export function useReplay() {
+  return useMutation({
+    mutationFn: (findingId: string) =>
+      api<Replay>(`/api/findings/${enc(findingId)}/replay`, { method: "POST" }),
+  });
+}
+
+export function useKillSwitch() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (engaged: boolean) =>
+      api<{ kill_switch: boolean }>("/api/kill", { method: "POST", body: { engaged } }),
+    onSuccess: () => client.invalidateQueries(),
+  });
+}
