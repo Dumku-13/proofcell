@@ -100,6 +100,15 @@ export function ImportScreen() {
             </div>
           ) : (
             <>
+              {listing.data.roots.length > 1 && (
+                <div className="flex flex-wrap gap-1 border-b border-line px-3 py-1.5" role="group" aria-label="Drives">
+                  {listing.data.roots.map((root) => (
+                    <button key={root} type="button" className="btn font-mono" onClick={() => setBrowsing(root)}>
+                      {root}
+                    </button>
+                  ))}
+                </div>
+              )}
               <p className="border-b border-line px-3 py-1.5 font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">
                 {listing.data.path}
               </p>

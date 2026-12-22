@@ -66,7 +66,7 @@ function addProject(source, name) {
     source_path: source,
     workspace_path: `${source} (mock copy)`,
     created_at: now(),
-    endpoint_count: ENDPOINTS.length,
+    endpoint_count: ENDPOINTS.length, notes: [],
   };
   db.projects.set(project.id, project);
   audit(`import ${project.name}`);
@@ -643,7 +643,7 @@ async function route(method, url, body) {
       const full = join(path, e.name);
       dirs.push({ name: e.name, path: full, is_project: !!(await stat(join(full, "package.json")).catch(() => null)) });
     }
-    return { path, parent: path === FIXTURES ? null : dirname(path), dirs };
+    return { path, parent: path === FIXTURES ? null : dirname(path), roots: [FIXTURES], dirs };
   }
   if (head === "projects" && !id) {
     if (method === "GET") return [...db.projects.values()].reverse();
@@ -664,6 +664,7 @@ async function route(method, url, body) {
       audit(`remove project ${p.name}`);
       return null;
     }
+    if (sub === "sync" && method === "POST") return p;
     if (sub === "tree") return tree(p.source_path);
     if (sub === "file") {
       const full = resolve(p.source_path, q.get("path") ?? "");

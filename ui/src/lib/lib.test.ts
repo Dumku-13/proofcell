@@ -41,7 +41,7 @@ const finding = (severity: Finding["severity"], extra: Partial<Finding> = {}): F
   param: null,
   fingerprint: severity,
   description: "",
-  evidence: { request: null, response: null, trace: [], note: null },
+  evidence: { request: null, response: null, trace: [], highlights: [], note: null },
   recommendation: "",
   ...extra,
 });
@@ -123,12 +123,12 @@ describe("proof marking", () => {
   const evidence = (path: string, body: string | null = null) => ({
     request: { method: "GET", path, headers: {}, body },
     response: null,
-    trace: [],
+    trace: [], highlights: [],
     note: null,
   });
 
   it("prefers what the server named", () => {
-    expect(proofNeedles({ ...evidence("/a?q=ignored"), highlights: ["canary"] } as never)).toEqual(["canary"]);
+    expect(proofNeedles({ ...evidence("/a?q=ignored"), highlights: ["canary"] })).toEqual(["canary"]);
   });
 
   it("otherwise marks sent values that are long enough to mean something", () => {
@@ -136,7 +136,7 @@ describe("proof marking", () => {
     expect(proofNeedles(evidence("/files/..%2F..%2Fsecret"))).toEqual(["../../secret"]);
     expect(proofNeedles(evidence("/p", '{"host":"x; id","n":[{"deep":"value"}]}'))).toEqual(["x; id", "value"]);
     expect(proofNeedles(evidence("/p", "a=formvalue"))).toEqual(["formvalue"]);
-    expect(proofNeedles({ request: null, response: null, trace: [], note: null })).toEqual([]);
+    expect(proofNeedles({ request: null, response: null, trace: [], highlights: [], note: null })).toEqual([]);
   });
 
   it("survives a path that is not valid encoding", () => {

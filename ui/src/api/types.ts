@@ -57,6 +57,8 @@ export type Stats = {
 export type FsListing = {
   path: string;
   parent: string | null;
+  /** Drives on Windows, `/` elsewhere. */
+  roots: string[];
   dirs: { name: string; path: string; is_project: boolean }[];
 };
 export type TreeEntry = { path: string; dir: boolean; size: number };
