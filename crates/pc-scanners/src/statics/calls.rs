@@ -1,0 +1,1123 @@
+//! Calls: which are dangerous, which make input safe, and how values pass
+//! through project functions and callbacks.
+
+use super::taint::{Dangerous, Engine, Frame, Hit, first_named, is_function, stringified};
+use super::value::{Env, Kind, Module, Taint, Val, class, join};
+use pc_js::string_value;
+use regex::Regex;
+use std::sync::LazyLock;
+use tree_sitter::Node;
+
+fn rx(pattern: &str) -> Regex {
+    // Constant patterns, all built by the tests.
+    #[allow(clippy::unwrap_used)]
+    Regex::new(pattern).unwrap()
+}
+
+static DB_LIKE: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r"(?i)(^|\.)(db|database|conn|connection|client|pool|sql|knex|sequelize|prisma|trx|sqlite|mysql|pg)\w*(\(.*\))?$|(?i)(db|database|connection|pool)$",
+    )
+});
+
+static SQL_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r"(?i)\b(select\b.+\bfrom|insert\s+into|update\s+\w+\s+set|delete\s+from|where\s+\w+\s*(=|like)|order\s+by)\b",
+    )
+});
+
+static HTML_ESCAPER: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"(?i)(escape_?html|html_?escape|encode_?html|sanitize_?html|^escape$)"));
+
+const NOSQL_METHODS: [&str; 11] = [
+    "find",
+    "findOne",
+    "findOneAndUpdate",
+    "findOneAndDelete",
+    "findMany",
+    "updateOne",
+    "updateMany",
+    "deleteOne",
+    "deleteMany",
+    "countDocuments",
+    "where",
+];
+
+const FS_METHODS: [&str; 22] = [
+    "readFile",
+    "readFileSync",
+    "writeFile",
+    "writeFileSync",
+    "appendFile",
+    "appendFileSync",
+    "createReadStream",
+    "createWriteStream",
+    "unlink",
+    "unlinkSync",
+    "readdir",
+    "readdirSync",
+    "stat",
+    "statSync",
+    "open",
+    "openSync",
+    "rm",
+    "rmSync",
+    "access",
+    "rename",
+    "copyFile",
+    "mkdir",
+];
+
+struct Args<'t> {
+    nodes: Vec<Node<'t>>,
+    values: Vec<Val<'t>>,
+}
+
+impl<'t> Args<'t> {
+    fn get(&self, index: usize) -> Val<'t> {
+        self.values.get(index).cloned().unwrap_or_default()
+    }
+
+    fn all_taint(&self) -> Option<Taint> {
+        self.values
+            .iter()
+            .fold(None, |acc, v| join(acc, v.taint.clone()))
+    }
+}
+
+/// An allow-list anchored at both ends, which input cannot slip past.
+fn anchored(pattern: &str) -> bool {
+    pattern.starts_with('^')
+        && pattern.ends_with('$')
+        && !pattern.contains(".*")
+        && !pattern.contains(".+")
+}
+
+/// What a `replace` with this regex makes safe.
+fn replacement_cleans(pattern: &str, replacement: &str) -> u16 {
+    if let Some(body) = pattern.strip_prefix("[^") {
+        // Keeping only listed characters.
+        let body = body.split(']').next().unwrap_or_default();
+        let letters_only = replacement.is_empty()
+            && !body.contains(['/', '.', '\\', '\'', '"', '<', ';', '$', '|', '&', '`', ':']);
+        return if letters_only { class::ALL } else { 0 };
+    }
+    if pattern.starts_with('[') && pattern.contains('<') {
+        return class::HTML;
+    }
+    if pattern.contains("*+?") || pattern.contains("+?^$") {
+        return class::REGEX;
+    }
+    0
+}
+
+impl<'t> Engine<'t> {
+    /// Records request input reaching a dangerous call.
+    fn sink(&mut self, bit: u16, what: &str, value: &Val<'t>, node: Node<'t>, frame: &Frame<'t>) {
+        let Some(taint) = &value.taint else { return };
+        if taint.bits & bit == 0 {
+            return;
+        }
+        let step = self.step(frame.file, node, format!("reaches {what}"));
+        let mut trace = taint.steps.clone();
+        if trace
+            .last()
+            .is_some_and(|s| s.file == step.file && s.line == step.line)
+        {
+            if let Some(last) = trace.last_mut() {
+                last.note = format!("{}, {}", last.note, step.note);
+            }
+        } else {
+            trace.push(step.clone());
+        }
+        self.hits
+            .entry((step.file.clone(), step.line, bit))
+            .or_insert(Hit {
+                class: bit,
+                file: step.file,
+                line: step.line,
+                code: step.code,
+                source: taint.source.clone(),
+                trace,
+            });
+    }
+
+    fn dangerous(&mut self, what: &'static str, node: Node<'t>, frame: &Frame<'t>) {
+        let step = self.step(frame.file, node, "");
+        self.dangerous
+            .entry((step.file.clone(), step.line))
+            .or_insert(Dangerous {
+                what,
+                file: step.file,
+                line: step.line,
+                code: step.code,
+            });
+    }
+
+    /// Passes taint through a call that neither cleans nor consumes it.
+    fn carried(
+        &self,
+        taint: Option<Taint>,
+        node: Node<'t>,
+        frame: &Frame<'t>,
+        note: &str,
+    ) -> Val<'t> {
+        let mut value = Val::tainted(taint);
+        if value.taint.is_some() {
+            let step = self.step(frame.file, node, note.to_owned());
+            if let Some(t) = &mut value.taint {
+                t.step(step);
+                t.container = false;
+            }
+        }
+        value
+    }
+
+    /// Walks an inline callback, giving its first parameters the given values.
+    fn callback(
+        &mut self,
+        function: &Val<'t>,
+        env: &Env<'t>,
+        given: &[Val<'t>],
+        frame: &Frame<'t>,
+    ) -> Val<'t> {
+        let Kind::Func(file, node) = function.kind else {
+            return Val::default();
+        };
+        let closure = (file == frame.file).then_some(env);
+        let closure = match closure {
+            Some(env) => env.clone(),
+            None => self.module_env(file),
+        };
+        self.run_function(file, node, closure, given, frame.depth + 1)
+    }
+
+    pub fn call(&mut self, node: Node<'t>, env: &mut Env<'t>, frame: &mut Frame<'t>) -> Val<'t> {
+        let file = self.file(frame.file);
+        let Some(callee) = node.child_by_field_name("function") else {
+            return Val::default();
+        };
+        let Some(arguments) = node.child_by_field_name("arguments") else {
+            return Val::default();
+        };
+        if arguments.kind() == "template_string" {
+            // A tagged template hands the values over separately, like parameters.
+            let value = self.eval(arguments, env, frame);
+            let tag = file.text(callee);
+            if tag.ends_with("Unsafe") {
+                self.sink(class::SQL, "an unsafe SQL statement", &value, node, frame);
+            }
+            return Val::default();
+        }
+        let nodes: Vec<Node<'t>> = arguments
+            .named_children(&mut arguments.walk())
+            .filter(|c| c.kind() != "comment")
+            .collect();
+        let values: Vec<Val<'t>> = nodes.iter().map(|n| self.eval(*n, env, frame)).collect();
+        let args = Args { nodes, values };
+
+        if callee.kind() == "member_expression"
+            && let (Some(object), Some(property)) = (
+                callee.child_by_field_name("object"),
+                callee.child_by_field_name("property"),
+            )
+        {
+            let receiver = self.eval(object, env, frame);
+            let method = file.text(property);
+            let result = self.method_call(node, object, &receiver, method, &args, env, frame);
+            return result;
+        }
+
+        let target = self.eval(callee, env, frame);
+        let name = file.text(callee);
+        match &target.kind {
+            Kind::Func(f, function) => {
+                let (f, function) = (*f, *function);
+                self.user_call(node, f, function, name, &args, env, frame)
+            }
+            Kind::Member(package, member) => {
+                let (package, member) = (package.clone(), member.clone());
+                self.package_call(node, &package, &member, &args, env, frame)
+            }
+            Kind::Module(Module::Named(package)) => {
+                let package = package.clone();
+                self.package_call(node, &package, "", &args, env, frame)
+            }
+            _ => self.global_call(node, name, &args, env, frame),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn user_call(
+        &mut self,
+        node: Node<'t>,
+        file: usize,
+        function: Node<'t>,
+        name: &str,
+        args: &Args<'t>,
+        env: &Env<'t>,
+        frame: &Frame<'t>,
+    ) -> Val<'t> {
+        let interesting = args.values.iter().any(|a| {
+            a.taint.is_some()
+                || matches!(
+                    a.kind,
+                    Kind::Request | Kind::Response { .. } | Kind::Func(..)
+                )
+        });
+        if !interesting {
+            return Val::default();
+        }
+        let step_note = format!("passed to `{name}`");
+        let passed: Vec<Val<'t>> = args
+            .values
+            .iter()
+            .map(|a| {
+                let mut a = a.clone();
+                if a.taint.is_some() {
+                    let step = self.step(frame.file, node, step_note.clone());
+                    if let Some(t) = &mut a.taint {
+                        t.step(step);
+                    }
+                }
+                a
+            })
+            .collect();
+        let closure = (file == frame.file).then_some(env);
+        self.call_function(file, function, closure, passed, frame.depth + 1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn method_call(
+        &mut self,
+        node: Node<'t>,
+        object: Node<'t>,
+        receiver: &Val<'t>,
+        method: &str,
+        args: &Args<'t>,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Val<'t> {
+        let file = self.file(frame.file);
+        let object_text = file.text(object);
+
+        match &receiver.kind {
+            Kind::Module(Module::Named(package)) => {
+                let package = package.clone();
+                return self.package_call(node, &package, method, args, env, frame);
+            }
+            Kind::Member(package, member) => {
+                let (package, member) = (package.clone(), format!("{member}.{method}"));
+                return self.package_call(node, &package, &member, args, env, frame);
+            }
+            Kind::Module(Module::File(index)) => {
+                let found = self.export(*index, method);
+                if let Kind::Func(f, function) = found.kind {
+                    return self.user_call(node, f, function, method, args, env, frame);
+                }
+            }
+            Kind::Object(map) => {
+                if let Some(Val {
+                    kind: Kind::Func(f, function),
+                    ..
+                }) = map.get(method)
+                {
+                    let (f, function) = (*f, *function);
+                    return self.user_call(node, f, function, method, args, env, frame);
+                }
+            }
+            Kind::Response { safe_type } => {
+                let safe_type = *safe_type;
+                return self.response_call(node, object, method, safe_type, args, env, frame);
+            }
+            Kind::Request => {
+                return match method {
+                    "get" | "header" | "param" => {
+                        let name = args.get(0).text().to_owned();
+                        let header = self.property(receiver, "headers", node, env, frame.file);
+                        let mut value = header;
+                        if let Some(t) = &mut value.taint {
+                            t.container = false;
+                            t.source = name;
+                        }
+                        value
+                    }
+                    _ => Val::default(),
+                };
+            }
+            _ => {}
+        }
+
+        match object_text {
+            "Math" | "Number" | "Date" | "crypto" => return Val::default(),
+            "JSON" => {
+                let mut value = self.carried(args.get(0).taint, node, frame, "passed through JSON");
+                if let Some(t) = &mut value.taint {
+                    if method == "parse" {
+                        t.bits |= class::NOSQL;
+                    } else {
+                        t.bits &= !class::NOSQL;
+                    }
+                }
+                return value;
+            }
+            "Object" | "Array" | "Buffer" | "Promise" | "String" => {
+                return self.carried(args.all_taint(), node, frame, "copied");
+            }
+            _ => {}
+        }
+
+        self.database_sinks(node, object_text, receiver, method, args, frame);
+
+        // Callbacks run with what the receiver holds.
+        let element = Val::tainted(receiver.taint.clone());
+        let mut returned = None;
+        for value in &args.values {
+            if matches!(value.kind, Kind::Func(..)) {
+                let given: Vec<Val<'t>> = match method {
+                    "then" | "map" | "forEach" | "filter" | "find" | "some" | "every"
+                    | "flatMap" => vec![element.clone()],
+                    "reduce" => vec![Val::default(), element.clone()],
+                    _ => Vec::new(),
+                };
+                returned = join(returned, self.callback(value, env, &given, frame).taint);
+            }
+        }
+
+        match method {
+            "replace" | "replaceAll" => {
+                let mut value = stringified(receiver.clone());
+                let replacement = args.get(1);
+                if let Kind::Regex(pattern) = &args.get(0).kind {
+                    value = value.clear(replacement_cleans(pattern, replacement.text()));
+                }
+                let taint = join(value.taint, join(replacement.taint, returned));
+                self.carried(taint, node, frame, "rewritten by replace()")
+            }
+            "toString" | "valueOf" | "slice" | "substring" | "substr" | "trim" | "trimStart"
+            | "trimEnd" | "toLowerCase" | "toUpperCase" | "split" | "padStart" | "padEnd"
+            | "repeat" | "normalize" | "at" | "charAt" => stringified(receiver.clone()),
+            "concat" | "join" | "reverse" | "sort" | "flat" | "pop" | "shift" => {
+                let taint = join(receiver.taint.clone(), args.all_taint());
+                self.carried(taint, node, frame, "combined")
+            }
+            "map" | "flatMap" => self.carried(returned, node, frame, "mapped"),
+            "filter" | "find" => Val::tainted(receiver.taint.clone()),
+            "then" | "catch" | "finally" => Val::tainted(returned),
+            "push" | "unshift" | "set" | "add" | "append" => {
+                // The collection now holds what was put in it.
+                if object.kind() == "identifier"
+                    && let Some(taint) = args.all_taint()
+                {
+                    let holder = env.entry(object_text.to_owned()).or_default();
+                    holder.taint = join(holder.taint.take(), Some(taint));
+                }
+                Val::default()
+            }
+            _ => Val::default(),
+        }
+    }
+
+    fn database_sinks(
+        &mut self,
+        node: Node<'t>,
+        object_text: &str,
+        receiver: &Val<'t>,
+        method: &str,
+        args: &Args<'t>,
+        frame: &Frame<'t>,
+    ) {
+        let first = args.get(0);
+        let db_like = DB_LIKE.is_match(object_text);
+        let sql_text = SQL_TEXT.is_match(first.text());
+        let sql = match method {
+            "query" | "prepare" | "execute" => db_like || sql_text,
+            "exec" => db_like && !matches!(receiver.kind, Kind::Regex(_)),
+            "all" | "get" | "run" | "each" | "raw" => db_like && sql_text,
+            "$queryRawUnsafe" | "$executeRawUnsafe" => true,
+            _ => false,
+        };
+        if sql && !matches!(first.kind, Kind::Object(_) | Kind::Func(..) | Kind::Array) {
+            self.sink(class::SQL, "a SQL statement", &first, node, frame);
+        }
+        if NOSQL_METHODS.contains(&method)
+            && !matches!(receiver.kind, Kind::Array | Kind::Literal(_))
+            && !matches!(first.kind, Kind::Func(..) | Kind::Literal(_) | Kind::Array)
+        {
+            self.sink(class::NOSQL, "a database query object", &first, node, frame);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn response_call(
+        &mut self,
+        node: Node<'t>,
+        object: Node<'t>,
+        method: &str,
+        safe_type: bool,
+        args: &Args<'t>,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Val<'t> {
+        let file = self.file(frame.file);
+        let same = |safe| Val::of(Kind::Response { safe_type: safe });
+        // A content type set in a statement of its own lasts for the response.
+        let mut set_safe = |safe: bool, env: &mut Env<'t>| {
+            let root = file
+                .text(object)
+                .split(['.', '('])
+                .next()
+                .unwrap_or_default();
+            env.insert(root.to_owned(), same(safe));
+        };
+        match method {
+            "type" | "contentType" => {
+                let kind = args.get(0).text().to_ascii_lowercase();
+                let safe = !kind.is_empty()
+                    && !kind.contains("html")
+                    && !kind.contains("svg")
+                    && !kind.contains("xml");
+                set_safe(safe, env);
+                return same(safe);
+            }
+            "set" | "setHeader" | "header" | "append" => {
+                let name = args.get(0);
+                let value = args.get(1);
+                let header = name.text().to_ascii_lowercase();
+                self.sink(class::HEADER, "a response header name", &name, node, frame);
+                if header == "content-type" {
+                    let kind = value.text().to_ascii_lowercase();
+                    let safe = !kind.is_empty() && !kind.contains("html");
+                    set_safe(safe, env);
+                    return same(safe);
+                }
+                if header == "location" {
+                    self.sink(class::REDIRECT, "a redirect target", &value, node, frame);
+                }
+                if header == "set-cookie" {
+                    self.sink(class::HEADER, "a Set-Cookie header", &value, node, frame);
+                }
+            }
+            "writeHead" => {
+                let headers = args.values.iter().find_map(|v| match &v.kind {
+                    Kind::Object(map) => Some(map.clone()),
+                    _ => None,
+                });
+                for (name, value) in headers.iter().flat_map(|m| m.iter()) {
+                    if name.eq_ignore_ascii_case("location") {
+                        self.sink(class::REDIRECT, "a redirect target", value, node, frame);
+                    }
+                    if name.eq_ignore_ascii_case("content-type") {
+                        set_safe(!value.text().contains("html"), env);
+                    }
+                }
+            }
+            "cookie" => {
+                self.sink(class::HEADER, "a cookie name", &args.get(0), node, frame);
+            }
+            "send" | "end" | "write" => {
+                let body = args.get(0);
+                // Objects are sent as JSON; only text is rendered as a page.
+                let object_like = matches!(body.kind, Kind::Object(_) | Kind::Array)
+                    || body.taint.as_ref().is_some_and(|t| t.container);
+                if !safe_type && !object_like {
+                    self.sink(class::HTML, "an HTML response", &body, node, frame);
+                }
+            }
+            "redirect" | "location" => {
+                let url = args.values.last().cloned().unwrap_or_default();
+                self.sink(class::REDIRECT, "a redirect target", &url, node, frame);
+            }
+            "sendFile" | "download" | "sendfile" => {
+                let rooted = args
+                    .values
+                    .iter()
+                    .skip(1)
+                    .any(|v| matches!(&v.kind, Kind::Object(map) if map.contains_key("root")));
+                if !rooted {
+                    self.sink(
+                        class::PATH,
+                        "a file path to send",
+                        &args.get(0),
+                        node,
+                        frame,
+                    );
+                }
+            }
+            "render" => {
+                self.sink(class::PATH, "a template name", &args.get(0), node, frame);
+            }
+            _ => {}
+        }
+        same(safe_type)
+    }
+
+    fn package_call(
+        &mut self,
+        node: Node<'t>,
+        package: &str,
+        member: &str,
+        args: &Args<'t>,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Val<'t> {
+        let package = package.strip_prefix("node:").unwrap_or(package);
+        let last = member.rsplit('.').next().unwrap_or(member);
+        let first = args.get(0);
+        let mut callbacks: Vec<Val<'t>> = args
+            .values
+            .iter()
+            .filter(|v| matches!(v.kind, Kind::Func(..)))
+            .cloned()
+            .collect();
+        let result = match package {
+            "child_process" => {
+                self.shell(node, last, args, frame);
+                Val::default()
+            }
+            "fs" | "fs/promises" | "fs-extra" => {
+                if FS_METHODS.contains(&last) {
+                    self.sink(class::PATH, "a file system path", &first, node, frame);
+                    if matches!(last, "rename" | "copyFile") {
+                        self.sink(class::PATH, "a file system path", &args.get(1), node, frame);
+                    }
+                }
+                Val::default()
+            }
+            "path" | "path/posix" | "path/win32" => {
+                let mut value = self.carried(args.all_taint(), node, frame, "built into a path");
+                if let Some(t) = &mut value.taint {
+                    t.resolved |= matches!(last, "join" | "resolve" | "normalize");
+                    t.text.clear();
+                }
+                match last {
+                    "basename" | "extname" => value.clear(class::PATH),
+                    _ => value,
+                }
+            }
+            "vm" => {
+                if last.starts_with("run") || matches!(last, "compileFunction" | "Script") {
+                    self.sink(class::CODE, "code that is executed", &first, node, frame);
+                }
+                Val::default()
+            }
+            "http" | "https" if matches!(last, "get" | "request") => {
+                self.outgoing(node, &first, frame);
+                Val::default()
+            }
+            "axios" | "got" | "node-fetch" | "needle" | "request" | "superagent" | "undici"
+            | "ky" => {
+                if matches!(
+                    last,
+                    "" | "get"
+                        | "post"
+                        | "put"
+                        | "patch"
+                        | "delete"
+                        | "head"
+                        | "request"
+                        | "fetch"
+                        | "default"
+                ) {
+                    self.outgoing(node, &first, frame);
+                }
+                Val::default()
+            }
+            "escape-html"
+            | "he"
+            | "xss"
+            | "dompurify"
+            | "isomorphic-dompurify"
+            | "sanitize-html" => self
+                .carried(args.all_taint(), node, frame, "escaped for HTML")
+                .clear(class::HTML),
+            "validator" => {
+                let cleaned = if last.starts_with("escape") {
+                    class::HTML
+                } else {
+                    0
+                };
+                if last.starts_with("is") {
+                    Val::default()
+                } else {
+                    self.carried(first.taint.clone(), node, frame, "passed through validator")
+                        .clear(cleaned)
+                }
+            }
+            "shell-quote" | "shell-escape" | "shescape" => self
+                .carried(args.all_taint(), node, frame, "quoted for the shell")
+                .clear(class::SHELL),
+            "sqlstring" | "pg-format" => self
+                .carried(args.all_taint(), node, frame, "escaped for SQL")
+                .clear(class::SQL),
+            "util" if last == "promisify" => first.clone(),
+            "util" | "url" | "querystring" | "lodash" | "deepmerge" | "merge" => {
+                self.carried(args.all_taint(), node, frame, "passed through a helper")
+            }
+            _ => Val::default(),
+        };
+        for callback in callbacks.drain(..) {
+            self.callback(&callback, env, &[], frame);
+        }
+        result
+    }
+
+    fn outgoing(&mut self, node: Node<'t>, target: &Val<'t>, frame: &Frame<'t>) {
+        let target = match &target.kind {
+            Kind::Object(map) => map
+                .get("url")
+                .or_else(|| map.get("uri"))
+                .or_else(|| map.get("hostname"))
+                .or_else(|| map.get("host"))
+                .cloned()
+                .unwrap_or_default(),
+            _ => target.clone(),
+        };
+        self.sink(class::SSRF, "an outgoing request", &target, node, frame);
+    }
+
+    fn shell(&mut self, node: Node<'t>, method: &str, args: &Args<'t>, frame: &Frame<'t>) {
+        let first = args.get(0);
+        match method {
+            "exec" | "execSync" => {
+                if first.taint.is_none()
+                    && args
+                        .nodes
+                        .first()
+                        .is_some_and(|n| !matches!(n.kind(), "string"))
+                    && !matches!(first.kind, Kind::Literal(_))
+                {
+                    self.dangerous("shell command built at run time", node, frame);
+                }
+                self.sink(class::SHELL, "a shell command", &first, node, frame);
+            }
+            "spawn" | "spawnSync" | "execFile" | "execFileSync" | "fork" => {
+                self.sink(class::SHELL, "the program to run", &first, node, frame);
+                let shell = args
+                    .values
+                    .iter()
+                    .any(|v| matches!(&v.kind, Kind::Object(map) if map.contains_key("shell")));
+                let interpreter = matches!(
+                    first.text().rsplit('/').next().unwrap_or_default(),
+                    "sh" | "bash" | "zsh" | "cmd" | "cmd.exe" | "powershell" | "pwsh"
+                );
+                if shell || interpreter {
+                    let list = args.get(1);
+                    self.sink(class::SHELL, "a shell command", &list, node, frame);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn global_call(
+        &mut self,
+        node: Node<'t>,
+        name: &str,
+        args: &Args<'t>,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Val<'t> {
+        let first = args.get(0);
+        let computed = args
+            .nodes
+            .first()
+            .is_some_and(|n| n.kind() != "string" && !matches!(first.kind, Kind::Literal(_)));
+        for value in &args.values {
+            if matches!(value.kind, Kind::Func(..)) {
+                self.callback(value, env, &[], frame);
+            }
+        }
+        match name {
+            "require" | "import" => {
+                if let Some(spec) = args
+                    .nodes
+                    .first()
+                    .and_then(|n| string_value(self.file(frame.file), *n))
+                {
+                    return match self.import(frame.file, &spec) {
+                        Some(Module::File(index)) => self.exports_of(index),
+                        Some(module) => Val::of(Kind::Module(module)),
+                        None => Val::default(),
+                    };
+                }
+                self.sink(
+                    class::REQUIRE,
+                    "a module path that is loaded",
+                    &first,
+                    node,
+                    frame,
+                );
+                Val::default()
+            }
+            "eval" => {
+                if computed {
+                    self.dangerous("eval", node, frame);
+                }
+                self.sink(class::CODE, "eval", &first, node, frame);
+                Val::default()
+            }
+            "Function" => {
+                self.function_constructor(node, args, frame);
+                Val::default()
+            }
+            "setTimeout" | "setInterval" => {
+                if !matches!(first.kind, Kind::Func(..)) {
+                    self.sink(
+                        class::CODE,
+                        "a timer that runs a string",
+                        &first,
+                        node,
+                        frame,
+                    );
+                }
+                Val::default()
+            }
+            "fetch" => {
+                self.outgoing(node, &first, frame);
+                Val::default()
+            }
+            "RegExp" => {
+                self.sink(class::REGEX, "a regular expression", &first, node, frame);
+                Val::default()
+            }
+            "parseInt" | "parseFloat" | "Number" | "Boolean" | "BigInt" | "isNaN" => Val::default(),
+            "String" => stringified(first),
+            "encodeURIComponent" => self
+                .carried(first.taint, node, frame, "URL-encoded")
+                .clear(class::HTML | class::REDIRECT | class::SSRF | class::PATH | class::HEADER),
+            "encodeURI" => self
+                .carried(first.taint, node, frame, "URL-encoded")
+                .clear(class::HTML | class::HEADER),
+            "decodeURIComponent" | "decodeURI" | "atob" | "unescape" => {
+                self.carried(first.taint, node, frame, "decoded")
+            }
+            _ if HTML_ESCAPER.is_match(name) => self
+                .carried(first.taint, node, frame, "escaped for HTML")
+                .clear(class::HTML),
+            _ => Val::default(),
+        }
+    }
+
+    fn function_constructor(&mut self, node: Node<'t>, args: &Args<'t>, frame: &Frame<'t>) {
+        let computed = args
+            .nodes
+            .iter()
+            .zip(&args.values)
+            .any(|(n, v)| n.kind() != "string" && !matches!(v.kind, Kind::Literal(_)));
+        if computed {
+            self.dangerous("Function constructor", node, frame);
+        }
+        let body = Val::tainted(args.all_taint());
+        self.sink(class::CODE, "the Function constructor", &body, node, frame);
+    }
+
+    pub fn construct(
+        &mut self,
+        node: Node<'t>,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Val<'t> {
+        let file = self.file(frame.file);
+        let Some(constructor) = node.child_by_field_name("constructor") else {
+            return Val::default();
+        };
+        let nodes: Vec<Node<'t>> = node
+            .child_by_field_name("arguments")
+            .map(|a| {
+                a.named_children(&mut a.walk())
+                    .filter(|c| c.kind() != "comment")
+                    .collect()
+            })
+            .unwrap_or_default();
+        let values: Vec<Val<'t>> = nodes.iter().map(|n| self.eval(*n, env, frame)).collect();
+        let args = Args { nodes, values };
+        let target = self.eval(constructor, env, frame);
+        let name = file.text(constructor);
+        match (&target.kind, name) {
+            (Kind::Object(_), _) => target,
+            (Kind::Member(package, member), _) => {
+                let (package, member) = (package.clone(), member.clone());
+                self.package_call(node, &package, &member, &args, env, frame)
+            }
+            (_, "Function") => {
+                self.function_constructor(node, &args, frame);
+                Val::default()
+            }
+            (_, "RegExp") => {
+                self.sink(
+                    class::REGEX,
+                    "a regular expression",
+                    &args.get(0),
+                    node,
+                    frame,
+                );
+                Val::default()
+            }
+            (_, "URL") => {
+                let taint = args.all_taint();
+                let mut url = self.carried(taint, node, frame, "parsed as a URL");
+                if let Some(t) = &mut url.taint {
+                    t.text.clear();
+                }
+                url
+            }
+            (_, "Set" | "Map" | "Array") => Val {
+                taint: args.all_taint(),
+                kind: Kind::Array,
+            },
+            _ => Val::default(),
+        }
+    }
+
+    /// Applies what is known when `condition` turned out to be `truth`.
+    pub fn assume(
+        &mut self,
+        condition: Node<'t>,
+        truth: bool,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) {
+        let facts = self.facts(condition, truth, env, frame);
+        let local_path: Vec<&Node<'t>> = facts
+            .iter()
+            .filter_map(|f| match f {
+                Fact::StartsWithSlash(n) => Some(n),
+                _ => None,
+            })
+            .filter(|n| {
+                let key = self.file(frame.file).text(**n);
+                facts.iter().any(|f| {
+                    matches!(f, Fact::NotProtocolRelative(m) if self.file(frame.file).text(*m) == key)
+                })
+            })
+            .collect();
+        let mut changes: Vec<(Node<'t>, u16)> = local_path
+            .into_iter()
+            .map(|n| (*n, class::REDIRECT | class::SSRF))
+            .collect();
+        for fact in &facts {
+            if let Fact::Clean(node, bits) = fact {
+                changes.push((*node, *bits));
+            }
+        }
+        for (node, bits) in changes {
+            let key = self.file(frame.file).text(node).to_owned();
+            let value = match env.get(&key) {
+                Some(v) => v.clone(),
+                None => self.eval(node, env, frame),
+            };
+            env.insert(key, value.clear(bits));
+        }
+    }
+
+    fn facts(
+        &mut self,
+        condition: Node<'t>,
+        truth: bool,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Vec<Fact<'t>> {
+        let file = self.file(frame.file);
+        match condition.kind() {
+            "parenthesized_expression" => first_named(condition)
+                .map(|c| self.facts(c, truth, env, frame))
+                .unwrap_or_default(),
+            "unary_expression" => {
+                let negates = condition
+                    .child_by_field_name("operator")
+                    .is_some_and(|o| file.text(o) == "!");
+                match condition.child_by_field_name("argument") {
+                    Some(argument) if negates => self.facts(argument, !truth, env, frame),
+                    _ => Vec::new(),
+                }
+            }
+            "binary_expression" => self.binary_facts(condition, truth, env, frame),
+            "call_expression" => self.call_facts(condition, truth, env, frame),
+            _ => Vec::new(),
+        }
+    }
+
+    fn binary_facts(
+        &mut self,
+        condition: Node<'t>,
+        truth: bool,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Vec<Fact<'t>> {
+        let file = self.file(frame.file);
+        let (Some(left), Some(operator), Some(right)) = (
+            condition.child_by_field_name("left"),
+            condition.child_by_field_name("operator"),
+            condition.child_by_field_name("right"),
+        ) else {
+            return Vec::new();
+        };
+        let operator = file.text(operator);
+        match (operator, truth) {
+            // Both sides hold.
+            ("&&", true) | ("||", false) => {
+                let mut facts = self.facts(left, truth, env, frame);
+                facts.extend(self.facts(right, truth, env, frame));
+                facts
+            }
+            // One side holds, not known which: only what both promise.
+            ("&&", false) | ("||", true) => {
+                let a = self.facts(left, truth, env, frame);
+                let b = self.facts(right, truth, env, frame);
+                a.into_iter()
+                    .filter(|x| b.iter().any(|y| x.same(y, |n| file.text(n))))
+                    .collect()
+            }
+            ("===" | "==", holds) | ("!==" | "!=", holds) => {
+                let equal = operator.starts_with('=') == holds;
+                if left.kind() == "unary_expression" && file.text(left).starts_with("typeof") {
+                    let Some(subject) = left.child_by_field_name("argument") else {
+                        return Vec::new();
+                    };
+                    let kind = string_value(file, right).unwrap_or_default();
+                    return match (equal, kind.as_str()) {
+                        (true, "string") => vec![Fact::Clean(subject, class::NOSQL)],
+                        (true, "number" | "boolean") => vec![Fact::Clean(subject, class::ALL)],
+                        _ => Vec::new(),
+                    };
+                }
+                let constant = |n: Node<'t>| {
+                    matches!(n.kind(), "string" | "number" | "true" | "false" | "null")
+                };
+                match (constant(left), constant(right)) {
+                    (false, true) if equal => vec![host_fact(left, file, class::ALL)],
+                    (true, false) if equal => vec![host_fact(right, file, class::ALL)],
+                    _ => Vec::new(),
+                }
+            }
+            ("in", true) => vec![Fact::Clean(left, class::ALL)],
+            _ => Vec::new(),
+        }
+    }
+
+    fn call_facts(
+        &mut self,
+        call: Node<'t>,
+        truth: bool,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Vec<Fact<'t>> {
+        let file = self.file(frame.file);
+        let (Some(callee), Some(arguments)) = (
+            call.child_by_field_name("function"),
+            call.child_by_field_name("arguments"),
+        ) else {
+            return Vec::new();
+        };
+        let args: Vec<Node<'t>> = arguments.named_children(&mut arguments.walk()).collect();
+        let Some(&first) = args.first() else {
+            return Vec::new();
+        };
+        let object = callee.child_by_field_name("object");
+        let method = callee
+            .child_by_field_name("property")
+            .map(|p| file.text(p))
+            .unwrap_or_default();
+        match (object, method) {
+            (Some(object), "test") if truth => match self.eval(object, env, frame).kind {
+                Kind::Regex(pattern) if anchored(&pattern) => vec![Fact::Clean(first, class::ALL)],
+                _ => Vec::new(),
+            },
+            (Some(subject), "match") if truth => match self.eval(first, env, frame).kind {
+                Kind::Regex(pattern) if anchored(&pattern) => {
+                    vec![Fact::Clean(subject, class::ALL)]
+                }
+                _ => Vec::new(),
+            },
+            (Some(subject), "startsWith") => {
+                let prefix = self.eval(first, env, frame);
+                let resolved = self
+                    .eval(subject, env, frame)
+                    .taint
+                    .is_some_and(|t| t.resolved);
+                match (prefix.text(), truth) {
+                    ("/", true) => vec![Fact::StartsWithSlash(subject)],
+                    ("//", false) => vec![Fact::NotProtocolRelative(subject)],
+                    // A resolved path that stays under a fixed base.
+                    _ if truth && resolved => vec![Fact::Clean(subject, class::PATH)],
+                    (text, true) if text.contains("://") && text.matches('/').count() >= 3 => {
+                        vec![Fact::Clean(subject, class::REDIRECT | class::SSRF)]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            (Some(subject), "includes")
+                if !truth && self.eval(first, env, frame).text() == ".." =>
+            {
+                vec![Fact::Clean(subject, class::PATH)]
+            }
+            // `ALLOWED.includes(x)`, `allowed.has(x)`: an allow-list.
+            (Some(list), "includes" | "has" | "hasOwnProperty")
+                if truth && self.eval(list, env, frame).taint.is_none() =>
+            {
+                vec![host_fact(first, file, class::ALL)]
+            }
+            (Some(object), "hasOwn") if truth && file.text(object) == "Object" => args
+                .get(1)
+                .map(|key| vec![Fact::Clean(*key, class::ALL)])
+                .unwrap_or_default(),
+            (Some(object), "isInteger" | "isFinite" | "isSafeInteger")
+                if truth && file.text(object) == "Number" =>
+            {
+                vec![Fact::Clean(first, class::ALL)]
+            }
+            (None, _) => {
+                // A project helper that checks an allow-list.
+                let Kind::Func(f, function) = self.eval(callee, env, frame).kind else {
+                    return Vec::new();
+                };
+                let source = self.file(f);
+                if truth && validates(source.text(function)) {
+                    vec![Fact::Clean(first, class::ALL)]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Whether a function body looks like an allow-list check.
+fn validates(body: &str) -> bool {
+    static ALLOW: LazyLock<Regex> =
+        LazyLock::new(|| rx(r"/\^[^/\n]+\$/[a-z]*\.test\(|\.(includes|has)\("));
+    ALLOW.is_match(body)
+}
+
+/// Checking `url.hostname` against a list vouches for where `url` points.
+fn host_fact<'t>(node: Node<'t>, file: &pc_js::SourceFile, bits: u16) -> Fact<'t> {
+    let is_host = node.kind() == "member_expression"
+        && node
+            .child_by_field_name("property")
+            .is_some_and(|p| matches!(file.text(p), "host" | "hostname" | "origin"));
+    match node.child_by_field_name("object") {
+        Some(object) if is_host && !is_function(object) => {
+            Fact::Clean(object, class::SSRF | class::REDIRECT)
+        }
+        _ => Fact::Clean(node, bits),
+    }
+}
+
+enum Fact<'t> {
+    Clean(Node<'t>, u16),
+    StartsWithSlash(Node<'t>),
+    NotProtocolRelative(Node<'t>),
+}
+
+impl<'t> Fact<'t> {
+    fn same(&self, other: &Self, text: impl Fn(Node<'t>) -> &'t str) -> bool {
+        match (self, other) {
+            (Fact::Clean(a, x), Fact::Clean(b, y)) => x == y && text(*a) == text(*b),
+            (Fact::StartsWithSlash(a), Fact::StartsWithSlash(b))
+            | (Fact::NotProtocolRelative(a), Fact::NotProtocolRelative(b)) => text(*a) == text(*b),
+            _ => false,
+        }
+    }
+}
