@@ -1,0 +1,270 @@
+//! Turns the registered layers into endpoints with full paths and middleware.
+
+use crate::interp::{FileId, Func, Interp, Item, Layer, ObjId, Object, Value, param_patterns};
+use crate::params;
+use pc_core::{Endpoint, Param, ParamLocation};
+use std::collections::{BTreeSet, HashMap};
+
+/// An endpoint plus what the planner needs to know about how it is reached.
+pub(crate) struct Route {
+    pub endpoint: Endpoint,
+    /// Files that define the routers, mounts, middleware and handler on the way.
+    pub chain_files: BTreeSet<FileId>,
+    /// File that created the app serving this route.
+    pub app_file: FileId,
+}
+
+struct Walk<'i, 'a> {
+    interp: &'i Interp<'a>,
+    app_file: FileId,
+    routes: Vec<Route>,
+    index: HashMap<String, usize>,
+}
+
+#[derive(Clone)]
+struct Mw<'a> {
+    item: Item<'a>,
+    /// Path it was registered on, relative to its router.
+    path: String,
+}
+
+pub(crate) fn flatten(interp: &Interp<'_>) -> Vec<Route> {
+    let mut walk = Walk {
+        interp,
+        app_file: 0,
+        routes: Vec::new(),
+        index: HashMap::new(),
+    };
+    for (id, object) in interp.objects.iter().enumerate() {
+        if let Object::Router(r) = object
+            && r.is_app
+            && !r.mounted
+        {
+            walk.app_file = r.file;
+            walk.router(id, "/", &[], &BTreeSet::new(), &mut Vec::new());
+        }
+    }
+    walk.routes
+}
+
+/// Joins a mount prefix and a route path the way Express matches them.
+pub(crate) fn join_path(prefix: &str, path: &str) -> String {
+    let parts: Vec<&str> = prefix
+        .split('/')
+        .chain(path.split('/'))
+        .filter(|p| !p.is_empty())
+        .collect();
+    format!("/{}", parts.join("/"))
+}
+
+/// Does middleware mounted at `mount` see requests for `path`?
+fn covers(mount: &str, path: &str) -> bool {
+    let mut segments = path.split('/').filter(|p| !p.is_empty());
+    mount.split('/').filter(|p| !p.is_empty()).all(|m| {
+        if m.starts_with('*') || m.starts_with('{') {
+            return true;
+        }
+        segments
+            .next()
+            .is_some_and(|s| m.starts_with(':') || s.starts_with(':') || m == s)
+    })
+}
+
+fn path_params(path: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ':' || c == '*' {
+            let mut name = String::new();
+            while let Some(n) = chars.peek().filter(|n| n.is_alphanumeric() || **n == '_') {
+                name.push(*n);
+                chars.next();
+            }
+            if !name.is_empty() {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// Express treats a function with four parameters as an error handler.
+fn is_error_handler(item: &Item<'_>) -> bool {
+    matches!(&item.value, Value::Func(f) if param_patterns(f.node).len() == 4)
+}
+
+impl<'a> Walk<'_, 'a> {
+    fn router(
+        &mut self,
+        id: ObjId,
+        prefix: &str,
+        inherited: &[Item<'a>],
+        chain: &BTreeSet<FileId>,
+        visiting: &mut Vec<ObjId>,
+    ) {
+        let interp = self.interp;
+        let Object::Router(router) = &interp.objects[id] else {
+            return;
+        };
+        if visiting.contains(&id) || visiting.len() > 16 {
+            return;
+        }
+        visiting.push(id);
+        let mut chain = chain.clone();
+        chain.insert(router.file);
+        let mut local: Vec<Mw<'a>> = Vec::new();
+        let mut local_files: Vec<(String, FileId)> = Vec::new();
+
+        for layer in &router.layers {
+            match layer {
+                Layer::Use { paths, items, file } => {
+                    for path in paths {
+                        let mut here: Vec<Item<'a>> = Vec::new();
+                        for item in items {
+                            let child = match item.value {
+                                Value::Obj(c) if matches!(interp.objects[c], Object::Router(_)) => {
+                                    Some(c)
+                                }
+                                _ => None,
+                            };
+                            if let Some(child) = child {
+                                let mut passed = inherited.to_vec();
+                                passed.extend(
+                                    local
+                                        .iter()
+                                        .filter(|m| covers(&m.path, path))
+                                        .map(|m| m.item.clone()),
+                                );
+                                passed.extend(here.iter().cloned());
+                                let mut chain = chain.clone();
+                                chain.insert(*file);
+                                chain.extend(
+                                    local_files
+                                        .iter()
+                                        .filter(|(p, _)| covers(p, path))
+                                        .map(|(_, f)| *f),
+                                );
+                                self.router(
+                                    child,
+                                    &join_path(prefix, path),
+                                    &passed,
+                                    &chain,
+                                    visiting,
+                                );
+                            } else if !is_error_handler(item) {
+                                here.push(item.clone());
+                            }
+                        }
+                        local_files.push((path.clone(), *file));
+                        local.extend(here.into_iter().map(|item| Mw {
+                            item,
+                            path: path.clone(),
+                        }));
+                    }
+                }
+                Layer::Route {
+                    method,
+                    paths,
+                    items,
+                    file,
+                    line,
+                } => {
+                    for path in paths {
+                        let Some((handler, own)) = items.split_last() else {
+                            continue;
+                        };
+                        let mut middlewares: Vec<Item<'a>> = inherited.to_vec();
+                        middlewares.extend(
+                            local
+                                .iter()
+                                .filter(|m| covers(&m.path, path))
+                                .map(|m| m.item.clone()),
+                        );
+                        middlewares.extend(own.iter().cloned());
+                        let mut chain = chain.clone();
+                        chain.insert(*file);
+                        chain.extend(
+                            local_files
+                                .iter()
+                                .filter(|(p, _)| covers(p, path))
+                                .map(|(_, f)| *f),
+                        );
+                        self.route(
+                            method,
+                            &join_path(prefix, path),
+                            (*file, *line),
+                            &middlewares,
+                            handler,
+                            chain,
+                        );
+                    }
+                }
+            }
+        }
+        visiting.pop();
+    }
+
+    fn route(
+        &mut self,
+        method: &str,
+        path: &str,
+        (file, line): (FileId, u32),
+        middlewares: &[Item<'a>],
+        handler: &Item<'a>,
+        mut chain_files: BTreeSet<FileId>,
+    ) {
+        let endpoint_id = format!("{method} {path}");
+        // Express runs the first registration that answers.
+        if self.index.contains_key(&endpoint_id) {
+            return;
+        }
+        let path_file = self.interp.files[file].path.clone();
+        let mut read = Vec::new();
+        let funcs: Vec<Func<'a>> = std::iter::once(handler)
+            .chain(middlewares)
+            .flat_map(Item::funcs)
+            .collect();
+        for func in funcs {
+            chain_files.insert(func.file);
+            params::collect(self.interp, func, &mut read);
+        }
+
+        let mut all: Vec<Param> = path_params(path)
+            .into_iter()
+            .map(|name| {
+                read.iter()
+                    .find(|p| p.location == ParamLocation::Path && p.name == name)
+                    .cloned()
+                    .unwrap_or(Param {
+                        name,
+                        location: ParamLocation::Path,
+                        file: path_file.clone(),
+                        line,
+                    })
+            })
+            .collect();
+        all.extend(
+            read.into_iter()
+                .filter(|p| p.location != ParamLocation::Path),
+        );
+
+        self.index.insert(endpoint_id.clone(), self.routes.len());
+        self.routes.push(Route {
+            endpoint: Endpoint {
+                id: endpoint_id,
+                method: method.to_owned(),
+                path: path.to_owned(),
+                file: path_file,
+                line,
+                handler: handler.name.clone(),
+                middlewares: middlewares
+                    .iter()
+                    .map(|m| m.name.clone().unwrap_or_else(|| "inline".to_owned()))
+                    .collect(),
+                params: all,
+            },
+            chain_files,
+            app_file: self.app_file,
+        });
+    }
+}

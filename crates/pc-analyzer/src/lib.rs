@@ -1,1 +1,59 @@
+//! Reads an Express project without running it: which endpoints it has, what one of
+//! them depends on, and what a sandbox needs to contain to serve it.
 
+mod analysis;
+mod config;
+mod deps;
+mod graph;
+mod interp;
+mod params;
+mod routes;
+mod select;
+
+#[cfg(test)]
+mod testing;
+#[cfg(test)]
+mod tests;
+
+pub use config::load_config;
+
+use analysis::Analysis;
+use anyhow::Result;
+use pc_core::{BuildPlan, DependencyGraph, Endpoint};
+use select::{Selection, fake_env};
+use std::path::Path;
+
+/// Every route that can be resolved statically, with its full mounted path.
+pub fn list_endpoints(root: &Path) -> Result<Vec<Endpoint>> {
+    let analysis = Analysis::load(root)?;
+    Ok(analysis.routes.into_iter().map(|r| r.endpoint).collect())
+}
+
+pub fn trace(root: &Path, endpoint: &Endpoint) -> Result<DependencyGraph> {
+    let analysis = Analysis::load(root)?;
+    let route = analysis.route(&endpoint.id)?;
+    let selection = Selection::new(root, &analysis, route)?;
+    Ok(graph::build(&analysis, &selection, &route.endpoint))
+}
+
+pub fn plan(root: &Path, endpoint: &Endpoint) -> Result<BuildPlan> {
+    let analysis = Analysis::load(root)?;
+    let route = analysis.route(&endpoint.id)?;
+    let selection = Selection::new(root, &analysis, route)?;
+    let env = fake_env(&analysis, &selection);
+    let files: Vec<String> = selection
+        .sources
+        .union(&selection.assets)
+        .cloned()
+        .collect();
+    let excluded = selection.total_files.saturating_sub(files.len()) as u32;
+    Ok(BuildPlan {
+        entry: selection.entry,
+        files,
+        excluded,
+        stub_modules: selection.stubbed.into_iter().collect(),
+        packages: selection.packages.into_iter().collect(),
+        env,
+        services: selection.services,
+    })
+}
