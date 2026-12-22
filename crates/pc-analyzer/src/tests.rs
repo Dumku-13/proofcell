@@ -1,0 +1,519 @@
+use crate::testing::{fixture, project};
+use crate::{list_endpoints, plan, trace};
+use pc_core::{Endpoint, NodeKind, NodeStatus, ParamLocation, ServiceKind};
+use std::path::Path;
+
+fn ids(endpoints: &[Endpoint]) -> Vec<&str> {
+    endpoints.iter().map(|e| e.id.as_str()).collect()
+}
+
+fn get<'a>(endpoints: &'a [Endpoint], id: &str) -> &'a Endpoint {
+    endpoints
+        .iter()
+        .find(|e| e.id == id)
+        .unwrap_or_else(|| panic!("no {id} in {:?}", ids(endpoints)))
+}
+
+fn params(endpoint: &Endpoint) -> Vec<(ParamLocation, &str)> {
+    endpoint
+        .params
+        .iter()
+        .map(|p| (p.location, p.name.as_str()))
+        .collect()
+}
+
+fn endpoints_of(files: &[(&str, &str)]) -> Vec<Endpoint> {
+    let dir = project(files);
+    list_endpoints(dir.path()).unwrap()
+}
+
+#[test]
+fn routes_on_app_router_and_route_chains() {
+    let found = endpoints_of(&[(
+        "app.js",
+        r#"
+        const express = require('express');
+        const app = express();
+        const router = express.Router();
+        app.get('/', (req, res) => res.send('ok'));
+        router.route('/items/:id').get(show).put(auth, update);
+        app.use('/api/v1', router);
+        app.post(['/a', '/b'], handler);
+        app.get(dynamicPath(), handler);
+        app.get('env');
+        app.all('/any', handler);
+        app.all('*', notFound);
+        function show(req, res) {}
+        function update(req, res) {}
+        function auth(req, res, next) {}
+        app.listen(3000);
+        "#,
+    )]);
+    assert_eq!(
+        ids(&found),
+        [
+            "GET /",
+            "GET /api/v1/items/:id",
+            "PUT /api/v1/items/:id",
+            "POST /a",
+            "POST /b",
+            "GET /any",
+            "POST /any",
+            "PUT /any",
+            "PATCH /any",
+            "DELETE /any",
+        ]
+    );
+    let put = get(&found, "PUT /api/v1/items/:id");
+    assert_eq!(put.middlewares, ["auth"]);
+    assert_eq!(put.handler.as_deref(), Some("update"));
+    assert_eq!(put.line, 6);
+}
+
+#[test]
+fn middleware_applies_in_registration_order_and_by_path() {
+    let found = endpoints_of(&[(
+        "server.js",
+        r#"
+        const express = require('express');
+        const cors = require('cors');
+        const app = express();
+        app.use(express.json());
+        app.get('/early', h);
+        app.use(cors(), [log, trackers.audit]);
+        app.use('/admin', requireRole('admin'));
+        app.get('/admin/stats', [limit, check], h);
+        app.get('/public', h);
+        app.use((err, req, res, next) => {});
+        "#,
+    )]);
+    assert_eq!(get(&found, "GET /early").middlewares, ["express.json"]);
+    assert_eq!(
+        get(&found, "GET /admin/stats").middlewares,
+        [
+            "express.json",
+            "cors",
+            "log",
+            "trackers.audit",
+            "requireRole",
+            "limit",
+            "check"
+        ]
+    );
+    assert_eq!(
+        get(&found, "GET /public").middlewares,
+        ["express.json", "cors", "log", "trackers.audit"]
+    );
+}
+
+#[test]
+fn nested_mounts_across_commonjs_files() {
+    let found = endpoints_of(&[
+        (
+            "server.js",
+            r#"
+            const express = require('express');
+            const app = express();
+            const prefix = process.env.PREFIX || '/api';
+            app.use(prefix, require('./routes'));
+            require('./health')(app);
+            "#,
+        ),
+        (
+            "routes/index.js",
+            r#"
+            const router = require('express').Router();
+            const { requireAuth } = require('../auth');
+            router.use('/users', require('./users'));
+            router.use(requireAuth);
+            router.use(`/orders`, require('./orders'));
+            module.exports = router;
+            "#,
+        ),
+        (
+            "routes/users.js",
+            r#"
+            const { Router } = require('express');
+            const r = Router();
+            r.get('/:id', ctrl);
+            module.exports = r;
+            "#,
+        ),
+        (
+            "routes/orders.js",
+            r#"
+            const express = require('express');
+            const router = express.Router();
+            router.get('/', list);
+            module.exports = router;
+            "#,
+        ),
+        (
+            "auth.js",
+            "exports.requireAuth = (req, res, next) => { req.headers.authorization; next(); };",
+        ),
+        (
+            "health.js",
+            "module.exports = (app) => { app.get('/health', (req, res) => res.send('ok')); };",
+        ),
+    ]);
+    assert_eq!(
+        ids(&found),
+        ["GET /api/users/:id", "GET /api/orders", "GET /health"]
+    );
+    let user = get(&found, "GET /api/users/:id");
+    assert_eq!(user.file, "routes/users.js");
+    assert!(user.middlewares.is_empty());
+    let orders = get(&found, "GET /api/orders");
+    assert_eq!(orders.middlewares, ["requireAuth"]);
+    assert_eq!(params(orders), [(ParamLocation::Header, "authorization")]);
+}
+
+#[test]
+fn es_modules_re_exports_and_controllers_in_typescript() {
+    let found = endpoints_of(&[
+        (
+            "src/index.ts",
+            r#"
+            import express, { Router } from 'express';
+            import { users, admin as adminRoutes } from './routes';
+            import * as posts from './controllers/posts';
+            import type { Config } from './types';
+            const app = express();
+            const api: Router = Router();
+            api.use('/users', users);
+            api.use('/admin', adminRoutes);
+            api.post('/posts', asyncHandler(posts.create));
+            app.use('/api', api);
+            export default app;
+            "#,
+        ),
+        (
+            "src/routes/index.ts",
+            "export { default as users } from './users';\nexport * from './admin';",
+        ),
+        (
+            "src/routes/users.ts",
+            r#"
+            import { Router, Request, Response } from 'express';
+            import UserController from '../controllers/users.js';
+            const router = Router();
+            const controller = new UserController();
+            router.get('/:id', controller.show.bind(controller));
+            router.patch('/:id', controller.update);
+            export default router;
+            "#,
+        ),
+        (
+            "src/routes/admin.ts",
+            "import express from 'express';\nexport const admin = express.Router();\nadmin.delete('/cache', (req, res) => res.end());",
+        ),
+        (
+            "src/controllers/users.ts",
+            r#"
+            export default class UserController {
+              async show(req: Request, res: Response) {
+                const fields = req.query.fields as string;
+                res.json({ fields });
+              }
+              update = async ({ params, body }: Request, res: Response) => {
+                const { name, address: { city } } = body;
+                res.json({ name, city, id: params.id });
+              };
+            }
+            "#,
+        ),
+        (
+            "src/controllers/posts.ts",
+            r#"
+            export async function create(req, res) {
+              const data = req.body;
+              const title = data.title.trim();
+              const n = data['count'].length;
+              validate(req.body);
+              res.json({ title, ua: req.get('User-Agent'), k: req.header('x-api-key'), c: req.cookies.sid });
+            }
+            function validate(input) { return input.slug; }
+            "#,
+        ),
+    ]);
+    assert_eq!(
+        ids(&found),
+        [
+            "GET /api/users/:id",
+            "PATCH /api/users/:id",
+            "DELETE /api/admin/cache",
+            "POST /api/posts",
+        ]
+    );
+    use ParamLocation::*;
+    assert_eq!(
+        params(get(&found, "GET /api/users/:id")),
+        [(Path, "id"), (Query, "fields")]
+    );
+    assert_eq!(
+        params(get(&found, "PATCH /api/users/:id")),
+        [(Path, "id"), (Body, "name"), (Body, "address.city")]
+    );
+    let post = get(&found, "POST /api/posts");
+    assert_eq!(post.handler.as_deref(), Some("posts.create"));
+    let mut got = params(post);
+    got.sort_by_key(|(_, n)| *n);
+    assert_eq!(
+        got,
+        [
+            (Body, "count"),
+            (Cookie, "sid"),
+            (Body, "slug"),
+            (Body, "title"),
+            (Header, "user-agent"),
+            (Header, "x-api-key"),
+        ]
+    );
+}
+
+#[test]
+fn factories_loops_and_promise_callbacks() {
+    let found = endpoints_of(&[
+        (
+            "server.js",
+            r#"
+            const createApp = require('./app');
+            connect().then(() => { const app = createApp(); app.listen(1); });
+            "#,
+        ),
+        (
+            "app.js",
+            r#"
+            const express = require('express');
+            module.exports = function createApp() {
+              const app = express();
+              for (const [path, router] of [['/a', make('x')], ['/b', make('y')]]) {
+                app.use(path, router);
+              }
+              return app;
+            };
+            function make(name) {
+              const router = express.Router();
+              router.get(`/${name}`, (req, res) => res.send(name));
+              return router;
+            }
+            "#,
+        ),
+    ]);
+    assert_eq!(ids(&found), ["GET /a/x", "GET /b/y"]);
+}
+
+const SHOP: &[(&str, &str)] = &[
+    (
+        "package.json",
+        r#"{"dependencies":{"express":"^5","pg":"^8","ejs":"^3","stripe":"^1","unused":"^1"},
+            "scripts":{"start":"node server.js"}}"#,
+    ),
+    (
+        "server.js",
+        r#"
+        const express = require('express');
+        const app = express();
+        app.set('view engine', 'ejs');
+        app.use('/orders', require('./routes/orders'));
+        app.use('/admin', require('./routes/admin'));
+        app.listen(process.env.PORT);
+        "#,
+    ),
+    (
+        "routes/orders.js",
+        r#"
+        const router = require('express').Router();
+        router.get('/:id', (req, res) => {
+          const db = require('../db');
+          const { PAY_SECRET, PAY_URL: url } = process.env;
+          res.render('order', { id: req.params.id });
+          fetch('https://api.payments.example.com/v1');
+        });
+        module.exports = router;
+        "#,
+    ),
+    (
+        "routes/admin.js",
+        r#"
+        const router = require('express').Router();
+        const stripe = require('stripe')(process.env.STRIPE_KEY);
+        router.get('/', (req, res) => res.send(require('../report')));
+        module.exports = router;
+        "#,
+    ),
+    (
+        "db.js",
+        "const { Pool } = require('pg'); module.exports = new Pool({ connectionString: process.env.DATABASE_URL, host: process.env.DB_HOST });",
+    ),
+    ("report.js", "module.exports = 1;"),
+    ("views/order.ejs", "<p><%= id %></p>"),
+    ("db/init.sql", "create table orders(id int);"),
+    (".env", "DATABASE_URL=postgres://real:secret@prod/db"),
+    ("README.md", "# shop"),
+];
+
+#[test]
+fn plan_keeps_only_what_the_endpoint_needs() {
+    let dir = project(SHOP);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let plan = plan(dir.path(), get(&endpoints, "GET /orders/:id")).unwrap();
+
+    assert_eq!(plan.entry, "server.js");
+    assert_eq!(
+        plan.files,
+        ["db.js", "routes/orders.js", "server.js", "views/order.ejs"]
+    );
+    assert_eq!(plan.stub_modules, ["routes/admin.js"]);
+    assert_eq!(plan.packages, ["ejs", "express", "pg"]);
+    assert_eq!(plan.excluded, 10 - 4);
+    assert_eq!(plan.services.len(), 1);
+    assert_eq!(plan.services[0].kind, ServiceKind::Postgres);
+    assert_eq!(plan.services[0].env, "DATABASE_URL");
+    assert_eq!(plan.services[0].seed.as_deref(), Some("db/init.sql"));
+    assert_eq!(
+        plan.env["DATABASE_URL"],
+        "postgres://proofcell:proofcell-fake@postgres:5432/app"
+    );
+    assert_eq!(plan.env["DB_HOST"], "postgres");
+    assert_eq!(plan.env["PORT"], "3000");
+    assert_eq!(plan.env["PAY_URL"], "http://external.invalid");
+    assert!(plan.env["PAY_SECRET"].starts_with("pc-fake-pay_secret"));
+    assert!(!plan.env.contains_key("STRIPE_KEY"));
+    assert!(plan.env.values().all(|v| !v.contains("prod")));
+}
+
+#[test]
+fn graph_marks_real_mocked_and_missing() {
+    let dir = project(SHOP);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let graph = trace(dir.path(), get(&endpoints, "GET /orders/:id")).unwrap();
+    let status = |id: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("no node {id}"))
+            .status
+    };
+    assert_eq!(status("file:db.js"), NodeStatus::Real);
+    assert_eq!(status("file:routes/admin.js"), NodeStatus::Mocked);
+    assert_eq!(status("package:pg"), NodeStatus::Real);
+    assert_eq!(status("env:PAY_SECRET"), NodeStatus::Mocked);
+    assert_eq!(status("database:PostgreSQL"), NodeStatus::Mocked);
+    assert_eq!(
+        status("service:api.payments.example.com"),
+        NodeStatus::Missing
+    );
+    let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert!(
+        graph
+            .edges
+            .iter()
+            .all(|e| ids.contains(&e.from.as_str()) && ids.contains(&e.to.as_str()))
+    );
+    assert_eq!(
+        graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Endpoint)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_router_imported_for_more_than_mounting_stays_real() {
+    let dir = project(&[
+        (
+            "server.js",
+            r#"
+            const app = require('express')();
+            app.use('/a', require('./a'));
+            app.use('/b', require('./b'));
+            "#,
+        ),
+        (
+            "a.js",
+            r#"
+            const router = require('express').Router();
+            const other = require('./b');
+            router.get('/', (req, res) => res.send(String(other.stack.length)));
+            module.exports = router;
+            "#,
+        ),
+        (
+            "b.js",
+            "const r = require('express').Router(); r.get('/', h); module.exports = r;",
+        ),
+    ]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let plan = plan(dir.path(), get(&endpoints, "GET /a")).unwrap();
+    assert!(plan.stub_modules.is_empty());
+    assert_eq!(plan.files, ["a.js", "b.js", "server.js"]);
+}
+
+#[test]
+fn broken_and_hostile_input_does_not_fail() {
+    let found = endpoints_of(&[
+        (
+            "server.js",
+            r#"
+            const app = require('express')();
+            const a = require('./cycle');
+            function f() { return f(); }
+            f();
+            app.use('/x', app);
+            app.get('/ok', h);
+            const = ;;; {{{
+            "#,
+        ),
+        ("cycle.js", "require('./server');"),
+    ]);
+    assert!(ids(&found).contains(&"GET /ok"));
+}
+
+#[test]
+fn vulnerable_and_fixed_fixtures_expose_the_same_routes() {
+    let vulnerable = fixture("vuln-express");
+    let found = list_endpoints(&vulnerable).unwrap();
+    let mut got = ids(&found);
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        [
+            "GET /admin/stats",
+            "GET /debug",
+            "GET /orders/:id",
+            "GET /tools/files",
+            "GET /users/greet",
+            "GET /users/search",
+            "POST /tools/ping",
+        ]
+    );
+    let other = list_endpoints(&fixture("fixed-express")).unwrap();
+    let mut fixed = ids(&other);
+    fixed.sort_unstable();
+    assert_eq!(got, fixed);
+
+    assert_eq!(
+        params(get(&found, "POST /tools/ping")),
+        [(ParamLocation::Body, "host")]
+    );
+    let order = get(&found, "GET /orders/:id");
+    assert_eq!(order.middlewares, ["express.json", "requireAuth"]);
+    assert!(params(order).contains(&(ParamLocation::Header, "authorization")));
+
+    let files = |id: &str| {
+        let plan = plan(Path::new(&vulnerable), get(&found, id)).unwrap();
+        (plan.files, plan.stub_modules)
+    };
+    let (kept, stubbed) = files("GET /tools/files");
+    assert!(kept.contains(&"public/hello.txt".to_owned()), "{kept:?}");
+    assert!(kept.contains(&"routes/tools.js".to_owned()));
+    assert_eq!(stubbed, ["routes/users.js"]);
+    let (kept, stubbed) = files("GET /orders/:id");
+    assert!(kept.contains(&"db.js".to_owned()));
+    assert_eq!(stubbed, ["routes/tools.js", "routes/users.js"]);
+}
