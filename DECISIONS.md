@@ -1,0 +1,12 @@
+# Decisions
+
+| Decision | Why |
+|---|---|
+| Cargo workspace `crates/pc-*` instead of the brief's `engine/` and `scanners/` folders | Same ownership split, normal Rust layout. Engine owns `pc-analyzer` + `pc-sandbox`, scanners own `pc-scanners` + `fixtures/` |
+| Host reaches the sandbox through a gateway container over stdin/stdout, with no published ports | Docker does not publish ports on internal networks, and a relay with a second network would have an internet route. Spike on Docker 29.6.1: relay works; internet, DNS and host are unreachable |
+| TypeScript types generated from Rust with `ts-rs` | The UI cannot drift from the API |
+| Checks report `passed`, `failed`, `inconclusive` or `skipped` | "No finding" must never look the same as "not tested" |
+| Leaks and SSRF are proven with planted canaries and a callback listener | Evidence instead of pattern guessing |
+| `.env*` files are never copied on import | They hold real secrets. Sandboxes get generated fake values |
+| Local API checks `Host`, `Origin` and content type | Otherwise any web page could make the server import folders |
+| Kill switch is stored and survives a restart | Fails safe |

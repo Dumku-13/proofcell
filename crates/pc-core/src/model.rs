@@ -1,0 +1,532 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use ts_rs::TS;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Project {
+    pub id: Uuid,
+    pub name: String,
+    /// The user's original folder. Read only; never modified.
+    pub source_path: String,
+    /// Our private copy that analysis and sandboxes use.
+    pub workspace_path: String,
+    pub created_at: DateTime<Utc>,
+    pub endpoint_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct Endpoint {
+    /// Stable across re-analysis: `"<METHOD> <path>"`.
+    pub id: String,
+    /// Upper-case HTTP method.
+    pub method: String,
+    /// Full mounted path with Express params, e.g. `/api/orders/:id`.
+    pub path: String,
+    /// Path relative to the project root, forward slashes.
+    pub file: String,
+    pub line: u32,
+    /// Handler name if it has one.
+    pub handler: Option<String>,
+    /// Middleware names applied to this route, outermost first.
+    pub middlewares: Vec<String>,
+    /// Inputs the handler reads, as far as analysis can tell.
+    #[serde(default)]
+    pub params: Vec<Param>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ParamLocation {
+    Path,
+    Query,
+    Body,
+    Header,
+    Cookie,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct Param {
+    /// For nested body fields, dotted: `address.city`.
+    pub name: String,
+    pub location: ParamLocation,
+    pub file: String,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum NodeKind {
+    Endpoint,
+    File,
+    Package,
+    Env,
+    Database,
+    Service,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum NodeStatus {
+    /// Runs in the sandbox as it is in the source.
+    Real,
+    /// Replaced by a stand-in or fake value.
+    Mocked,
+    /// Needed but could not be provided.
+    Missing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GraphNode {
+    pub id: String,
+    pub kind: NodeKind,
+    pub label: String,
+    pub status: NodeStatus,
+    pub file: Option<String>,
+    /// Why it has this status, shown to the user.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    /// `imports`, `reads`, `queries`, `handles`
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DependencyGraph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+}
+
+/// Optional `proofcell.json` in an imported repository. Everything has a default.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct ProjectConfig {
+    /// Entry file relative to the root, e.g. `server.js`.
+    pub entry: Option<String>,
+    /// Port the app listens on inside the sandbox (default 3000).
+    pub port: Option<u16>,
+    /// Fake values only.
+    pub env: BTreeMap<String, String>,
+    /// Identities for the authorization matrix.
+    pub identities: Vec<Identity>,
+    /// Least-privileged role that should reach an endpoint, by endpoint id. Overrides guessing.
+    pub access: BTreeMap<String, Role>,
+    /// A valid example request per endpoint id, so tests get past input checks.
+    pub samples: BTreeMap<String, Sample>,
+    /// Databases to run next to the app. Detected from the code when empty.
+    pub services: Vec<ServiceSpec>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct Sample {
+    /// Route params by name.
+    pub params: BTreeMap<String, String>,
+    pub query: BTreeMap<String, String>,
+    pub headers: BTreeMap<String, String>,
+    #[ts(type = "any")]
+    pub body: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ServiceKind {
+    Postgres,
+    Mysql,
+    Mongo,
+    Redis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ServiceSpec {
+    pub kind: ServiceKind,
+    /// Env var that receives the connection URL, e.g. `DATABASE_URL`.
+    pub env: String,
+    /// SQL or JS file with fake data, relative to the root.
+    #[serde(default)]
+    pub seed: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Role {
+    Anonymous,
+    User,
+    Other,
+    Admin,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Identity {
+    pub role: Role,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Resource ids this identity owns, by route param name, e.g. `{"id": "1"}`.
+    #[serde(default)]
+    pub owns: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Suite {
+    Injection,
+    Validation,
+    Authentication,
+    Authorization,
+    Canary,
+    Static,
+}
+
+impl Suite {
+    pub const ALL: [Suite; 6] = [
+        Suite::Injection,
+        Suite::Validation,
+        Suite::Authentication,
+        Suite::Authorization,
+        Suite::Canary,
+        Suite::Static,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SessionStatus {
+    Queued,
+    Analyzing,
+    Building,
+    Running,
+    Testing,
+    Cleaning,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Session {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub endpoint_id: String,
+    pub status: SessionStatus,
+    pub suites: Vec<Suite>,
+    pub created_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+    pub counts: SeverityCounts,
+}
+
+impl SessionStatus {
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct SeverityCounts {
+    pub critical: u32,
+    pub high: u32,
+    pub medium: u32,
+    pub low: u32,
+    pub info: u32,
+}
+
+impl SeverityCounts {
+    pub fn add(&mut self, severity: Severity) {
+        match severity {
+            Severity::Critical => self.critical += 1,
+            Severity::High => self.high += 1,
+            Severity::Medium => self.medium += 1,
+            Severity::Low => self.low += 1,
+            Severity::Info => self.info += 1,
+        }
+    }
+}
+
+/// What a sandbox must contain for one endpoint. Made by the analyzer, used by the sandbox.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BuildPlan {
+    pub entry: String,
+    /// Project files to copy in, relative to the root.
+    pub files: Vec<String>,
+    /// How many project files are left out.
+    pub excluded: u32,
+    /// Sibling route modules to replace with an empty router.
+    pub stub_modules: Vec<String>,
+    /// npm packages the kept files need.
+    pub packages: Vec<String>,
+    /// Fake values for every variable the kept files read.
+    pub env: BTreeMap<String, String>,
+    pub services: Vec<ServiceSpec>,
+}
+
+/// How the sandbox was put together, for display and for the report.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SandboxInfo {
+    pub id: String,
+    pub state: SandboxState,
+    pub image: String,
+    pub network: String,
+    /// Read back from Docker after creation, never assumed.
+    pub internet_access: bool,
+    pub user: String,
+    pub memory_limit_bytes: u64,
+    pub cpu_limit: f64,
+    pub pids_limit: u32,
+    pub read_only_root: bool,
+    pub containers: Vec<SandboxContainer>,
+    /// Source files copied in, and how many of the project's files were left out.
+    pub files_included: u32,
+    pub files_excluded: u32,
+    /// Sibling route modules replaced by an empty router.
+    pub stubbed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SandboxState {
+    Building,
+    Starting,
+    Ready,
+    Destroyed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SandboxContainer {
+    pub name: String,
+    /// `app`, `gateway` or a service kind.
+    pub role: String,
+    pub image: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SandboxMetrics {
+    pub cpu_percent: f64,
+    pub memory_bytes: u64,
+    pub pids: u32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CheckOutcome {
+    /// Ran properly and found nothing.
+    Passed,
+    /// Produced at least one finding.
+    Failed,
+    /// Ran, but the result proves nothing either way. Never shown as a pass.
+    Inconclusive,
+    /// Did not run; `note` says why.
+    Skipped,
+}
+
+/// The outcome of one detector, so a report says what was tested, not only what was found.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CheckResult {
+    pub rule_id: String,
+    pub title: String,
+    pub suite: Suite,
+    pub outcome: CheckOutcome,
+    pub requests: u32,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Access {
+    Allow,
+    Deny,
+    Unknown,
+}
+
+/// One identity trying one resource.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MatrixCell {
+    pub identity: Role,
+    /// Whose resource was requested; `None` when the route has no owner param.
+    pub resource_owner: Option<Role>,
+    pub expected: Access,
+    pub actual: Access,
+    pub status: Option<u16>,
+    /// `expected` is deny and `actual` is allow.
+    pub violation: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AuthzMatrix {
+    pub endpoint_id: String,
+    pub cells: Vec<MatrixCell>,
+    /// Where the expectations came from, e.g. `proofcell.json` or `guessed from the path`.
+    pub basis: String,
+}
+
+/// Everything a finished (or running) session has produced.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionResult {
+    pub session: Session,
+    pub project_name: String,
+    pub endpoint: Option<Endpoint>,
+    pub graph: Option<DependencyGraph>,
+    pub sandbox: Option<SandboxInfo>,
+    pub checks: Vec<CheckResult>,
+    pub matrix: Option<AuthzMatrix>,
+    pub findings: Vec<Finding>,
+    pub request_count: u32,
+}
+
+/// Findings of `after` compared with `before`, matched by fingerprint.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionDiff {
+    pub before: Session,
+    pub after: Session,
+    pub fixed: Vec<Finding>,
+    pub new: Vec<Finding>,
+    pub remaining: Vec<Finding>,
+    /// Gone, but the check that found them did not pass in `after`, so not proven fixed.
+    pub unverified: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum FindingSource {
+    Dynamic,
+    Static,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+/// One step on a source-to-sink path.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TraceStep {
+    pub file: String,
+    pub line: u32,
+    pub code: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Evidence {
+    pub request: Option<crate::HttpRequest>,
+    pub response: Option<crate::HttpResponse>,
+    #[serde(default)]
+    pub trace: Vec<TraceStep>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Finding {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    /// `None` for a project-wide static scan.
+    pub session_id: Option<Uuid>,
+    pub source: FindingSource,
+    /// Stable detector id, e.g. `sqli.error-based`.
+    pub rule_id: String,
+    pub title: String,
+    pub severity: Severity,
+    pub confidence: Confidence,
+    /// CWE id such as `CWE-89`.
+    pub cwe: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub endpoint_id: Option<String>,
+    /// The input that triggers it, if one does.
+    pub param: Option<String>,
+    /// Same problem in a later run gives the same value. See `Finding::fingerprint_of`.
+    pub fingerprint: String,
+    pub description: String,
+    pub evidence: Evidence,
+    pub recommendation: String,
+}
+
+impl Finding {
+    /// Joins the parts that identify a problem. Leave out anything that moves when
+    /// unrelated code changes, such as line numbers.
+    pub fn fingerprint_of(parts: &[&str]) -> String {
+        // FNV-1a: stable across Rust versions, unlike the std hasher.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in parts.join("\u{1f}").bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_is_stable_and_separates_parts() {
+        assert_eq!(
+            Finding::fingerprint_of(&["a", "b"]),
+            Finding::fingerprint_of(&["a", "b"])
+        );
+        assert_ne!(
+            Finding::fingerprint_of(&["ab", "c"]),
+            Finding::fingerprint_of(&["a", "bc"])
+        );
+    }
+
+    #[test]
+    fn empty_config_is_valid() {
+        let config: ProjectConfig = serde_json::from_str("{}").unwrap();
+        assert!(config.identities.is_empty() && config.services.is_empty());
+    }
+}

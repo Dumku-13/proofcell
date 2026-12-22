@@ -1,0 +1,9 @@
+{
+  "name": "fixed-express",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Fixed twin of vuln-express. Test fixture for Proofcell. Never deploy.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "express": "^5.1.0" }
+}

@@ -1,0 +1,4 @@
+[env]
+# `cargo test -p pc-core` regenerates the UI's TypeScript types here.
+TS_RS_EXPORT_DIR = { value = "ui/src/api/generated", relative = true }
+TS_RS_LARGE_INT = "number"

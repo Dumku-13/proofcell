@@ -1,0 +1,26 @@
+[package]
+name = "pc-sandbox"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+bollard.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+pc-core.workspace = true
+pc-js.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
