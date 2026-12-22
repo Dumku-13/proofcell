@@ -25,7 +25,8 @@ Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `
 ## Next
 1. Merge as they commit; run `node scripts/e2e.mjs` after each merge.
 2. When the engine adds `remove_images(instance, project)` and `SandboxSpec.project`: call it from delete and sync in `api.rs`.
-3. Code review of the whole change, second security review, extras (SBOM and CVE check, FastAPI), `MORNING_REPORT.md`.
+3. Code review of the whole change, second security review, extras (SBOM and CVE check, FastAPI).
+4. Keep `MORNING_REPORT.md` current after every merge; every line in it must have been run.
 
 ## Broken or unverified
 - OPEN SECURITY ISSUE: a hostile project with a git dependency may run code during the image build, which has network access.
