@@ -461,6 +461,7 @@ impl<'a> Runner<'a> {
             fingerprint,
             description: draft.description,
             evidence: Evidence {
+                highlights: Vec::new(),
                 request: Some(draft.request),
                 response,
                 trace: Vec::new(),
