@@ -6,6 +6,7 @@ mod secrets;
 mod taint;
 mod value;
 
+use anyhow::Context as _;
 use pc_core::{Confidence, Evidence, Finding, FindingSource, Severity, TraceStep};
 use pc_js::SourceFile;
 use std::collections::HashMap;
@@ -242,16 +243,71 @@ fn secret_findings(project_id: Uuid, file: &str, text: &str, out: &mut Vec<Findi
     }
 }
 
+/// What a static scan covered, not only what it found: a file nowhere in
+/// `files_read` or `skipped` was outside `pc_js::source_files` to begin with
+/// (not JS/TS, over the size limit, or in `node_modules`).
+pub struct StaticScan {
+    pub findings: Vec<Finding>,
+    pub files_read: Vec<String>,
+    /// File, and why it could not be analyzed (or not fully).
+    pub skipped: Vec<(String, String)>,
+}
+
+/// Reads a source file as text even when it is not valid UTF-8, instead of
+/// dropping it: a scan that silently skips a file must never read as having
+/// passed it.
+fn read_lossy(root: &Path, path: &str) -> std::io::Result<String> {
+    let bytes = std::fs::read(root.join(path))?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
+}
+
+/// How much stack a dedicated thread gets for [`run_static`]. `MAX_SYNTAX_DEPTH`
+/// bounds our own recursion, but tree-sitter's native tree, built and torn
+/// down just as deep, recurses on the same thread and is not ours to bound;
+/// giving it a generous stack of its own is the standard mitigation for that.
+const SCAN_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 /// Scans the project at `root`. Reads files only; nothing is executed.
-pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<Vec<Finding>> {
+pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
+    let root = root.to_path_buf();
+    std::thread::Builder::new()
+        .stack_size(SCAN_STACK_BYTES)
+        .spawn(move || scan_project(&root, project_id))
+        .context("could not start the analysis thread")?
+        .join()
+        .map_err(|_| anyhow::anyhow!("the analysis thread panicked"))?
+}
+
+fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
     anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
-    let files: Vec<SourceFile> = pc_js::source_files(root)
-        .iter()
-        .filter_map(|path| pc_js::parse_file(root, path).ok())
-        .collect();
+    let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut files: Vec<SourceFile> = Vec::new();
+    for path in pc_js::source_files(root) {
+        let source = match read_lossy(root, &path) {
+            Ok(source) => source,
+            Err(e) => {
+                skipped.push((path, format!("could not read it: {e}")));
+                continue;
+            }
+        };
+        match pc_js::parse(&path, source) {
+            Ok(file) => files.push(file),
+            Err(e) => skipped.push((path, format!("could not parse it: {e}"))),
+        }
+    }
+    let files_read: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
 
     let mut engine = Engine::new(&files, root);
     engine.run();
+    for &index in &engine.overflowed {
+        skipped.push((
+            files[index].path.clone(),
+            "too deeply nested, or too large, to analyze fully".into(),
+        ));
+    }
 
     let mut out = Vec::new();
     let mut seen: HashMap<(u16, &str, &str), usize> = HashMap::new();
@@ -357,7 +413,26 @@ pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<Vec<Finding>>
             .then_with(|| a.file.cmp(&b.file))
             .then_with(|| a.line.cmp(&b.line))
     });
-    Ok(out)
+
+    // Belt and braces: whatever built a trace line or a note, mask anything
+    // in it that still looks like a secret before it leaves this function.
+    for found in &mut out {
+        for step in &mut found.evidence.trace {
+            step.code = secrets::redact(&step.code);
+            step.note = secrets::redact(&step.note);
+        }
+        if let Some(note) = &mut found.evidence.note {
+            *note = secrets::redact(note);
+        }
+    }
+
+    skipped.sort();
+    skipped.dedup();
+    Ok(StaticScan {
+        findings: out,
+        files_read,
+        skipped,
+    })
 }
 
 #[cfg(test)]

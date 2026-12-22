@@ -112,8 +112,12 @@ impl Engine for Fake {
     fn plan(&self, _: &Path, _: &Endpoint) -> Result<BuildPlan> {
         Ok(BuildPlan::default())
     }
-    fn scan(&self, _: &Path, _: Uuid) -> Result<Vec<Finding>> {
-        Ok(vec![])
+    fn scan(&self, _: &Path, _: Uuid) -> Result<pc_scanners::StaticScan> {
+        Ok(pc_scanners::StaticScan {
+            findings: vec![],
+            files_read: vec![],
+            skipped: vec![],
+        })
     }
     fn reproduces(&self, _: &Finding, _: &HttpResponse) -> Option<bool> {
         assert!(!self.replay_panics.load(SeqCst), "replay bug");
@@ -406,6 +410,16 @@ async fn kill_switch_stops_runs_blocks_new_ones_and_survives_restart() {
     assert!(again.guard.is_killed(), "still engaged after a restart");
 
     let audit = app.json("GET", "/api/audit", None).await;
+    for action in ["kill_switch.engage", "sandbox.create"] {
+        assert!(
+            audit
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["action"] == action),
+            "{action}"
+        );
+    }
     assert!(
         audit
             .as_array()

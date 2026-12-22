@@ -324,27 +324,38 @@ impl Store {
             .transpose()
     }
 
-    /// Distinct problems, so testing an endpoint twice does not double the totals.
-    /// Only the latest completed run of each endpoint counts, plus the latest scan.
-    pub async fn open_counts(&self) -> Result<SeverityCounts> {
+    /// What is wrong right now, most severe first. Each problem appears once, although
+    /// every run stores its own copy: only the latest completed run of each endpoint
+    /// counts, plus the latest scan.
+    pub async fn open_findings(&self, project: Option<Uuid>) -> Result<Vec<Finding>> {
         let rows = sqlx::query(
             "SELECT f.data FROM findings f LEFT JOIN sessions s ON s.id = f.session_id
-             WHERE f.session_id IS NULL OR s.id = (
+             WHERE (?1 IS NULL OR f.project_id = ?1) AND (f.session_id IS NULL OR s.id = (
                  SELECT id FROM sessions l
                  WHERE l.project_id = s.project_id AND l.endpoint_id = s.endpoint_id
                    AND l.status = 'completed'
-                 ORDER BY l.created_at DESC LIMIT 1)",
+                 ORDER BY l.created_at DESC LIMIT 1))
+             ORDER BY f.severity DESC, f.session_id IS NULL, f.rowid",
         )
+        .bind(project.map(|p| p.to_string()))
         .fetch_all(&self.pool)
         .await?;
         let mut seen = std::collections::HashSet::new();
-        let mut counts = SeverityCounts::default();
+        let mut open = Vec::new();
         for row in &rows {
             let f: Finding = from_json(row)?;
-            let source = matches!(f.source, FindingSource::Static);
-            if seen.insert((f.project_id, source, f.fingerprint)) {
-                counts.add(f.severity);
+            let is_static = matches!(f.source, FindingSource::Static);
+            if seen.insert((f.project_id, is_static, f.fingerprint.clone())) {
+                open.push(f);
             }
+        }
+        Ok(open)
+    }
+
+    pub async fn open_counts(&self) -> Result<SeverityCounts> {
+        let mut counts = SeverityCounts::default();
+        for f in self.open_findings(None).await? {
+            counts.add(f.severity);
         }
         Ok(counts)
     }

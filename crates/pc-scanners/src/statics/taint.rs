@@ -2,7 +2,7 @@
 //! strings, function calls and imports, until it reaches a dangerous call or
 //! something that makes it safe. Calls are evaluated in `calls`.
 
-use super::value::{Env, Kind, Module, Taint, Val, class, join, merge};
+use super::value::{Env, Kind, Module, Taint, Val, cap_text, class, join, merge};
 use pc_core::TraceStep;
 use pc_js::{Import, SourceFile, string_value, walk};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,6 +13,14 @@ use tree_sitter::Node;
 const MAX_DEPTH: usize = 10;
 /// Stops a pathological project from running for ever.
 const MAX_CALLS: u32 = 20_000;
+/// Guards against a stack overflow from source nested deeper than real code
+/// ever is (generated or minified input, say). This is tree depth, not call
+/// depth: `MAX_DEPTH` already bounds how many function calls are followed.
+const MAX_SYNTAX_DEPTH: usize = 150;
+/// Bounds the work one file's expressions can cost even with no function
+/// calls at all, so a huge flat statement list or expression chain cannot
+/// run for ever either.
+const MAX_STEPS: u32 = 400_000;
 
 /// Request input arriving at a dangerous call.
 pub(crate) struct Hit {
@@ -59,6 +67,14 @@ pub(crate) struct Engine<'t> {
     /// Functions already walked as an inline callback or a call.
     visited: HashSet<(usize, usize)>,
     calls: u32,
+    /// Current depth of nested `eval`/`exec`/`facts` calls, i.e. how deep the
+    /// expression tree being walked right now is.
+    pub(super) syntax_depth: usize,
+    /// Total `eval`/`exec`/`facts` steps taken, across the whole scan.
+    pub(super) steps: u32,
+    /// Files where analysis had to stop early because of `MAX_SYNTAX_DEPTH`
+    /// or `MAX_STEPS`, so the scan can say they were not fully covered.
+    pub overflowed: HashSet<usize>,
 }
 
 const REQUEST_NAMES: [&str; 2] = ["req", "request"];
@@ -131,7 +147,21 @@ impl<'t> Engine<'t> {
             memo: HashMap::new(),
             visited: HashSet::new(),
             calls: 0,
+            syntax_depth: 0,
+            steps: 0,
+            overflowed: HashSet::new(),
         }
+    }
+
+    /// True once further walking of this file's syntax tree is pointless:
+    /// the recursion is too deep or the scan has done enough work already.
+    /// Call before recursing into `eval`/`exec`/`facts`, never instead of it.
+    pub(super) fn over_budget(&mut self, file: usize) -> bool {
+        let over = self.syntax_depth > MAX_SYNTAX_DEPTH || self.steps > MAX_STEPS;
+        if over {
+            self.overflowed.insert(file);
+        }
+        over
     }
 
     pub fn run(&mut self) {
@@ -338,6 +368,18 @@ impl<'t> Engine<'t> {
 
     /// Runs a statement. Returns true when control does not continue past it.
     pub fn exec(&mut self, node: Node<'t>, env: &mut Env<'t>, frame: &mut Frame<'t>) -> bool {
+        self.syntax_depth += 1;
+        self.steps += 1;
+        let result = if self.over_budget(frame.file) {
+            false
+        } else {
+            self.exec_inner(node, env, frame)
+        };
+        self.syntax_depth -= 1;
+        result
+    }
+
+    fn exec_inner(&mut self, node: Node<'t>, env: &mut Env<'t>, frame: &mut Frame<'t>) -> bool {
         match node.kind() {
             "program" | "statement_block" => {
                 self.hoist(node, env, frame);
@@ -836,6 +878,18 @@ impl<'t> Engine<'t> {
     /// What an expression could hold. This reads the syntax tree only: nothing
     /// from the analyzed project is ever executed.
     pub fn eval(&mut self, node: Node<'t>, env: &mut Env<'t>, frame: &mut Frame<'t>) -> Val<'t> {
+        self.syntax_depth += 1;
+        self.steps += 1;
+        let result = if self.over_budget(frame.file) {
+            Val::default()
+        } else {
+            self.eval_inner(node, env, frame)
+        };
+        self.syntax_depth -= 1;
+        result
+    }
+
+    fn eval_inner(&mut self, node: Node<'t>, env: &mut Env<'t>, frame: &mut Frame<'t>) -> Val<'t> {
         let file = self.file(frame.file);
         match node.kind() {
             "identifier" => {
@@ -1022,7 +1076,7 @@ impl<'t> Engine<'t> {
         }
         let mut value = Val::tainted(taint);
         if let Some(t) = &mut value.taint {
-            t.text = text;
+            t.text = cap_text(text);
         }
         pin_url(value, head.as_deref().unwrap_or_default())
     }
@@ -1114,7 +1168,7 @@ fn concat<'t>(left: Val<'t>, right: Val<'t>) -> Val<'t> {
         Kind::Literal(s) => s.clone(),
         _ => left.text().to_owned(),
     };
-    let text = format!("{}{}", left.text(), right.text());
+    let text = cap_text(format!("{}{}", left.text(), right.text()));
     let left_first = left.taint.is_none() || !left.text().is_empty();
     let mut taint = join(stringified(left).taint, stringified(right).taint);
     if let Some(t) = &mut taint {

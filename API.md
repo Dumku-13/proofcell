@@ -40,7 +40,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | GET `/api/sessions/{id}/events?after=` | | `SessionEvent[]` with `seq` greater than `after` |
 | GET `/api/sessions/{id}/stream` | | SSE. Each message: `id` = `seq`, `data` = one `SessionEvent`. Replays from the start, or from `Last-Event-ID`. The server closes it after the final `status` event |
 | GET `/api/sessions/{id}/report?format=json\|md\|html` | | report file |
-| GET `/api/findings?project=&session=` | | `Finding[]`, most severe first |
+| GET `/api/findings?project=&session=` | | `Finding[]`, most severe first. With `session`, that run's findings. Without it, what is open now: each problem once, from the latest completed run of each endpoint and the latest scan |
 | POST `/api/findings/{id}/replay` | | `{ request, response, reproduced: bool\|null }` (starts a fresh sandbox; slow) |
 | GET `/api/audit?limit=` | | audit lines, newest first: `{ ts, sandbox, action, allowed, reason }[]` |
 | POST `/api/kill` | `{ engaged: bool }` | `{ kill_switch }`; engaging it also stops running sessions and destroys sandboxes |
@@ -96,7 +96,8 @@ pub struct DynamicContext<'a> {
     pub sink: &'a dyn EventSink,
 }
 pub async fn run_dynamic(ctx: DynamicContext<'_>) -> anyhow::Result<Vec<Finding>>;
-pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<Vec<Finding>>;
+pub struct StaticScan { pub findings: Vec<Finding>, pub files_read: Vec<String>, pub skipped: Vec<(String, String)> }
+pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan>;
 /// Judges a replay: does this response still show the problem?
 pub fn reproduces(finding: &Finding, response: &HttpResponse) -> Option<bool>;
 ```

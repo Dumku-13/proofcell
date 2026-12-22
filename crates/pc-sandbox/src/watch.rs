@@ -21,9 +21,29 @@ struct Lines {
     buffer: VecDeque<String>,
     reported: usize,
     partial: Vec<u8>,
+    /// Docker's time stamp of the newest entry read.
+    newest: String,
+    /// Entries up to this one were read before the app was restarted.
+    skip_to: String,
 }
 
 impl Lines {
+    /// One log entry as Docker sends it with time stamps: `<time> <text>`.
+    fn entry(&mut self, bytes: &[u8], sink: &dyn EventSink) {
+        let Some(space) = bytes.iter().position(|b| *b == b' ') else {
+            return self.feed(bytes, sink);
+        };
+        // Fixed width, so comparing the text compares the times.
+        let time = String::from_utf8_lossy(&bytes[..space]);
+        if *time <= *self.skip_to {
+            return;
+        }
+        if *time > *self.newest {
+            self.newest = time.into_owned();
+        }
+        self.feed(&bytes[space + 1..], sink);
+    }
+
     fn feed(&mut self, bytes: &[u8], sink: &dyn EventSink) {
         for piece in bytes.split_inclusive(|b| *b == b'\n') {
             let room = MAX_LINE_BYTES.saturating_sub(self.partial.len());
@@ -52,13 +72,17 @@ impl Lines {
 }
 
 pub(crate) struct Watch {
+    docker: Docker,
+    container: String,
+    sink: Arc<dyn EventSink>,
     lines: Arc<Mutex<Lines>>,
-    tasks: Vec<JoinHandle<()>>,
+    /// The log reader first.
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        for task in &self.tasks {
+        for task in lock(&self.tasks).iter() {
             task.abort();
         }
     }
@@ -66,22 +90,52 @@ impl Drop for Watch {
 
 impl Watch {
     pub fn start(docker: Docker, container: String, sink: Arc<dyn EventSink>) -> Self {
-        let lines = Arc::new(Mutex::new(Lines::default()));
-        let tasks = vec![
+        let watch = Self {
+            docker,
+            container,
+            sink,
+            lines: Arc::default(),
+            tasks: Mutex::default(),
+        };
+        *lock(&watch.tasks) = watch.spawn();
+        watch
+    }
+
+    fn spawn(&self) -> Vec<JoinHandle<()>> {
+        let (docker, container, sink) = (&self.docker, &self.container, &self.sink);
+        vec![
             tokio::spawn(follow_logs(
                 docker.clone(),
                 container.clone(),
                 sink.clone(),
-                lines.clone(),
+                self.lines.clone(),
             )),
             tokio::spawn(report_metrics(
                 docker.clone(),
                 container.clone(),
                 sink.clone(),
             )),
-            tokio::spawn(report_exit(docker, container, sink)),
-        ];
-        Self { lines, tasks }
+            tokio::spawn(report_exit(docker.clone(), container.clone(), sink.clone())),
+        ]
+    }
+
+    /// Takes up the container again after a restart, without repeating old output.
+    pub async fn follow_again(&self) {
+        let mut old = std::mem::take(&mut *lock(&self.tasks)).into_iter();
+        // The log reader ends by itself once it has read the last run.
+        if let Some(mut logs) = old.next()
+            && tokio::time::timeout(Duration::from_secs(2), &mut logs)
+                .await
+                .is_err()
+        {
+            logs.abort();
+        }
+        old.for_each(|task| task.abort());
+        {
+            let mut lines = lock(&self.lines);
+            lines.skip_to = lines.newest.clone();
+        }
+        *lock(&self.tasks) = self.spawn();
     }
 
     /// Lines written since the previous call.
@@ -100,10 +154,11 @@ async fn follow_logs(
         .follow(true)
         .stdout(true)
         .stderr(true)
+        .timestamps(true)
         .build();
     let mut stream = docker.logs(&container, Some(options));
     while let Some(Ok(chunk)) = stream.next().await {
-        lock(&lines).feed(&chunk.into_bytes(), sink.as_ref());
+        lock(&lines).entry(&chunk.into_bytes(), sink.as_ref());
     }
     let mut lines = lock(&lines);
     if !lines.partial.is_empty() {

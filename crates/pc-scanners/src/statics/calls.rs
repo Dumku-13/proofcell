@@ -918,6 +918,24 @@ impl<'t> Engine<'t> {
         env: &mut Env<'t>,
         frame: &mut Frame<'t>,
     ) -> Vec<Fact<'t>> {
+        self.syntax_depth += 1;
+        self.steps += 1;
+        let result = if self.over_budget(frame.file) {
+            Vec::new()
+        } else {
+            self.facts_inner(condition, truth, env, frame)
+        };
+        self.syntax_depth -= 1;
+        result
+    }
+
+    fn facts_inner(
+        &mut self,
+        condition: Node<'t>,
+        truth: bool,
+        env: &mut Env<'t>,
+        frame: &mut Frame<'t>,
+    ) -> Vec<Fact<'t>> {
         let file = self.file(frame.file);
         match condition.kind() {
             "parenthesized_expression" => first_named(condition)

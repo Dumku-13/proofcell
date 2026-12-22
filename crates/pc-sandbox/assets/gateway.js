@@ -81,7 +81,9 @@ function request(message) {
         status: res.statusCode,
         headers: headersOf(res.rawHeaders),
         body: text,
-        truncated,
+        truncated: truncated || !res.complete,
+        // The app stopped sending before the end, and not because of our limit.
+        incomplete: !truncated && !res.complete,
         ms: Date.now() - started,
       }),
     );
