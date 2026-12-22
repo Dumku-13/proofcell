@@ -4,6 +4,7 @@
 //! host talks to over stdin/stdout, the app, and the databases it needs. Nothing is
 //! published on the host and nothing of the host is mounted.
 
+mod app;
 mod docker;
 mod gateway;
 mod image;
@@ -11,6 +12,7 @@ mod services;
 mod watch;
 
 use anyhow::{Context, Result, bail, ensure};
+use app::App;
 use async_trait::async_trait;
 use bollard::Docker;
 use docker::{ContainerSpec, NODE_IMAGE, Owner};
@@ -22,6 +24,7 @@ use pc_core::{
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use watch::Watch;
@@ -31,7 +34,8 @@ const CALLBACK_HOST: &str = "callback.proofcell";
 const CALLBACK_PORT: u16 = 9000;
 const FILE_CANARY_PATH: &str = "/run/secrets/app_secret";
 const ENV_CANARY_NAME: &str = "INTERNAL_API_SECRET";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Below the ten seconds callers wait, so that they get the answer and not silence.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(9);
 /// Log lines and callbacks arrive a moment after the response they belong to.
 const SETTLE: Duration = Duration::from_millis(150);
 const MIB: i64 = 1024 * 1024;
@@ -70,17 +74,14 @@ impl Default for Limits {
 }
 
 /// What `destroy` needs to report a sandbox it did not get a handle to.
-static LIVE: LazyLock<Mutex<HashMap<String, (Arc<dyn EventSink>, SandboxInfo)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+type Known = HashMap<String, (Arc<dyn EventSink>, SandboxInfo)>;
+static LIVE: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
 
 pub struct Sandbox {
     id: String,
     guard: Guard,
-    docker: Docker,
-    gateway: Arc<Gateway>,
-    app: String,
+    app: Arc<App>,
     canaries: Vec<Canary>,
-    watch: Watch,
 }
 
 impl Drop for Sandbox {
@@ -191,17 +192,6 @@ impl Sandbox {
     pub fn id(&self) -> &str {
         &self.id
     }
-
-    /// Why a request could not be delivered, with the app's last words if it died.
-    async fn explain(&self, error: TargetError) -> TargetError {
-        match docker::exit_code(&self.docker, &self.app).await {
-            Some(code) => TargetError::Unreachable(format!(
-                "the app stopped with exit code {code}:\n{}",
-                docker::last_log_lines(&self.docker, &self.app, 15).await
-            )),
-            None => error,
-        }
-    }
 }
 
 #[async_trait]
@@ -223,6 +213,10 @@ impl Target for Sandbox {
                 "the path must start with / and be percent-encoded".to_owned(),
             ));
         }
+        // Bring the app back first if an earlier request killed or stuck it.
+        tokio::spawn(self.app.clone().recover())
+            .await
+            .map_err(|e| TargetError::Other(format!("restarting the app: {e}")))??;
         let message = json!({
             "op": "http",
             "method": request.method,
@@ -232,21 +226,31 @@ impl Target for Sandbox {
             "timeout": REQUEST_TIMEOUT.as_millis() as u64,
         });
         let wait = REQUEST_TIMEOUT + Duration::from_secs(5);
-        let reply = match self.gateway.call(message, wait).await {
-            Ok(reply) => reply,
-            Err(error) => return Err(self.explain(error).await),
-        };
+        self.app.unanswered.store(true, Ordering::SeqCst);
+        let reply = self.app.gateway.call(message, wait).await?;
         if reply["timeout"] == true {
             return Err(TargetError::Timeout);
         }
         if let Some(error) = reply["error"].as_str() {
-            let error = if error.contains("ECONNREFUSED") || error.contains("ENOTFOUND") {
-                TargetError::Unreachable(error.to_owned())
-            } else {
-                TargetError::Other(error.to_owned())
-            };
-            return Err(self.explain(error).await);
+            if let Some(died) = self.app.died().await {
+                return Err(died);
+            }
+            self.app.unanswered.store(false, Ordering::SeqCst);
+            return Err(
+                if error.contains("ECONNREFUSED") || error.contains("ENOTFOUND") {
+                    TargetError::Unreachable(error.to_owned())
+                } else {
+                    TargetError::Other(error.to_owned())
+                },
+            );
         }
+        // Cut off by the app, not by our size limit.
+        if reply["incomplete"] == true
+            && let Some(died) = self.app.died().await
+        {
+            return Err(died);
+        }
+        self.app.unanswered.store(false, Ordering::SeqCst);
         Ok(HttpResponse {
             status: reply["status"].as_u64().unwrap_or_default() as u16,
             headers: serde_json::from_value(reply["headers"].clone()).unwrap_or_default(),
@@ -258,7 +262,7 @@ impl Target for Sandbox {
 
     async fn drain_logs(&self) -> Vec<String> {
         tokio::time::sleep(SETTLE).await;
-        self.watch.drain()
+        self.app.watch.drain()
     }
 
     fn canaries(&self) -> Vec<Canary> {
@@ -271,7 +275,7 @@ impl Target for Sandbox {
 
     async fn drain_callbacks(&self) -> Vec<Callback> {
         tokio::time::sleep(SETTLE).await;
-        self.gateway.drain_callbacks()
+        self.app.gateway.drain_callbacks()
     }
 }
 
@@ -449,6 +453,7 @@ async fn launch(
     )
     .await?;
     docker::start(&docker, &app).await?;
+    let born = Instant::now();
     let watch = Watch::start(docker.clone(), app.clone(), sink.clone());
     wait_for(&docker, &gateway, &app, ("app", port), limits.startup).await?;
     docker::write_file(&docker, &app, FILE_CANARY_PATH, &file_canary).await?;
@@ -482,9 +487,22 @@ async fn launch(
     Ok(Sandbox {
         id: id.to_owned(),
         guard: guard.clone(),
-        docker,
-        gateway,
-        app,
+        app: Arc::new(App {
+            docker,
+            name: app,
+            sandbox: id.to_owned(),
+            guard: guard.clone(),
+            sink: sink.clone(),
+            gateway,
+            watch,
+            port,
+            file_canary: file_canary.clone(),
+            born,
+            lifetime: limits.lifetime,
+            startup: limits.startup,
+            unanswered: AtomicBool::new(false),
+            restarts: tokio::sync::Mutex::new(0),
+        }),
         canaries: vec![
             Canary {
                 kind: CanaryKind::Env,
@@ -497,7 +515,6 @@ async fn launch(
                 value: file_canary,
             },
         ],
-        watch,
     })
 }
 

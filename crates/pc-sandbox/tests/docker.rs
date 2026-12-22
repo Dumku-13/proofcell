@@ -1,5 +1,6 @@
 //! Real sandboxes on the local Docker. Run with:
 //! `cargo test -p pc-sandbox -- --ignored`
+#![allow(clippy::unwrap_used)]
 
 use bollard::Docker;
 use bollard::exec::{StartExecOptions, StartExecResults};
@@ -915,4 +916,133 @@ async fn a_second_run_skips_the_build() {
         );
         assert!(warm < cold, "warm {warm:?}, cold {cold:?}");
     }
+}
+
+/// An app with one way of going wrong per route.
+const HOSTILE: &str = r#"const express = require('express');
+const app = express();
+console.log('started-marker');
+app.get('/ok', (req, res) => res.send('ok'));
+app.get('/hang', () => {});
+app.get('/trickle', (req, res) => setInterval(() => res.write('.'), 500));
+app.get('/stream', (req, res) => {
+  const chunk = 'x'.repeat(64 * 1024);
+  const more = () => { while (!res.destroyed && res.write(chunk)) {} };
+  res.on('drain', more);
+  more();
+});
+app.get('/spin', () => { for (;;) {} });
+app.get('/crash', () => { console.log('about-to-crash'); process.exit(3); });
+app.get('/half', (req, res) => { res.write('part'); setTimeout(() => process.exit(4), 100); });
+app.get('/late', (req, res) => { res.send('bye'); setTimeout(() => { throw new Error('later'); }, 100); });
+app.get('/oom', () => { const held = []; for (;;) held.push(Buffer.alloc(64 * 1024 * 1024, 1)); });
+app.listen(process.env.PORT);
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_bad_request_cannot_fail_every_later_one() {
+    let _shared = EVERYONE.read().await;
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5.1.0"}}"#),
+        ("server.js", HOSTILE),
+    ]);
+    let run = start(dir.path(), "GET /ok").await;
+    let sandbox = &run.sandbox;
+    let app = format!("proofcell-{}-app", run.id);
+    let timed = async |path: &str| {
+        let began = std::time::Instant::now();
+        let result = sandbox.send(&request("GET", path, &[], None)).await;
+        let took = began.elapsed();
+        let shown = match &result {
+            Ok(r) => format!(
+                "{} {} bytes, truncated: {}",
+                r.status,
+                r.body.len(),
+                r.truncated
+            ),
+            Err(e) => e.to_string().lines().next().unwrap_or_default().to_owned(),
+        };
+        println!("{path}: {:.1} s: {shown}", took.as_secs_f64());
+        // Callers give up after ten seconds; an answer must come before that.
+        assert!(took < Duration::from_secs(10), "{path} took {took:?}");
+        result
+    };
+    let healthy = async || {
+        let reply = timed("/ok")
+            .await
+            .unwrap_or_else(|e| panic!("not recovered: {e}"));
+        assert_eq!(reply.body, "ok");
+    };
+    let restarts = || {
+        run.sink
+            .events()
+            .iter()
+            .filter(|(_, d)| {
+                d["line"]
+                    .as_str()
+                    .is_some_and(|l| l.contains("restarting it"))
+            })
+            .count()
+    };
+    let unreachable = |result: Result<HttpResponse, TargetError>, text: &str| match result {
+        Err(TargetError::Unreachable(why)) => assert!(why.contains(text), "{why}"),
+        other => panic!("expected `{text}`, got {other:?}"),
+    };
+
+    // Slow or endless answers: bounded, and the app is left alone.
+    assert!(matches!(timed("/hang").await, Err(TargetError::Timeout)));
+    healthy().await;
+    assert!(matches!(timed("/trickle").await, Err(TargetError::Timeout)));
+    healthy().await;
+    let stream = timed("/stream").await.unwrap();
+    assert!(stream.truncated);
+    assert_eq!(stream.body.len(), 256 * 1024);
+    healthy().await;
+    assert_eq!(restarts(), 0);
+    let logs = sandbox.drain_logs().await;
+    assert_eq!(logs, ["started-marker"], "no time stamps in the lines");
+
+    // A blocked event loop: the request times out, the next one finds a fresh app.
+    assert!(matches!(timed("/spin").await, Err(TargetError::Timeout)));
+    healthy().await;
+    assert_eq!(restarts(), 1);
+
+    unreachable(
+        timed("/crash").await,
+        "exit code 3 while handling this request",
+    );
+    let logs = sandbox.drain_logs().await;
+    assert!(logs.contains(&"about-to-crash".to_owned()), "{logs:?}");
+    healthy().await;
+    assert_eq!(restarts(), 2);
+    // Only what the new run wrote, and the canary is back.
+    let logs = sandbox.drain_logs().await;
+    assert_eq!(logs, ["started-marker"]);
+    let file = exec(&app, &["cat", "/run/secrets/app_secret"]).await;
+    let canary = sandbox
+        .canaries()
+        .into_iter()
+        .find(|c| c.kind == CanaryKind::File)
+        .unwrap();
+    assert_eq!(file.trim(), canary.value);
+
+    unreachable(timed("/half").await, "exit code 4");
+    healthy().await;
+    assert_eq!(timed("/late").await.unwrap().body, "bye");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    healthy().await;
+    unreachable(timed("/oom").await, "while handling this request");
+    healthy().await;
+    assert_eq!(restarts(), 5);
+
+    // Restarts are limited, and then the error says so instead of looking like a reply.
+    for _ in 0..5 {
+        unreachable(timed("/crash").await, "exit code 3");
+        healthy().await;
+    }
+    unreachable(timed("/crash").await, "exit code 3");
+    unreachable(timed("/ok").await, "restarted too often");
+    destroy(&run.id).await.unwrap();
+    assert_eq!(labelled(&run.id).await, Vec::<String>::new());
 }
