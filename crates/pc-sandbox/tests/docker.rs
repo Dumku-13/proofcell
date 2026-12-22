@@ -716,12 +716,18 @@ async fn mysql_and_redis_are_started() {
     let dir = project(&[
         (
             "package.json",
-            r#"{"dependencies":{"express":"^5.1.0","mysql2":"^3.0.0","redis":"^5.0.0"}}"#,
+            r#"{"dependencies":{"express":"^5.1.0","mysql":"^2.18.1","mysql2":"^3.0.0","redis":"^5.0.0"}}"#,
         ),
         (
             "server.js",
             r#"const express = require('express');
 const mysql = require('mysql2/promise');
+const legacy = require('mysql');
+const oldQuery = () => new Promise((done, fail) => {
+  const connection = legacy.createConnection(process.env.MYSQL_URL);
+  connection.query('SELECT name FROM items', (error, rows) => (error ? fail(error) : done(rows)));
+  connection.end();
+});
 const { createClient } = require('redis');
 const app = express();
 app.get('/both', async (req, res) => {
@@ -730,7 +736,7 @@ app.get('/both', async (req, res) => {
   const cache = createClient({ url: process.env.REDIS_URL });
   await cache.connect();
   await cache.set('k', 'cached');
-  res.json({ rows, cached: await cache.get('k') });
+  res.json({ rows, old: await oldQuery(), cached: await cache.get('k') });
   await cache.quit();
   await db.end();
 });
@@ -745,7 +751,8 @@ app.listen(process.env.PORT);
     let run = start(dir.path(), "GET /both").await;
     let both = get(&run.sandbox, "/both").await;
     assert_eq!(
-        both.body, r#"{"rows":[{"name":"seeded-row"}],"cached":"cached"}"#,
+        both.body,
+        r#"{"rows":[{"name":"seeded-row"}],"old":[{"name":"seeded-row"}],"cached":"cached"}"#,
         "{}",
         both.body
     );
