@@ -8,4 +8,8 @@ source_path: string,
 /**
  * Our private copy that analysis and sandboxes use.
  */
-workspace_path: string, created_at: string, endpoint_count: number, };
+workspace_path: string, created_at: string, endpoint_count: number, 
+/**
+ * What the import left out or could not do, in plain words for the user.
+ */
+notes: Array<string>, };

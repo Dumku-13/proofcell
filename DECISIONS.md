@@ -10,3 +10,5 @@
 | `.env*` files are never copied on import | They hold real secrets. Sandboxes get generated fake values |
 | Local API checks `Host`, `Origin` and content type | Otherwise any web page could make the server import folders |
 | Kill switch is stored and survives a restart | Fails safe |
+| Session token per start, UI on `proofcell.localhost` | Docker Desktop lets containers reach the host's loopback, so an open local API is not enough. Cookies are shared between ports, so the UI gets a host name of its own |
+| Accepted: the start link is briefly visible in a process argument, and a hostile local server could steer the browser to `proofcell.localhost` on its own port | Both need a program that already runs as the user, outside our sandbox |

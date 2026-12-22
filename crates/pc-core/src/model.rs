@@ -15,6 +15,9 @@ pub struct Project {
     pub workspace_path: String,
     pub created_at: DateTime<Utc>,
     pub endpoint_count: u32,
+    /// What the import left out or could not do, in plain words for the user.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -465,6 +468,9 @@ pub struct Evidence {
     pub response: Option<crate::HttpResponse>,
     #[serde(default)]
     pub trace: Vec<TraceStep>,
+    /// Exact substrings of the response that prove the finding.
+    #[serde(default)]
+    pub highlights: Vec<String>,
     pub note: Option<String>,
 }
 

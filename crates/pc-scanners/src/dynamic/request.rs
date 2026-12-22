@@ -1,0 +1,555 @@
+//! Builds requests for the endpoint and finds one that works: the baseline every
+//! detector compares against.
+
+use super::response::shape;
+use super::runner::{Meta, Reply, Runner, Stop};
+use pc_core::{Endpoint, HttpRequest, Identity, ParamLocation, ProjectConfig, Role, Sample, Suite};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+pub(crate) fn encode(text: &str) -> String {
+    utf8_percent_encode(text, ENCODE).to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Input {
+    pub name: String,
+    pub location: ParamLocation,
+}
+
+impl Input {
+    pub fn place(&self) -> &'static str {
+        match self.location {
+            ParamLocation::Path => "path",
+            ParamLocation::Query => "query",
+            ParamLocation::Body => "body",
+            ParamLocation::Header => "header",
+            ParamLocation::Cookie => "cookie",
+        }
+    }
+
+    /// `query:q`, used in fingerprints.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.place(), self.name)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Spec {
+    method: String,
+    template: String,
+    pub path: BTreeMap<String, String>,
+    pub query: Vec<(String, String)>,
+    pub headers: BTreeMap<String, String>,
+    pub cookies: BTreeMap<String, String>,
+    pub body: Option<Value>,
+    /// Sent instead of `body`, with this content type.
+    pub raw_body: Option<(String, String)>,
+}
+
+/// The parameter names in an Express path, in order.
+pub(crate) fn path_params(template: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != ':' && c != '*' {
+            continue;
+        }
+        let mut name = String::new();
+        while let Some(&n) = chars.peek() {
+            if !(n.is_ascii_alphanumeric() || n == '_') {
+                break;
+            }
+            name.push(n);
+            chars.next();
+        }
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    names
+}
+
+fn fill_path(template: &str, values: &BTreeMap<String, String>) -> String {
+    let mut out = String::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ':' | '*' => {
+                let mut name = String::new();
+                while let Some(&n) = chars.peek() {
+                    if !(n.is_ascii_alphanumeric() || n == '_') {
+                        break;
+                    }
+                    name.push(n);
+                    chars.next();
+                }
+                if chars.peek() == Some(&'?') {
+                    chars.next();
+                }
+                let value = values.get(&name).map_or("1", String::as_str);
+                out.push_str(&encode(value));
+            }
+            '{' | '}' | '?' => {}
+            other => out.push(other),
+        }
+    }
+    if !out.starts_with('/') {
+        out.insert(0, '/');
+    }
+    out
+}
+
+fn guess(name: &str) -> String {
+    let n = name.to_ascii_lowercase();
+    let has = |s: &str| n.contains(s);
+    if n.ends_with("id") || has("page") || has("limit") || has("count") || has("num") {
+        "1".into()
+    } else if has("email") {
+        "tester@example.com".into()
+    } else if has("password") {
+        "Passw0rd!".into()
+    } else if has("url") || has("uri") || has("link") {
+        "http://example.com/".into()
+    } else {
+        "test".into()
+    }
+}
+
+fn set_nested(root: &mut Value, dotted: &str, value: Option<Value>) {
+    let mut node = root;
+    let mut parts = dotted.split('.').peekable();
+    while let Some(part) = parts.next() {
+        if !node.is_object() {
+            *node = Value::Object(Map::new());
+        }
+        let Value::Object(map) = node else { return };
+        if parts.peek().is_none() {
+            match value {
+                Some(v) => {
+                    map.insert(part.to_owned(), v);
+                }
+                None => {
+                    map.remove(part);
+                }
+            }
+            return;
+        }
+        node = map.entry(part.to_owned()).or_insert(Value::Null);
+    }
+}
+
+fn get_nested<'v>(root: &'v Value, dotted: &str) -> Option<&'v Value> {
+    dotted
+        .split('.')
+        .try_fold(root, |node, part| node.get(part))
+}
+
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+impl Spec {
+    pub fn method(&self) -> &str {
+        &self.method
+    }
+
+    pub fn build(&self) -> HttpRequest {
+        let mut path = fill_path(&self.template, &self.path);
+        if !self.query.is_empty() {
+            let query: Vec<String> = self
+                .query
+                .iter()
+                .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+                .collect();
+            path.push('?');
+            path.push_str(&query.join("&"));
+        }
+        let mut headers = self.headers.clone();
+        if !self.cookies.is_empty() {
+            let cookies: Vec<String> = self
+                .cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={}", encode(v)))
+                .collect();
+            headers.insert("cookie".into(), cookies.join("; "));
+        }
+        let body = match (&self.raw_body, &self.body) {
+            (Some((kind, text)), _) => {
+                headers.insert("content-type".into(), kind.clone());
+                Some(text.clone())
+            }
+            (None, Some(value)) => {
+                headers
+                    .entry("content-type".into())
+                    .or_insert_with(|| "application/json".into());
+                Some(value.to_string())
+            }
+            (None, None) => None,
+        };
+        HttpRequest {
+            method: self.method.clone(),
+            path,
+            headers,
+            body,
+        }
+    }
+
+    /// The baseline value of an input, as text.
+    pub fn value(&self, input: &Input) -> String {
+        match input.location {
+            ParamLocation::Path => self.path.get(&input.name).cloned(),
+            ParamLocation::Query => self
+                .query
+                .iter()
+                .find(|(k, _)| *k == input.name)
+                .map(|(_, v)| v.clone()),
+            ParamLocation::Body => self
+                .body
+                .as_ref()
+                .and_then(|b| get_nested(b, &input.name))
+                .map(text_of),
+            ParamLocation::Header => self.headers.get(&input.name.to_ascii_lowercase()).cloned(),
+            ParamLocation::Cookie => self.cookies.get(&input.name).cloned(),
+        }
+        .unwrap_or_else(|| guess(&input.name))
+    }
+
+    /// A copy with one input replaced. Only body fields keep a non-string value.
+    pub fn with(&self, input: &Input, value: impl Into<Value>) -> Spec {
+        let value = value.into();
+        let mut spec = self.clone();
+        match input.location {
+            ParamLocation::Path => {
+                spec.path.insert(input.name.clone(), text_of(&value));
+            }
+            ParamLocation::Query => {
+                spec.query.retain(|(k, _)| *k != input.name);
+                spec.query.push((input.name.clone(), text_of(&value)));
+            }
+            ParamLocation::Body => {
+                let body = spec.body.get_or_insert_with(|| Value::Object(Map::new()));
+                set_nested(body, &input.name, Some(value));
+            }
+            ParamLocation::Header => {
+                spec.headers
+                    .insert(input.name.to_ascii_lowercase(), text_of(&value));
+            }
+            ParamLocation::Cookie => {
+                spec.cookies.insert(input.name.clone(), text_of(&value));
+            }
+        }
+        spec
+    }
+
+    /// A copy without one input. Path params cannot be removed.
+    pub fn without(&self, input: &Input) -> Spec {
+        let mut spec = self.clone();
+        match input.location {
+            ParamLocation::Path => {}
+            ParamLocation::Query => spec.query.retain(|(k, _)| *k != input.name),
+            ParamLocation::Body => {
+                if let Some(body) = &mut spec.body {
+                    set_nested(body, &input.name, None);
+                }
+            }
+            ParamLocation::Header => {
+                spec.headers.remove(&input.name.to_ascii_lowercase());
+            }
+            ParamLocation::Cookie => {
+                spec.cookies.remove(&input.name);
+            }
+        }
+        spec
+    }
+
+    /// Replaces one query input with raw pairs, such as `q[$ne]=x`.
+    pub fn with_query_pairs(&self, input: &Input, pairs: &[(String, String)]) -> Spec {
+        let mut spec = self.clone();
+        spec.query.retain(|(k, _)| *k != input.name);
+        spec.query.extend_from_slice(pairs);
+        spec
+    }
+}
+
+/// Header names that carry credentials for any identity.
+pub(crate) fn credential_headers(config: &ProjectConfig) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = ["authorization", "cookie"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    names.extend(
+        config
+            .identities
+            .iter()
+            .flat_map(|i| i.headers.keys())
+            .map(|k| k.to_ascii_lowercase()),
+    );
+    names
+}
+
+fn is_admin_word(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("admin")
+}
+
+/// Whether a middleware name reads like an authentication check.
+pub(crate) fn is_auth_middleware(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    // `author` is not authentication.
+    let n = n.replace("author_", "").replace("authors", "");
+    [
+        "auth",
+        "login",
+        "loggedin",
+        "session",
+        "jwt",
+        "token",
+        "protect",
+        "verify",
+        "guard",
+        "requireuser",
+        "require_user",
+        "passport",
+        "admin",
+        "role",
+        "permission",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
+}
+
+/// The least-privileged role that should reach the endpoint, and how we know.
+pub(crate) fn required_role(
+    endpoint: &Endpoint,
+    config: &ProjectConfig,
+) -> Option<(Role, &'static str)> {
+    if let Some(role) = config.access.get(&endpoint.id) {
+        return Some((*role, "proofcell.json"));
+    }
+    if endpoint.path.split('/').any(is_admin_word) {
+        return Some((Role::Admin, "guessed from the path"));
+    }
+    if endpoint.middlewares.iter().any(|m| is_admin_word(m)) {
+        return Some((Role::Admin, "guessed from middleware names"));
+    }
+    if endpoint.middlewares.iter().any(|m| is_auth_middleware(m)) {
+        return Some((Role::User, "guessed from middleware names"));
+    }
+    None
+}
+
+pub(crate) fn identity(config: &ProjectConfig, role: Role) -> Option<&Identity> {
+    config.identities.iter().find(|i| i.role == role)
+}
+
+/// Every input the endpoint takes, from the analysis, the path and the sample.
+pub(crate) fn inputs(endpoint: &Endpoint, sample: &Sample) -> Vec<Input> {
+    let mut out: Vec<Input> = Vec::new();
+    let mut add = |name: &str, location| {
+        let input = Input {
+            name: name.to_owned(),
+            location,
+        };
+        if !out.contains(&input) {
+            out.push(input);
+        }
+    };
+    for name in path_params(&endpoint.path) {
+        add(&name, ParamLocation::Path);
+    }
+    for p in &endpoint.params {
+        add(&p.name, p.location);
+    }
+    for name in sample.query.keys() {
+        add(name, ParamLocation::Query);
+    }
+    if let Some(Value::Object(map)) = &sample.body {
+        for name in map.keys() {
+            add(name, ParamLocation::Body);
+        }
+    }
+    out
+}
+
+/// The request as `who` would make it: their credentials and their own resources.
+pub(crate) fn spec_for(
+    endpoint: &Endpoint,
+    config: &ProjectConfig,
+    who: Option<&Identity>,
+) -> Spec {
+    let sample = config
+        .samples
+        .get(&endpoint.id)
+        .cloned()
+        .unwrap_or_default();
+    let method = match endpoint.method.to_ascii_uppercase().as_str() {
+        "ALL" => "GET".to_owned(),
+        other => other.to_owned(),
+    };
+    let mut spec = Spec {
+        method,
+        template: endpoint.path.clone(),
+        body: sample.body.clone(),
+        ..Spec::default()
+    };
+    for name in path_params(&endpoint.path) {
+        let value = who
+            .and_then(|i| i.owns.get(&name))
+            .or_else(|| sample.params.get(&name))
+            .cloned()
+            .unwrap_or_else(|| guess(&name));
+        spec.path.insert(name, value);
+    }
+    for input in inputs(endpoint, &sample) {
+        match input.location {
+            ParamLocation::Query => {
+                let value = sample
+                    .query
+                    .get(&input.name)
+                    .cloned()
+                    .unwrap_or_else(|| guess(&input.name));
+                spec.query.push((input.name, value));
+            }
+            ParamLocation::Body => {
+                let body = spec.body.get_or_insert_with(|| Value::Object(Map::new()));
+                if get_nested(body, &input.name).is_none() && sample.body.is_none() {
+                    set_nested(body, &input.name, Some(guess(&input.name).into()));
+                }
+            }
+            ParamLocation::Header => {
+                let name = input.name.to_ascii_lowercase();
+                if !credential_headers(config).contains(&name) {
+                    spec.headers.insert(name, guess(&input.name));
+                }
+            }
+            ParamLocation::Cookie => {
+                spec.cookies.insert(input.name.clone(), guess(&input.name));
+            }
+            ParamLocation::Path => {}
+        }
+    }
+    for (name, value) in &sample.headers {
+        spec.headers
+            .insert(name.to_ascii_lowercase(), value.clone());
+    }
+    for (name, value) in who.map(|i| &i.headers).into_iter().flatten() {
+        spec.headers
+            .insert(name.to_ascii_lowercase(), value.clone());
+    }
+    spec
+}
+
+pub(crate) struct Baseline {
+    pub spec: Spec,
+    pub identity: Option<Role>,
+    pub reply: Reply,
+    pub inputs: Vec<Input>,
+    /// Some identity got a successful answer.
+    pub ok: bool,
+    /// Two identical requests gave the same answer.
+    pub stable: bool,
+}
+
+impl Baseline {
+    /// Why comparisons with the baseline would mean nothing.
+    pub fn unusable(&self) -> Option<String> {
+        (!self.ok).then(|| {
+            format!(
+                "the baseline request never succeeded (status {})",
+                self.reply.status()
+            )
+        })
+    }
+}
+
+/// Finds an identity whose plain request works.
+pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
+    let endpoint = r.ctx.endpoint;
+    let config = r.ctx.config;
+    let order = match required_role(endpoint, config) {
+        Some((Role::Admin, _)) => [Role::Admin, Role::User, Role::Other, Role::Anonymous],
+        _ => [Role::User, Role::Admin, Role::Other, Role::Anonymous],
+    };
+    let mut candidates: Vec<Option<&Identity>> = order
+        .iter()
+        .filter_map(|role| identity(config, *role))
+        .map(Some)
+        .collect();
+    if !candidates
+        .iter()
+        .any(|c| c.is_some_and(|i| i.role == Role::Anonymous))
+    {
+        candidates.push(None);
+    }
+    let sample = config
+        .samples
+        .get(&endpoint.id)
+        .cloned()
+        .unwrap_or_default();
+    let inputs = inputs(endpoint, &sample);
+
+    r.begin(Meta {
+        rule_id: "baseline",
+        title: "Baseline request",
+        suite: r.ctx.suites.first().copied().unwrap_or(Suite::Injection),
+    });
+    let mut chosen: Option<(Spec, Option<Role>, Reply)> = None;
+    let mut ok = false;
+    let mut result = Ok(());
+    for who in candidates {
+        let spec = spec_for(endpoint, config, who);
+        let role = who.map(|i| i.role);
+        match r.send(role, spec.build()).await {
+            Ok(reply) => {
+                let worked = (200..400).contains(&reply.status());
+                if worked || chosen.is_none() {
+                    chosen = Some((spec, role, reply));
+                }
+                if worked {
+                    ok = true;
+                    break;
+                }
+            }
+            Err(stop) => {
+                result = Err(stop);
+                break;
+            }
+        }
+    }
+    let mut stable = false;
+    if result.is_ok()
+        && let Some((spec, role, first)) = &chosen
+        && first.response.is_some()
+    {
+        match r.send(*role, spec.build()).await {
+            Ok(second) => {
+                stable = second.status() == first.status()
+                    && shape(second.body()) == shape(first.body());
+            }
+            Err(stop) => result = Err(stop),
+        }
+    }
+    if !ok {
+        r.inconclusive("no identity got a successful answer");
+    }
+    r.finish(result)?;
+    let (spec, identity, reply) = chosen.ok_or(Stop::Budget)?;
+    Ok(Baseline {
+        spec,
+        identity,
+        reply,
+        inputs,
+        ok,
+        stable,
+    })
+}

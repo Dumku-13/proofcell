@@ -7,3 +7,4 @@ dist/
 .env
 .proofcell/
 .claude/worktrees/
+.playwright-mcp/

@@ -1,0 +1,137 @@
+//! One pass over a project: parse, interpret, list routes, gather facts.
+
+use crate::config::{self, PackageJson};
+use crate::deps::{self, Facts};
+use crate::interp::{FileId, Interp, Layer, ObjId, Object, Value};
+use crate::routes::{self, Route};
+use anyhow::{Context, Result};
+use pc_core::ProjectConfig;
+use pc_js::SourceFile;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+pub(crate) struct Analysis {
+    pub config: ProjectConfig,
+    pub package: PackageJson,
+    /// Project source paths, indexed by `FileId`.
+    pub paths: Vec<String>,
+    pub facts: Vec<Facts>,
+    pub routes: Vec<Route>,
+    /// Modules that only export one router, with the files that mount it.
+    pub router_modules: BTreeMap<FileId, BTreeSet<FileId>>,
+}
+
+fn is_test_file(path: &str) -> bool {
+    let mut parts = path.split('/').rev();
+    let name = parts.next().unwrap_or_default();
+    name.contains(".test.")
+        || name.contains(".spec.")
+        || parts.any(|d| matches!(d, "__tests__" | "test" | "tests" | "spec" | "e2e"))
+}
+
+impl Analysis {
+    pub fn load(root: &Path) -> Result<Self> {
+        anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
+        let config = config::load_config(root)?;
+        let package = config::package_json(root)?;
+
+        let files: Vec<SourceFile> = pc_js::source_files(root)
+            .into_iter()
+            .filter_map(|path| match pc_js::parse_file(root, &path) {
+                Ok(file) => Some(file),
+                Err(e) => {
+                    tracing::warn!("skipped {path}: {e:#}");
+                    None
+                }
+            })
+            .collect();
+
+        let mut interp = Interp::new(root, &files);
+        if let Some(entry) = config.entry.as_deref()
+            && let Some(id) = interp.ids.get(entry).copied()
+        {
+            interp.run_module(id);
+        }
+        // Then whatever the entry never reaches, so their routers are still known.
+        for (id, file) in files.iter().enumerate() {
+            if !is_test_file(&file.path) {
+                interp.run_module(id);
+            }
+        }
+        interp.run_uncalled_factories();
+
+        let routes = routes::flatten(&interp);
+        let router_modules = router_modules(&mut interp, files.len());
+        let facts = files.iter().map(|f| deps::facts(root, f)).collect();
+        let paths = files.into_iter().map(|f| f.path).collect();
+        Ok(Self {
+            config,
+            package,
+            paths,
+            facts,
+            routes,
+            router_modules,
+        })
+    }
+
+    pub fn id_of(&self, path: &str) -> Option<FileId> {
+        self.paths.iter().position(|p| p == path)
+    }
+
+    pub fn route(&self, endpoint_id: &str) -> Result<&Route> {
+        self.routes
+            .iter()
+            .find(|r| r.endpoint.id == endpoint_id)
+            .with_context(|| format!("no endpoint {endpoint_id:?} in this project"))
+    }
+}
+
+/// Modules whose whole export is a mounted router: these can be replaced by an empty one.
+fn router_modules(
+    interp: &mut Interp<'_>,
+    file_count: usize,
+) -> BTreeMap<FileId, BTreeSet<FileId>> {
+    let mut found = BTreeMap::new();
+    for file in 0..file_count {
+        let exports = interp.exports_of(file);
+        let router: Option<ObjId> = match exports {
+            Value::Obj(id) => match &interp.objects[id] {
+                Object::Router(_) => Some(id),
+                Object::Plain(map) if map.len() == 1 => match map.get("default") {
+                    Some(Value::Obj(id)) => Some(*id),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(router) = router else { continue };
+        let Object::Router(r) = &interp.objects[router] else {
+            continue;
+        };
+        if r.is_app || !r.mounted || r.file != file {
+            continue;
+        }
+        let mounters: BTreeSet<FileId> = interp
+            .objects
+            .iter()
+            .filter_map(|o| match o {
+                Object::Router(parent) => Some(parent),
+                _ => None,
+            })
+            .flat_map(|parent| &parent.layers)
+            .filter_map(|layer| match layer {
+                Layer::Use { items, file, .. }
+                    if items
+                        .iter()
+                        .any(|i| matches!(i.value, Value::Obj(c) if c == router)) =>
+                {
+                    Some(*file)
+                }
+                _ => None,
+            })
+            .collect();
+        found.insert(file, mounters);
+    }
+    found
+}

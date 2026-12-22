@@ -1,0 +1,287 @@
+//! The dependency map shown to the user, with an honest status for every node.
+
+use crate::analysis::Analysis;
+use crate::select::{Selection, fake_env};
+use pc_core::{DependencyGraph, Endpoint, GraphEdge, GraphNode, NodeKind, NodeStatus, ServiceKind};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Libraries that only do something with a remote service.
+const REMOTE_SDKS: [(&str, &str); 12] = [
+    ("stripe", "Stripe"),
+    ("@sendgrid/mail", "SendGrid"),
+    ("nodemailer", "email server"),
+    ("twilio", "Twilio"),
+    ("aws-sdk", "AWS"),
+    ("@aws-sdk/client-s3", "AWS S3"),
+    ("firebase-admin", "Firebase"),
+    ("openai", "OpenAI"),
+    ("@anthropic-ai/sdk", "Anthropic"),
+    ("@slack/web-api", "Slack"),
+    ("cloudinary", "Cloudinary"),
+    ("@supabase/supabase-js", "Supabase"),
+];
+
+#[derive(Default)]
+struct Builder {
+    graph: DependencyGraph,
+    ids: BTreeSet<String>,
+    edges: BTreeSet<(String, String, &'static str)>,
+}
+
+impl Builder {
+    fn node(
+        &mut self,
+        kind: NodeKind,
+        prefix: &str,
+        label: &str,
+        status: NodeStatus,
+        file: Option<&str>,
+        note: Option<String>,
+    ) -> String {
+        let id = format!("{prefix}:{label}");
+        if self.ids.insert(id.clone()) {
+            self.graph.nodes.push(GraphNode {
+                id: id.clone(),
+                kind,
+                label: label.to_owned(),
+                status,
+                file: file.map(str::to_owned),
+                note,
+            });
+        }
+        id
+    }
+
+    fn edge(&mut self, from: &str, to: &str, kind: &'static str) {
+        if from != to && self.edges.insert((from.to_owned(), to.to_owned(), kind)) {
+            self.graph.edges.push(GraphEdge {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                kind: kind.to_owned(),
+            });
+        }
+    }
+}
+
+fn file_id(path: &str) -> String {
+    format!("file:{path}")
+}
+
+pub(crate) fn build(
+    analysis: &Analysis,
+    selection: &Selection,
+    endpoint: &Endpoint,
+) -> DependencyGraph {
+    let mut b = Builder::default();
+    let root = b.node(
+        NodeKind::Endpoint,
+        "endpoint",
+        &endpoint.id,
+        NodeStatus::Real,
+        Some(&endpoint.file),
+        None,
+    );
+
+    for path in &selection.sources {
+        let note = (*path == selection.entry).then(|| "entry file".to_owned());
+        b.node(
+            NodeKind::File,
+            "file",
+            path,
+            NodeStatus::Real,
+            Some(path),
+            note,
+        );
+    }
+    for path in &selection.stubbed {
+        b.node(
+            NodeKind::File,
+            "file",
+            path,
+            NodeStatus::Mocked,
+            Some(path),
+            Some("other routes: replaced by an empty router".to_owned()),
+        );
+    }
+    b.edge(&root, &file_id(&endpoint.file), "handles");
+
+    // Imported assets one by one, the rest grouped by folder.
+    let imported: BTreeSet<&String> = selection
+        .sources
+        .iter()
+        .filter_map(|p| analysis.id_of(p))
+        .flat_map(|id| &analysis.facts[id].files)
+        .collect();
+    let mut folders: BTreeMap<&str, u32> = BTreeMap::new();
+    for path in &selection.assets {
+        if imported.contains(path) {
+            b.node(
+                NodeKind::File,
+                "file",
+                path,
+                NodeStatus::Real,
+                Some(path),
+                None,
+            );
+        } else {
+            let dir = path.rsplit_once('/').map_or(path.as_str(), |(dir, _)| dir);
+            *folders.entry(dir).or_default() += 1;
+        }
+    }
+    for (dir, count) in folders {
+        let id = b.node(
+            NodeKind::File,
+            "file",
+            dir,
+            NodeStatus::Real,
+            None,
+            Some(format!("{count} file(s) the code reads at run time")),
+        );
+        b.edge(&root, &id, "reads");
+    }
+
+    let env = fake_env(analysis, selection);
+    for path in &selection.sources {
+        let Some(id) = analysis.id_of(path) else {
+            continue;
+        };
+        let facts = &analysis.facts[id];
+        let from = file_id(path);
+        for target in &facts.files {
+            if b.ids.contains(&file_id(target)) {
+                b.edge(&from, &file_id(target), "imports");
+            }
+        }
+        for spec in &facts.unresolved {
+            let to = b.node(
+                NodeKind::File,
+                "file",
+                spec,
+                NodeStatus::Missing,
+                None,
+                Some(format!("imported by {path} but not found in the project")),
+            );
+            b.edge(&from, &to, "imports");
+        }
+        for name in &facts.packages {
+            let missing = selection.undeclared.contains(name);
+            if !missing && !selection.packages.contains(name) {
+                continue;
+            }
+            let (status, note) = if missing {
+                (
+                    NodeStatus::Missing,
+                    "imported but not declared in package.json, so not installed".to_owned(),
+                )
+            } else {
+                (
+                    NodeStatus::Real,
+                    "installed from the npm registry without running install scripts".to_owned(),
+                )
+            };
+            let to = b.node(NodeKind::Package, "package", name, status, None, Some(note));
+            b.edge(&from, &to, "imports");
+        }
+        for name in facts.env.keys() {
+            let note = if analysis.config.env.contains_key(name) {
+                "value from proofcell.json"
+            } else if env.get(name).is_some_and(|v| v.starts_with("pc-fake")) {
+                "made-up value; the real one is never read"
+            } else {
+                "set for the sandbox; the real value is never read"
+            };
+            let to = b.node(
+                NodeKind::Env,
+                "env",
+                name,
+                NodeStatus::Mocked,
+                None,
+                Some(note.to_owned()),
+            );
+            b.edge(&from, &to, "reads");
+        }
+        for host in &facts.hosts {
+            let to = b.node(
+                NodeKind::Service,
+                "service",
+                host,
+                NodeStatus::Missing,
+                None,
+                Some("the sandbox has no internet; calls to it fail".to_owned()),
+            );
+            b.edge(&from, &to, "queries");
+        }
+        for (package, label) in REMOTE_SDKS {
+            if facts.packages.contains(package) {
+                let to = b.node(
+                    NodeKind::Service,
+                    "service",
+                    label,
+                    NodeStatus::Missing,
+                    None,
+                    Some("the sandbox has no internet; calls to it fail".to_owned()),
+                );
+                b.edge(&from, &to, "queries");
+            }
+        }
+        let embedded = [
+            ("SQLite", facts.builtins.contains("sqlite")),
+            (
+                "SQLite",
+                facts.packages.contains("sqlite3") || facts.packages.contains("better-sqlite3"),
+            ),
+        ];
+        for (label, used) in embedded {
+            if used {
+                let to = b.node(
+                    NodeKind::Database,
+                    "database",
+                    label,
+                    NodeStatus::Real,
+                    None,
+                    Some("runs inside the app, starting from what the code creates".to_owned()),
+                );
+                b.edge(&from, &to, "queries");
+            }
+        }
+    }
+
+    for service in &selection.services {
+        let (label, drivers): (&str, &[&str]) = match service.kind {
+            ServiceKind::Postgres => ("PostgreSQL", &["pg", "pg-promise", "postgres"]),
+            ServiceKind::Mysql => ("MySQL", &["mysql", "mysql2", "mariadb"]),
+            ServiceKind::Mongo => ("MongoDB", &["mongodb", "mongoose"]),
+            ServiceKind::Redis => ("Redis", &["redis", "ioredis", "bull", "bullmq"]),
+        };
+        let data = match &service.seed {
+            Some(seed) => format!("filled from {seed}"),
+            None if service.kind == ServiceKind::Redis => "starts empty".to_owned(),
+            None => "starts empty: no seed file, so expected tables may be missing".to_owned(),
+        };
+        let to = b.node(
+            NodeKind::Database,
+            "database",
+            label,
+            NodeStatus::Mocked,
+            service.seed.as_deref(),
+            Some(format!(
+                "disposable server in the sandbox with fake credentials; {data}"
+            )),
+        );
+        let mut used = false;
+        for path in &selection.sources {
+            if let Some(id) = analysis.id_of(path)
+                && drivers
+                    .iter()
+                    .any(|d| analysis.facts[id].packages.contains(*d))
+            {
+                b.edge(&file_id(path), &to, "queries");
+                used = true;
+            }
+        }
+        if !used {
+            b.edge(&file_id(&selection.entry), &to, "queries");
+        }
+    }
+    b.graph
+}

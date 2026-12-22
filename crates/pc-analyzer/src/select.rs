@@ -1,0 +1,564 @@
+//! Which files, packages, variables and databases one endpoint needs.
+
+use crate::analysis::Analysis;
+use crate::routes::Route;
+use anyhow::{Context, Result};
+use pc_core::{ServiceKind, ServiceSpec};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// Libraries that load a database driver by name, so nothing imports it.
+const LOADS_DRIVERS: [&str; 5] = [
+    "sequelize",
+    "knex",
+    "typeorm",
+    "@mikro-orm/core",
+    "drizzle-orm",
+];
+const DRIVERS: [&str; 9] = [
+    "pg",
+    "pg-hstore",
+    "postgres",
+    "mysql",
+    "mysql2",
+    "mariadb",
+    "sqlite3",
+    "better-sqlite3",
+    "mongodb",
+];
+const SEED_FILES: [&str; 8] = [
+    "db/init.sql",
+    "init.sql",
+    "seed.sql",
+    "db/seed.sql",
+    "sql/init.sql",
+    "schema.sql",
+    "db/schema.sql",
+    "sql/schema.sql",
+];
+/// Folders that are served or rendered whole.
+const ASSET_DIRS: [&str; 5] = ["public", "static", "views", "templates", "assets"];
+const MAX_ASSET_BYTES: u64 = 5 * 1024 * 1024;
+
+pub(crate) struct Selection {
+    pub entry: String,
+    /// Source files copied as they are.
+    pub sources: BTreeSet<String>,
+    /// Non-source files copied: imported JSON, views, static files.
+    pub assets: BTreeSet<String>,
+    pub stubbed: BTreeSet<String>,
+    pub total_files: usize,
+    /// Packages to install.
+    pub packages: BTreeSet<String>,
+    /// Imported but not declared anywhere, so they cannot be installed.
+    pub undeclared: BTreeSet<String>,
+    pub services: Vec<ServiceSpec>,
+}
+
+/// Never copied into a sandbox, whatever refers to them.
+pub(crate) fn is_secret(path: &str) -> bool {
+    let path = path.to_lowercase();
+    if path
+        .split('/')
+        .any(|p| matches!(p, ".ssh" | ".aws" | ".gnupg"))
+    {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let squashed: String = name.chars().filter(|c| !matches!(c, '-' | '_')).collect();
+    let is_data = matches!(
+        extension,
+        "json" | "yaml" | "yml" | "toml" | "ini" | "txt" | "conf" | "properties" | ""
+    );
+    name.starts_with(".env")
+        || extension == "env"
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || matches!(
+            name,
+            ".npmrc" | ".netrc" | ".git-credentials" | ".htpasswd" | "kubeconfig"
+        )
+        || (is_data
+            && (matches!(stem, "secret" | "secrets")
+                || [
+                    "credential",
+                    "serviceaccount",
+                    "adminsdk",
+                    "clientsecret",
+                    "privatekey",
+                ]
+                .iter()
+                .any(|w| squashed.contains(w))))
+        || matches!(
+            extension,
+            "pem" | "key" | "p12" | "pfx" | "keystore" | "jks" | "p8" | "ppk" | "asc" | "gpg"
+        )
+}
+
+/// A key file under an innocent name.
+pub(crate) fn holds_a_private_key(root: &Path, path: &str) -> bool {
+    std::fs::read(root.join(path)).is_ok_and(|bytes| {
+        let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        has(b"PRIVATE KEY-----") || has(b"\"private_key\"")
+    })
+}
+
+fn all_files(root: &Path) -> Vec<(String, u64)> {
+    let mut walker = pc_js::SKIP_DIRS.to_vec();
+    // `vendor`, `build` and friends may hold views; only these are never wanted.
+    walker.retain(|d| matches!(*d, "node_modules" | ".git" | "coverage"));
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            // `file_type` does not follow links, so nothing outside the project gets in.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| walker.contains(&n))
+                {
+                    stack.push(entry.path());
+                }
+            } else if kind.is_file()
+                && let Some(rel) = pc_js::relative(root, &entry.path())
+            {
+                let size = entry.metadata().map_or(0, |m| m.len());
+                files.push((rel, size));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+impl Selection {
+    pub fn new(root: &Path, analysis: &Analysis, route: &Route) -> Result<Self> {
+        let entry = analysis
+            .config
+            .entry
+            .clone()
+            .context("cannot find the app's entry file; set \"entry\" in proofcell.json")?;
+        let entry = choose_entry(analysis, route, entry)?;
+        let files = all_files(root);
+        let known: BTreeSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+
+        let mut candidates: BTreeSet<&str> = analysis
+            .router_modules
+            .keys()
+            .filter(|id| !route.chain_files.contains(id))
+            .map(|id| analysis.paths[*id].as_str())
+            .filter(|p| *p != entry)
+            .collect();
+        let roots: Vec<&str> = std::iter::once(entry.as_str())
+            .chain(
+                route
+                    .chain_files
+                    .iter()
+                    .map(|id| analysis.paths[*id].as_str()),
+            )
+            .collect();
+
+        let (mut reached, mut stubbed) = closure(analysis, &roots, &candidates);
+        // A router that needed code imports for more than mounting must stay real.
+        loop {
+            let needed: Vec<&str> = stubbed
+                .iter()
+                .filter(|target| {
+                    let Some(id) = analysis.id_of(target) else {
+                        return true;
+                    };
+                    let mounters = &analysis.router_modules[&id];
+                    reached.iter().any(|from| {
+                        analysis.id_of(from).is_some_and(|f| {
+                            !mounters.contains(&f) && analysis.facts[f].files.contains(*target)
+                        })
+                    })
+                })
+                .map(String::as_str)
+                .collect();
+            if needed.is_empty() {
+                break;
+            }
+            for path in needed {
+                candidates.remove(path);
+            }
+            (reached, stubbed) = closure(analysis, &roots, &candidates);
+        }
+
+        let facts_of = |path: &String| analysis.id_of(path).map(|id| &analysis.facts[id]);
+        let opaque = reached
+            .iter()
+            .filter_map(facts_of)
+            .any(|f| f.dynamic_require || f.aliased_import);
+        if opaque {
+            // We cannot tell what gets loaded, so ship all of the source.
+            reached.extend(analysis.paths.iter().cloned());
+            stubbed.clear();
+        }
+
+        let mut sources = BTreeSet::new();
+        let mut assets = BTreeSet::new();
+        for path in &reached {
+            if analysis.id_of(path).is_some() && !is_secret(path) {
+                sources.insert(path.clone());
+            } else if known.contains(path.as_str()) && !is_secret(path) {
+                assets.insert(path.clone());
+            }
+        }
+        let strings: BTreeSet<&str> = reached
+            .iter()
+            .filter_map(facts_of)
+            .flat_map(|f| f.strings.iter().map(String::as_str))
+            .collect();
+        add_assets(&files, &strings, &mut sources, &mut assets);
+        assets.retain(|path| !holds_a_private_key(root, path));
+
+        let (packages, undeclared) =
+            packages(analysis, &reached, &strings, !stubbed.is_empty(), opaque);
+        let services = if analysis.config.services.is_empty() {
+            detect_services(analysis, &sources, &packages, &known)
+        } else {
+            analysis.config.services.clone()
+        };
+
+        Ok(Self {
+            entry,
+            sources,
+            assets,
+            stubbed,
+            total_files: files.len(),
+            packages,
+            undeclared,
+            services,
+        })
+    }
+}
+
+/// The configured or detected entry, unless it never loads the app that serves this route.
+fn choose_entry(analysis: &Analysis, route: &Route, entry: String) -> Result<String> {
+    let app = analysis.paths[route.app_file].as_str();
+    let (reached, _) = closure(analysis, &[entry.as_str()], &BTreeSet::new());
+    Ok(if reached.contains(app) {
+        entry
+    } else {
+        app.to_owned()
+    })
+}
+
+/// Follows imports from `roots`, stopping at modules that will be stubbed.
+fn closure(
+    analysis: &Analysis,
+    roots: &[&str],
+    stubs: &BTreeSet<&str>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut reached = BTreeSet::new();
+    let mut stubbed = BTreeSet::new();
+    let mut queue: Vec<String> = roots.iter().map(|r| (*r).to_owned()).collect();
+    while let Some(path) = queue.pop() {
+        if stubs.contains(path.as_str()) {
+            stubbed.insert(path);
+            continue;
+        }
+        if !reached.insert(path.clone()) {
+            continue;
+        }
+        if let Some(id) = analysis.id_of(&path) {
+            queue.extend(analysis.facts[id].files.iter().cloned());
+        }
+    }
+    (reached, stubbed)
+}
+
+/// Adds the files that included code names by folder or by file name.
+fn add_assets(
+    files: &[(String, u64)],
+    strings: &BTreeSet<&str>,
+    sources: &mut BTreeSet<String>,
+    assets: &mut BTreeSet<String>,
+) {
+    let mut names: BTreeSet<&str> = strings
+        .iter()
+        .filter(|s| s.len() <= 100 && !s.contains([' ', '\n', ':', '?', '*', '<']))
+        .map(|s| {
+            s.trim_start_matches("./")
+                .trim_start_matches("../")
+                .trim_matches('/')
+        })
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .collect();
+    // Express looks in `views/` without being told.
+    if strings.contains("view engine") {
+        names.insert("views");
+    }
+    for (path, size) in files {
+        if *size > MAX_ASSET_BYTES || is_secret(path) || sources.contains(path) {
+            continue;
+        }
+        let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if matches!(
+            name,
+            "package.json"
+                | "package-lock.json"
+                | "yarn.lock"
+                | "pnpm-lock.yaml"
+                | "proofcell.json"
+                | "Dockerfile"
+        ) {
+            continue;
+        }
+        let inside = |dir: &str| format!("/{dirs}/").contains(&format!("/{dir}/"));
+        let in_named_dir = !dirs.is_empty() && names.iter().any(|n| inside(n));
+        let named = names.contains(name) || names.contains(path.as_str());
+        if !(in_named_dir || named) {
+            continue;
+        }
+        let is_code = [".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx"]
+            .iter()
+            .any(|e| name.ends_with(e));
+        if !is_code {
+            assets.insert(path.clone());
+        } else if ASSET_DIRS.iter().any(|d| inside(d)) {
+            sources.insert(path.clone());
+        }
+    }
+}
+
+fn packages(
+    analysis: &Analysis,
+    reached: &BTreeSet<String>,
+    strings: &BTreeSet<&str>,
+    needs_express: bool,
+    everything: bool,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let package = &analysis.package;
+    let declared = |name: &str| {
+        package.dependencies.contains_key(name) || package.dev_dependencies.contains_key(name)
+    };
+    let mut wanted: BTreeSet<String> = reached
+        .iter()
+        .filter_map(|p| analysis.id_of(p))
+        .flat_map(|id| analysis.facts[id].packages.iter().cloned())
+        .collect();
+    if needs_express {
+        wanted.insert("express".to_owned());
+    }
+    // Named in a string: view engines, log transports, dialect modules.
+    wanted.extend(
+        package
+            .dependencies
+            .keys()
+            .filter(|d| strings.contains(d.as_str()))
+            .cloned(),
+    );
+    if LOADS_DRIVERS.iter().any(|l| wanted.contains(*l)) {
+        wanted.extend(
+            DRIVERS
+                .iter()
+                .filter(|d| declared(d))
+                .map(|d| (*d).to_owned()),
+        );
+    }
+    if wanted.contains("@prisma/client") && declared("prisma") {
+        wanted.insert("prisma".to_owned());
+    }
+    if everything {
+        wanted.extend(package.dependencies.keys().cloned());
+    }
+    wanted.retain(|p| !p.starts_with("@types/"));
+    wanted.into_iter().partition(|p| declared(p))
+}
+
+fn detect_services(
+    analysis: &Analysis,
+    sources: &BTreeSet<String>,
+    packages: &BTreeSet<String>,
+    known: &BTreeSet<&str>,
+) -> Vec<ServiceSpec> {
+    let has = |names: &[&str]| names.iter().any(|n| packages.contains(*n));
+    let facts: Vec<_> = sources
+        .iter()
+        .filter_map(|p| analysis.id_of(p))
+        .map(|id| &analysis.facts[id])
+        .collect();
+    let says = |word: &str| facts.iter().any(|f| f.strings.contains(word));
+    let generic = has(&LOADS_DRIVERS) || has(&["@prisma/client"]);
+    let prisma = prisma_provider(analysis, known);
+
+    let mut kinds = Vec::new();
+    if has(&["pg", "pg-promise", "postgres"])
+        || (generic && (says("postgres") || says("postgresql") || says("pg")))
+        || prisma.as_deref() == Some("postgresql")
+    {
+        kinds.push(ServiceKind::Postgres);
+    }
+    if has(&["mysql", "mysql2", "mariadb"])
+        || (generic && (says("mysql") || says("mariadb")))
+        || prisma.as_deref() == Some("mysql")
+    {
+        kinds.push(ServiceKind::Mysql);
+    }
+    if has(&["mongodb", "mongoose"]) || prisma.as_deref() == Some("mongodb") {
+        kinds.push(ServiceKind::Mongo);
+    }
+    if has(&["redis", "ioredis", "bull", "bullmq", "connect-redis"]) {
+        kinds.push(ServiceKind::Redis);
+    }
+
+    let env: BTreeSet<&str> = facts
+        .iter()
+        .flat_map(|f| f.env.keys().map(String::as_str))
+        .collect();
+    kinds
+        .into_iter()
+        .map(|kind| ServiceSpec {
+            kind,
+            env: url_variable(kind, &env),
+            seed: seed_for(kind, known),
+        })
+        .collect()
+}
+
+fn prisma_provider(analysis: &Analysis, known: &BTreeSet<&str>) -> Option<String> {
+    if !analysis.package.dependencies.contains_key("@prisma/client") {
+        return None;
+    }
+    let env_default = known.contains("prisma/schema.prisma");
+    env_default.then(|| "postgresql".to_owned())
+}
+
+/// The variable the code reads its connection URL from, or the usual name.
+fn url_variable(kind: ServiceKind, env: &BTreeSet<&str>) -> String {
+    let (words, fallback): (&[&str], &str) = match kind {
+        ServiceKind::Postgres => (&["POSTGRES", "PG", "DATABASE", "DB"], "DATABASE_URL"),
+        ServiceKind::Mysql => (&["MYSQL", "MARIADB", "DATABASE", "DB"], "MYSQL_URL"),
+        ServiceKind::Mongo => (&["MONGO", "DATABASE", "DB"], "MONGO_URL"),
+        ServiceKind::Redis => (&["REDIS"], "REDIS_URL"),
+    };
+    words
+        .iter()
+        .find_map(|word| {
+            env.iter().find(|name| {
+                let name = name.to_uppercase();
+                name.contains(word)
+                    && ["URL", "URI", "DSN", "CONNECTION"]
+                        .iter()
+                        .any(|s| name.contains(s))
+            })
+        })
+        .map_or_else(|| fallback.to_owned(), |n| (*n).to_owned())
+}
+
+fn seed_for(kind: ServiceKind, known: &BTreeSet<&str>) -> Option<String> {
+    let names: &[&str] = match kind {
+        ServiceKind::Postgres | ServiceKind::Mysql => &SEED_FILES,
+        ServiceKind::Mongo => &["mongo-init.js", "db/mongo-init.js", "db/seed.mongo.js"],
+        ServiceKind::Redis => &[],
+    };
+    names
+        .iter()
+        .find(|n| known.contains(*n))
+        .map(|n| (*n).to_owned())
+}
+
+/// Values for every variable the included code reads. All of them are made up.
+pub(crate) fn fake_env(analysis: &Analysis, selection: &Selection) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    let read = selection
+        .sources
+        .iter()
+        .filter_map(|p| analysis.id_of(p))
+        .flat_map(|id| analysis.facts[id].env.keys());
+    let port = analysis.config.port.unwrap_or(3000);
+    for name in read {
+        env.insert(name.clone(), fake_value(name, port, &selection.services));
+    }
+    env.insert("PORT".to_owned(), port.to_string());
+    for service in &selection.services {
+        if !service.env.is_empty() {
+            env.insert(service.env.clone(), service_url(service.kind).to_owned());
+        }
+    }
+    env.extend(analysis.config.env.clone());
+    env
+}
+
+// The sandbox creates its databases with exactly these hosts and credentials.
+pub(crate) fn service_url(kind: ServiceKind) -> &'static str {
+    match kind {
+        ServiceKind::Postgres => "postgres://proofcell:proofcell-fake@postgres:5432/app",
+        ServiceKind::Mysql => "mysql://proofcell:proofcell-fake@mysql:3306/app",
+        ServiceKind::Mongo => "mongodb://proofcell:proofcell-fake@mongo:27017/app?authSource=admin",
+        ServiceKind::Redis => "redis://redis:6379",
+    }
+}
+
+fn fake_value(name: &str, port: u16, services: &[ServiceSpec]) -> String {
+    let upper = name.to_uppercase();
+    let has = |words: &[&str]| words.iter().any(|w| upper.contains(w));
+    let wants = |kind| services.iter().find(|s| s.kind == kind).map(|s| s.kind);
+    let database = if has(&["REDIS"]) {
+        wants(ServiceKind::Redis)
+    } else if has(&["MONGO"]) {
+        wants(ServiceKind::Mongo)
+    } else if has(&["MYSQL", "MARIADB"]) {
+        wants(ServiceKind::Mysql)
+    } else if has(&["POSTGRES", "PG", "DB_", "DATABASE"]) || upper.ends_with("DB") {
+        wants(ServiceKind::Postgres)
+            .or_else(|| wants(ServiceKind::Mysql))
+            .or_else(|| wants(ServiceKind::Mongo))
+    } else {
+        None
+    };
+    if let Some(kind) = database {
+        let (host, port) = match kind {
+            ServiceKind::Postgres => ("postgres", "5432"),
+            ServiceKind::Mysql => ("mysql", "3306"),
+            ServiceKind::Mongo => ("mongo", "27017"),
+            ServiceKind::Redis => ("redis", "6379"),
+        };
+        if has(&["URL", "URI", "DSN", "CONNECTION"]) {
+            return service_url(kind).to_owned();
+        }
+        if has(&["HOST", "SERVER"]) {
+            return host.to_owned();
+        }
+        if has(&["PORT"]) {
+            return port.to_owned();
+        }
+        if has(&["PASS", "PWD"]) {
+            return "proofcell-fake".to_owned();
+        }
+        if has(&["USER"]) {
+            return "proofcell".to_owned();
+        }
+        return "app".to_owned();
+    }
+    if upper == "PORT" {
+        port.to_string()
+    } else if upper == "NODE_ENV" {
+        "development".to_owned()
+    } else if upper == "HOST" || upper == "HOSTNAME" {
+        "0.0.0.0".to_owned()
+    } else if has(&["SECRET", "KEY", "TOKEN", "PASSWORD", "SALT"]) {
+        format!(
+            "pc-fake-{}-0123456789abcdef0123456789abcdef",
+            name.to_lowercase()
+        )
+    } else if has(&["URL", "URI", "ENDPOINT"]) {
+        // Reserved name that never resolves: there is no internet in the sandbox anyway.
+        "http://external.invalid".to_owned()
+    } else if has(&["PORT", "TIMEOUT", "LIMIT", "MAX", "TTL", "SIZE", "ROUNDS"]) {
+        "10".to_owned()
+    } else {
+        "pc-fake-value".to_owned()
+    }
+}

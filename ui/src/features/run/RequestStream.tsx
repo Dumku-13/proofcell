@@ -156,7 +156,7 @@ function Status({ exchange }: { exchange: Exchange }) {
 }
 
 function Inspector({ exchange, onClose }: { exchange: Exchange; onClose: () => void }) {
-  const needles = proofNeedles({ request: exchange.request, response: exchange.response, trace: [], note: null });
+  const needles = proofNeedles({ request: exchange.request, response: exchange.response, trace: [], highlights: [], note: null });
   return (
     <Panel
       title={`Request ${exchange.n}`}

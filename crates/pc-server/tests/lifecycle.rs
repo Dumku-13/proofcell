@@ -1,0 +1,610 @@
+//! The server with a fake engine: every way a run can end must clean up and tell the truth.
+
+#![allow(clippy::unwrap_used)]
+
+use anyhow::{Result, bail};
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use pc_core::*;
+use pc_server::engine::{DynamicRun, Engine, SandboxRequest};
+use pc_server::state::{AppState, Shared};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+#[derive(Default)]
+struct Fake {
+    /// Endpoints are read from this file name, so `sync` has something to pick up.
+    no_docker: AtomicBool,
+    hang: AtomicBool,
+    panic: AtomicBool,
+    destroy_fails: AtomicBool,
+    clean: AtomicBool,
+    replay_panics: AtomicBool,
+    started: Mutex<Vec<String>>,
+    destroyed: Mutex<Vec<String>>,
+    sweeps: AtomicUsize,
+}
+
+struct FakeTarget(Guard, String);
+
+#[async_trait]
+impl Target for FakeTarget {
+    async fn send(&self, r: &HttpRequest) -> Result<HttpResponse, TargetError> {
+        self.0.check(&self.1, &format!("{} {}", r.method, r.path))?;
+        Ok(HttpResponse {
+            status: 200,
+            body: "<script>alert(1)</script>".into(),
+            ..Default::default()
+        })
+    }
+    async fn drain_logs(&self) -> Vec<String> {
+        vec![]
+    }
+    fn canaries(&self) -> Vec<Canary> {
+        vec![]
+    }
+    fn callback_url(&self) -> Option<String> {
+        None
+    }
+    async fn drain_callbacks(&self) -> Vec<Callback> {
+        vec![]
+    }
+}
+
+fn finding(run: &DynamicRun<'_>, request: HttpRequest, response: HttpResponse) -> Finding {
+    Finding {
+        id: Uuid::new_v4(),
+        project_id: run.project_id,
+        session_id: Some(run.session_id),
+        source: FindingSource::Dynamic,
+        rule_id: "sqli.error-based".into(),
+        title: "SQL injection".into(),
+        severity: Severity::Critical,
+        confidence: Confidence::High,
+        cwe: "CWE-89".into(),
+        file: None,
+        line: None,
+        endpoint_id: Some(run.endpoint.id.clone()),
+        param: Some("q".into()),
+        fingerprint: "sqli-q".into(),
+        description: "d".into(),
+        evidence: Evidence {
+            request: Some(request),
+            response: Some(response),
+            ..Default::default()
+        },
+        recommendation: "r".into(),
+    }
+}
+
+#[async_trait]
+impl Engine for Fake {
+    fn endpoints(&self, root: &Path) -> Result<Vec<Endpoint>> {
+        let text = std::fs::read_to_string(root.join("routes.txt"))?;
+        Ok(text
+            .lines()
+            .map(|path| Endpoint {
+                id: format!("GET {path}"),
+                method: "GET".into(),
+                path: path.into(),
+                file: "server.js".into(),
+                line: 1,
+                handler: None,
+                middlewares: vec![],
+                params: vec![],
+            })
+            .collect())
+    }
+    fn trace(&self, _: &Path, _: &Endpoint) -> Result<DependencyGraph> {
+        Ok(DependencyGraph::default())
+    }
+    fn config(&self, _: &Path) -> Result<ProjectConfig> {
+        Ok(ProjectConfig::default())
+    }
+    fn plan(&self, _: &Path, _: &Endpoint) -> Result<BuildPlan> {
+        Ok(BuildPlan::default())
+    }
+    fn scan(&self, _: &Path, _: Uuid) -> Result<Vec<Finding>> {
+        Ok(vec![])
+    }
+    fn reproduces(&self, _: &Finding, _: &HttpResponse) -> Option<bool> {
+        assert!(!self.replay_panics.load(SeqCst), "replay bug");
+        Some(true)
+    }
+    async fn docker_version(&self) -> Option<String> {
+        (!self.no_docker.load(SeqCst)).then(|| "fake".into())
+    }
+    async fn start(
+        &self,
+        r: SandboxRequest,
+        guard: Guard,
+        _: Arc<dyn EventSink>,
+    ) -> Result<Box<dyn Target>> {
+        guard.open(&r.id)?;
+        self.started.lock().unwrap().push(r.id.clone());
+        Ok(Box::new(FakeTarget(guard, r.id)))
+    }
+    async fn destroy(&self, id: &str) -> Result<()> {
+        self.destroyed.lock().unwrap().push(id.into());
+        if self.destroy_fails.load(SeqCst) {
+            bail!("docker said no");
+        }
+        Ok(())
+    }
+    async fn cleanup_orphans(&self) -> Result<usize> {
+        self.sweeps.fetch_add(1, SeqCst);
+        Ok(0)
+    }
+    async fn test(&self, run: DynamicRun<'_>) -> Result<()> {
+        let request = HttpRequest {
+            method: "GET".into(),
+            path: "/x".into(),
+            ..Default::default()
+        };
+        run.sink
+            .emit(EventKind::Request, json!({ "n": 1, "request": request }));
+        let response = run.target.send(&request).await?;
+        let clean = self.clean.load(SeqCst);
+        if !clean {
+            let f = finding(&run, request, response);
+            run.sink.emit(EventKind::Finding, serde_json::to_value(f)?);
+        }
+        assert!(!self.panic.load(SeqCst), "scanner bug");
+        if self.hang.load(SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let check = CheckResult {
+            rule_id: "sqli".into(),
+            title: "SQL injection".into(),
+            suite: Suite::Injection,
+            outcome: if clean {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Failed
+            },
+            requests: 1,
+            note: None,
+        };
+        run.sink
+            .emit(EventKind::Check, serde_json::to_value(check)?);
+        Ok(())
+    }
+}
+
+struct App {
+    dir: tempfile::TempDir,
+    fake: Arc<Fake>,
+    state: Shared,
+    router: Router,
+}
+
+impl App {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        for (name, text) in [
+            ("package.json", "{}"),
+            ("routes.txt", "/x"),
+            (".env", "SECRET=1"),
+        ] {
+            std::fs::write(src.join(name), text).unwrap();
+        }
+        let fake = Arc::new(Fake::default());
+        let state = AppState::new(dir.path().join("data"), 7878, fake.clone())
+            .await
+            .unwrap();
+        let router = pc_server::api::router(state.clone(), None);
+        Self {
+            dir,
+            fake,
+            state,
+            router,
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, String) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "127.0.0.1:7878")
+            .header("authorization", format!("Bearer {}", self.state.token));
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    async fn json(&self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let (status, text) = self.call(method, path, body).await;
+        assert!(status.is_success(), "{method} {path}: {status} {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn import(&self) -> String {
+        let path = self.dir.path().join("src");
+        let p = self
+            .json("POST", "/api/projects", Some(json!({ "path": path })))
+            .await;
+        p["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn run(&self, project: &str) -> String {
+        let body =
+            json!({ "project_id": project, "endpoint_id": "GET /x", "suites": ["injection"] });
+        let s = self.json("POST", "/api/sessions", Some(body)).await;
+        s["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn finish(&self, session: &str) -> Value {
+        for _ in 0..200 {
+            let s = self
+                .json("GET", &format!("/api/sessions/{session}"), None)
+                .await;
+            if ["completed", "failed", "cancelled"].contains(&s["status"].as_str().unwrap())
+                && !self.state.has_runs(None)
+            {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the run never ended");
+    }
+
+    async fn wait_for(&self, session: &str, status: &str) {
+        for _ in 0..200 {
+            let s = self
+                .json("GET", &format!("/api/sessions/{session}"), None)
+                .await;
+            if s["status"] == status {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never reached {status}");
+    }
+
+    fn assert_cleaned(&self) {
+        let started = self.fake.started.lock().unwrap().clone();
+        let destroyed = self.fake.destroyed.lock().unwrap().clone();
+        for id in started {
+            assert!(destroyed.contains(&id), "sandbox {id} was left running");
+            assert!(
+                self.state.guard.check(&id, "send").is_err(),
+                "{id} is still in scope"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_run_completes_streams_and_reports() {
+    let app = App::new().await;
+    let project = app.import().await;
+    let id = app.run(&project).await;
+    // Reading the stream to its end also proves that it ends.
+    let (_, stream) = app
+        .call("GET", &format!("/api/sessions/{id}/stream"), None)
+        .await;
+    let events: Vec<Value> = stream
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert_eq!(
+        seqs,
+        (1..=seqs.len() as u64).collect::<Vec<_>>(),
+        "no gaps, no repeats"
+    );
+    let last = events.last().unwrap();
+    assert_eq!(
+        (last["kind"].as_str(), last["data"]["status"].as_str()),
+        (Some("status"), Some("completed"))
+    );
+
+    let session = app.finish(&id).await;
+    assert_eq!(session["status"], "completed");
+    assert_eq!(session["counts"]["critical"], 1);
+    app.assert_cleaned();
+
+    let result = app
+        .json("GET", &format!("/api/sessions/{id}/result"), None)
+        .await;
+    assert_eq!(result["endpoint"]["path"], "/x");
+    assert_eq!(result["request_count"], 1);
+    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+
+    let (_, html) = app
+        .call(
+            "GET",
+            &format!("/api/sessions/{id}/report?format=html"),
+            None,
+        )
+        .await;
+    assert!(html.contains("&lt;script&gt;alert(1)") && !html.contains("<script"));
+    let (_, md) = app
+        .call("GET", &format!("/api/sessions/{id}/report?format=md"), None)
+        .await;
+    assert!(md.contains("### 1. Critical: SQL injection"));
+
+    let f = result["findings"][0]["id"].as_str().unwrap();
+    let replay = app
+        .json("POST", &format!("/api/findings/{f}/replay"), None)
+        .await;
+    assert_eq!(replay["reproduced"], true);
+    assert_eq!(app.fake.started.lock().unwrap().len(), 2);
+    app.assert_cleaned();
+}
+
+#[tokio::test]
+async fn cancel_cleans_up_and_keeps_findings() {
+    let app = App::new().await;
+    app.fake.hang.store(true, SeqCst);
+    let project = app.import().await;
+    let id = app.run(&project).await;
+    app.wait_for(&id, "testing").await;
+    let (status, _) = app
+        .call("DELETE", &format!("/api/projects/{project}"), None)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a project in use cannot be deleted"
+    );
+    app.json("POST", &format!("/api/sessions/{id}/cancel"), None)
+        .await;
+    let session = app.finish(&id).await;
+    assert_eq!(session["status"], "cancelled");
+    app.assert_cleaned();
+    let (status, _) = app
+        .call("POST", &format!("/api/sessions/{id}/cancel"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn kill_switch_stops_runs_blocks_new_ones_and_survives_restart() {
+    let app = App::new().await;
+    app.fake.hang.store(true, SeqCst);
+    let project = app.import().await;
+    let (running, queued) = (app.run(&project).await, app.run(&project).await);
+    app.wait_for(&running, "testing").await;
+    app.json("POST", "/api/kill", Some(json!({ "engaged": true })))
+        .await;
+    for id in [&running, &queued] {
+        let s = app.finish(id).await;
+        assert_eq!(s["status"], "cancelled");
+        assert_eq!(s["error"], "Stopped by the kill switch");
+    }
+    assert_eq!(app.fake.sweeps.load(SeqCst), 1);
+    app.assert_cleaned();
+
+    let body = json!({ "project_id": project, "endpoint_id": "GET /x", "suites": ["injection"] });
+    let (status, _) = app.call("POST", "/api/sessions", Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let again = AppState::new(app.dir.path().join("data"), 7878, app.fake.clone())
+        .await
+        .unwrap();
+    assert!(again.guard.is_killed(), "still engaged after a restart");
+
+    let audit = app.json("GET", "/api/audit", None).await;
+    assert!(
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["action"] == "sandbox.create")
+    );
+}
+
+#[tokio::test]
+async fn a_crashing_scanner_fails_the_run_and_still_cleans_up() {
+    let app = App::new().await;
+    app.fake.panic.store(true, SeqCst);
+    let project = app.import().await;
+    let id = app.run(&project).await;
+    let session = app.finish(&id).await;
+    assert_eq!(session["status"], "failed");
+    assert_eq!(
+        session["counts"]["critical"], 1,
+        "what was proven before the crash stays"
+    );
+    app.assert_cleaned();
+}
+
+#[tokio::test]
+async fn failures_are_never_reported_as_success() {
+    let app = App::new().await;
+    let project = app.import().await;
+    app.fake.no_docker.store(true, SeqCst);
+    let id = app.run(&project).await;
+    let session = app.finish(&id).await;
+    assert_eq!(session["status"], "failed");
+    assert!(
+        session["error"]
+            .as_str()
+            .unwrap()
+            .contains("Docker is not running")
+    );
+
+    app.fake.no_docker.store(false, SeqCst);
+    app.fake.destroy_fails.store(true, SeqCst);
+    let id = app.run(&project).await;
+    let session = app.finish(&id).await;
+    assert_eq!(session["status"], "failed");
+    assert!(
+        session["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be removed")
+    );
+}
+
+#[tokio::test]
+async fn sync_picks_up_a_fix_and_diff_proves_it() {
+    let app = App::new().await;
+    let project = app.import().await;
+    let before = app.run(&project).await;
+    app.finish(&before).await;
+    let old_copy = app
+        .json("GET", &format!("/api/projects/{project}"), None)
+        .await;
+
+    std::fs::write(app.dir.path().join("src/routes.txt"), "/x\n/y").unwrap();
+    let synced = app
+        .json("POST", &format!("/api/projects/{project}/sync"), None)
+        .await;
+    assert_eq!(synced["endpoint_count"], 2);
+    assert!(!Path::new(old_copy["workspace_path"].as_str().unwrap()).exists());
+    assert!(synced["notes"][0].as_str().unwrap().contains(".env"));
+
+    app.fake.clean.store(true, SeqCst);
+    let after = app.run(&project).await;
+    app.finish(&after).await;
+    let diff = app
+        .json("GET", &format!("/api/sessions/{after}/diff"), None)
+        .await;
+    assert_eq!(diff["fixed"].as_array().unwrap().len(), 1);
+    assert_eq!(diff["unverified"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        app.json("GET", "/api/stats", None).await["findings"]["critical"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn other_sites_and_other_files_stay_out() {
+    let app = App::new().await;
+    let project = app.import().await;
+    for (name, value) in [
+        ("host", "evil.test"),
+        ("origin", "https://evil.test"),
+        ("sec-fetch-site", "cross-site"),
+    ] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/kill")
+            .header("authorization", format!("Bearer {}", app.state.token));
+        if name != "host" {
+            request = request.header("host", "127.0.0.1:7878");
+        }
+        let request = request
+            .header(name, value)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"engaged":true}"#))
+            .unwrap();
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}: {value}");
+    }
+    assert!(!app.state.guard.is_killed());
+    for path in [
+        "../../proofcell.db",
+        "/etc/passwd",
+        "C:/Windows/win.ini",
+        "..%5C..%5Cproofcell.db",
+        "",
+    ] {
+        let (status, _) = app
+            .call(
+                "GET",
+                &format!("/api/projects/{project}/file?path={path}"),
+                None,
+            )
+            .await;
+        assert!(status.is_client_error(), "{path} gave {status}");
+    }
+    let ok = app
+        .json(
+            "GET",
+            &format!("/api/projects/{project}/file?path=routes.txt"),
+            None,
+        )
+        .await;
+    assert_eq!(ok["content"], "/x");
+}
+
+#[tokio::test]
+async fn the_api_needs_the_token_and_the_start_link_sets_a_cookie() {
+    let app = App::new().await;
+    let get = |host: &str, uri: String, cookie: Option<String>| {
+        let mut r = Request::builder()
+            .uri(uri)
+            .header("host", format!("{host}:7878"));
+        if let Some(c) = cookie {
+            r = r.header("cookie", c);
+        }
+        app.router.clone().oneshot(r.body(Body::empty()).unwrap())
+    };
+    let own = "proofcell.localhost";
+    let api = "/api/projects".to_owned();
+    let token = &app.state.token;
+    // Neither a guess, nor the token as a cookie, nor the token in an API address will do.
+    for (uri, cookie) in [
+        (api.clone(), None),
+        (api.clone(), Some("proofcell=nope".to_owned())),
+        (api.clone(), Some(format!("proofcell={token}"))),
+        (format!("{api}?token={token}"), None),
+    ] {
+        let response = get(own, uri, cookie).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let response = get("127.0.0.1", format!("/?token={token}"), None)
+        .await
+        .unwrap();
+    assert!(
+        !response.headers().contains_key("set-cookie"),
+        "other local apps would see it"
+    );
+    let to = response.headers()["location"].to_str().unwrap();
+    assert!(to.starts_with("http://proofcell.localhost:7878/"));
+
+    let response = get(own, format!("/?token={token}"), None).await.unwrap();
+    assert_eq!(response.headers()["location"], "/");
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    assert_eq!(
+        get(own, api, Some(cookie)).await.unwrap().status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_crashing_replay_cleans_up() {
+    let app = App::new().await;
+    let project = app.import().await;
+    let id = app.run(&project).await;
+    app.finish(&id).await;
+    let found = app.json("GET", "/api/findings", None).await;
+    let f = found[0]["id"].as_str().unwrap();
+    app.fake.replay_panics.store(true, SeqCst);
+    let (status, _) = app
+        .call("POST", &format!("/api/findings/{f}/replay"), None)
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!app.state.has_runs(None));
+    assert_eq!(app.fake.started.lock().unwrap().len(), 2);
+    app.assert_cleaned();
+}
