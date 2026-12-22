@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 
 const api = process.env.PROOFCELL_API ?? "http://127.0.0.1:7878";
+const token = process.env.PROOFCELL_TOKEN;
 const port = Number(process.env.PROOFCELL_UI_PORT ?? 5173);
 
 /**
@@ -16,8 +17,12 @@ const proxy: ProxyOptions = {
   configure(server) {
     server.on("proxyReq", (proxyReq, req) => {
       const origin = req.headers.origin;
-      if (origin && new URL(origin).host === req.headers.host) {
-        proxyReq.setHeader("origin", api);
+      const sameOrigin = !origin || new URL(origin).host === req.headers.host;
+      if (origin && sameOrigin) proxyReq.setHeader("origin", api);
+      // The token from the server's start link. Never lent to another site's request.
+      const site = req.headers["sec-fetch-site"];
+      if (token && sameOrigin && (!site || site === "same-origin" || site === "none")) {
+        proxyReq.setHeader("authorization", `Bearer ${token}`);
       }
     });
   },

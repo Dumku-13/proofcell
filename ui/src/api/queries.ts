@@ -155,6 +155,19 @@ export function useImportProject() {
   });
 }
 
+/** Copies the original folder again, so a fix can be tested and compared. */
+export function useSyncProject(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<Project>(`/api/projects/${enc(id)}/sync`, { method: "POST" }),
+    onSuccess: () => {
+      // File contents are cached for good, so drop them.
+      client.removeQueries({ queryKey: ["projects", id, "file"] });
+      return client.invalidateQueries();
+    },
+  });
+}
+
 export function useDeleteProject() {
   const client = useQueryClient();
   return useMutation({

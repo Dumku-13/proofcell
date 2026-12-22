@@ -12,6 +12,7 @@ import {
   type Icon,
 } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
+import { ApiError } from "../api/client";
 import { healthQuery, useKillSwitch } from "../api/queries";
 import type { Health } from "../api/types";
 import { cx, Dialog, ErrorNote } from "../components/ui";
@@ -27,7 +28,9 @@ const NAV: { to: "/" | "/projects" | "/findings" | "/history" | "/audit"; label:
 
 export function Shell() {
   const health = useQuery(healthQuery);
-  const offline = health.isError;
+  // 401: the server is up, but this browser did not come in through the start link.
+  const locked = health.error instanceof ApiError && health.error.status === 401;
+  const offline = health.isError && !locked;
   const [palette, setPalette] = useState(false);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const main = useRef<HTMLElement>(null);
@@ -89,10 +92,27 @@ export function Shell() {
           {health.data && <p className="mt-auto px-2.5 text-xs text-ink-3">Version {health.data.version}</p>}
         </nav>
         <main id="main" ref={main} tabIndex={-1} className="min-w-0 flex-1 focus:outline-none">
-          <Outlet />
+          {locked ? <Locked /> : <Outlet />}
         </main>
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
+    </div>
+  );
+}
+
+function Locked() {
+  return (
+    <div className="max-w-xl p-4">
+      <h1 className="text-xl font-semibold">Open Proofcell with its start link</h1>
+      <p className="mt-2 text-ink-2">
+        This window is not signed in. Use the link Proofcell printed when it started. The link is new at every start.
+      </p>
+      {import.meta.env.DEV && (
+        <p className="mt-2 text-sm text-ink-3">
+          Development: restart the UI with <code className="font-mono">PROOFCELL_TOKEN</code> set to the token in that
+          link.
+        </p>
+      )}
     </div>
   );
 }

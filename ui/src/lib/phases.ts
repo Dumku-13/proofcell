@@ -28,10 +28,11 @@ export function phases(history: { status: SessionStatus; ts: string }[], now: nu
     const next = start === undefined ? undefined : times.find((t) => t > start);
     const ms = start === undefined ? null : next !== undefined ? next - start : ended ? null : Math.max(0, now - start);
     let state: PhaseState;
-    if (i === broken) state = "stopped";
-    else if (last === "completed" || i < reached || (ended && i === reached)) state = "done";
-    else if (i === reached) state = "active";
-    else state = "pending";
+    if (last === "completed") state = "done";
+    else if (ended) {
+      // Steps after the one that broke never ran, except the cleanup.
+      state = i === broken ? "stopped" : i < broken || (id === "cleaning" && at.has(id)) ? "done" : "pending";
+    } else state = i < reached ? "done" : i === reached ? "active" : "pending";
     return { id, state, ms };
   });
 }
