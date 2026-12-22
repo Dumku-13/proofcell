@@ -7,6 +7,7 @@ use pc_core::{
     BuildPlan, DependencyGraph, Endpoint, EventSink, Finding, Guard, HttpResponse, ProjectConfig,
     Target,
 };
+use pc_scanners::DynamicContext;
 use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -31,12 +32,12 @@ impl Engine for RealEngine {
         pc_analyzer::plan(root, endpoint)
     }
 
-    fn scan(&self, _root: &Path, _project_id: Uuid) -> Result<Vec<Finding>> {
-        bail!("the white-box scanner is not merged yet")
+    fn scan(&self, root: &Path, project_id: Uuid) -> Result<Vec<Finding>> {
+        pc_scanners::run_static(root, project_id)
     }
 
-    fn reproduces(&self, _finding: &Finding, _response: &HttpResponse) -> Option<bool> {
-        None
+    fn reproduces(&self, finding: &Finding, response: &HttpResponse) -> Option<bool> {
+        pc_scanners::reproduces(finding, response)
     }
 
     async fn docker_version(&self) -> Option<String> {
@@ -45,14 +46,14 @@ impl Engine for RealEngine {
 
     async fn start(
         &self,
-        _request: SandboxRequest,
-        _guard: Guard,
-        _sink: Arc<dyn EventSink>,
+        _: SandboxRequest,
+        _: Guard,
+        _: Arc<dyn EventSink>,
     ) -> Result<Box<dyn Target>> {
         bail!("the sandbox is not merged yet")
     }
 
-    async fn destroy(&self, _id: &str) -> Result<()> {
+    async fn destroy(&self, _: &str) -> Result<()> {
         Ok(())
     }
 
@@ -60,7 +61,16 @@ impl Engine for RealEngine {
         Ok(0)
     }
 
-    async fn test(&self, _run: DynamicRun<'_>) -> Result<()> {
-        bail!("the scanners are not merged yet")
+    async fn test(&self, run: DynamicRun<'_>) -> Result<()> {
+        let context = DynamicContext {
+            project_id: run.project_id,
+            session_id: run.session_id,
+            endpoint: run.endpoint,
+            config: run.config,
+            suites: run.suites,
+            target: run.target,
+            sink: run.sink,
+        };
+        pc_scanners::run_dynamic(context).await.map(drop)
     }
 }

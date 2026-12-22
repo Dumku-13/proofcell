@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use pc_server::{api, real::RealEngine, state::AppState};
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,14 +37,24 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     // Bind before anything else. A second instance must stop here, before it treats
     // the first one's sandboxes as leftovers.
-    let listener = TcpListener::bind(("127.0.0.1", args.port))
+    let in_use = || {
+        format!(
+            "port {} is in use. Is Proofcell already running?",
+            args.port
+        )
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port))
         .await
-        .with_context(|| {
-            format!(
-                "port {} is in use. Is Proofcell already running?",
-                args.port
-            )
-        })?;
+        .with_context(in_use)?;
+    // Browsers may try IPv6 first. Holding both addresses means nobody else can answer there.
+    let listener6 = match TcpListener::bind((Ipv6Addr::LOCALHOST, args.port)).await {
+        Ok(l) => Some(l),
+        Err(e) if e.kind() == ErrorKind::AddrInUse => return Err(e).with_context(in_use),
+        Err(e) => {
+            tracing::info!("IPv6 is not available: {e}");
+            None
+        }
+    };
 
     let open = args.open;
     let data = std::path::absolute(&args.data)?;
@@ -75,7 +87,13 @@ async fn main() -> Result<()> {
     }
     let app = api::router(state.clone(), ui);
     tokio::select! {
-        served = axum::serve(listener, app) => served?,
+        served = axum::serve(listener, app.clone()) => served?,
+        served = async {
+            match listener6 {
+                Some(l) => axum::serve(l, app).await,
+                None => std::future::pending().await,
+            }
+        } => served?,
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("stopping, removing sandboxes");
             state.cancel_all();
