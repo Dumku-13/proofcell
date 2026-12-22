@@ -147,3 +147,67 @@ async fn admin_route_without_a_role_check() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn command_injection_marker() {
+    twins(
+        endpoint(
+            "POST",
+            "/tools/ping",
+            "routes/tools.js",
+            &[],
+            &["body:host"],
+        ),
+        &["cmdi.marker"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn path_traversal_canary_file() {
+    // The vulnerable twin's error branch (`res.status(404).send(err.message)`)
+    // also reflects the filename unescaped into a default text/html
+    // response, so this endpoint genuinely has both flaws; the fixed twin's
+    // error branch is a fixed message with an explicit text/plain type.
+    twins(
+        endpoint(
+            "GET",
+            "/tools/files",
+            "routes/tools.js",
+            &[],
+            &["query:name"],
+        ),
+        &["path.traversal", "xss.reflected"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn reflected_xss_marker() {
+    twins(
+        endpoint(
+            "GET",
+            "/users/greet",
+            "routes/users.js",
+            &[],
+            &["query:name"],
+        ),
+        &["xss.reflected"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn canary_leak_on_debug_endpoint() {
+    // /debug on the vulnerable twin dumps process.env, which includes the
+    // planted SERVICE_TOKEN canary; the fixed twin never echoes it back.
+    twins(
+        endpoint("GET", "/debug", "server.js", &[], &[]),
+        &["canary.leak"],
+    )
+    .await;
+}

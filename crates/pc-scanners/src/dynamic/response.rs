@@ -21,7 +21,11 @@ fn rx(pattern: &str) -> Regex {
 
 static SQL_ERROR: LazyLock<Regex> = LazyLock::new(|| {
     rx(
-        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|syntax error at or near|unterminated quoted string|SQLSTATE\[|ORA-0\d{4}|unclosed quotation mark|PSQLException|SequelizeDatabaseError"#,
+        // "unterminated quoted string" and "unclosed quotation mark" used to
+        // be in this list; both are generic enough that a shell's own syntax
+        // error for a lone quote (from a command-injection probe, say) can
+        // say the same thing, so they are not safe evidence of a database.
+        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|syntax error at or near|SQLSTATE\[|ORA-0\d{4}|PSQLException|SequelizeDatabaseError"#,
     )
 });
 
@@ -88,6 +92,8 @@ mod tests {
         assert!(sql_error(r#"near \"x\": syntax error"#).is_some());
         assert!(sql_error("error: syntax error at or near \"'\"").is_some());
         assert!(sql_error("Your search had no results").is_none());
+        // A shell's own complaint about a lone quote, not a database's.
+        assert!(sql_error("/bin/sh: 1: Syntax error: Unterminated quoted string").is_none());
     }
 
     #[test]

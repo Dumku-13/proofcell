@@ -2,6 +2,8 @@
 //! the volume, reports it, and watches for planted canaries.
 
 mod access;
+mod canary;
+mod extras;
 mod injection;
 mod request;
 mod response;
@@ -38,9 +40,14 @@ async fn run_suites(r: &mut Runner<'_>) -> Result<(), Stop> {
     let baseline = request::establish(r).await?;
     if r.wants(Suite::Injection) {
         injection::run(r, &baseline).await?;
+        extras::run(r, &baseline).await?;
     }
     if r.wants(Suite::Authentication) || r.wants(Suite::Authorization) {
         access::run(r, &baseline).await?;
+    }
+    // Last, so it sees every canary that leaked during any earlier check.
+    if r.wants(Suite::Canary) {
+        canary::run(r).await?;
     }
     Ok(())
 }
