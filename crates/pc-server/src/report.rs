@@ -122,8 +122,33 @@ fn fenced(text: &str) -> String {
     format!("{fence}\n{text}\n{fence}\n")
 }
 
-/// Inline text for Markdown: no markup, no HTML, one line.
+/// Inline text for Markdown: no markup, no HTML, one line. Only code spans of plain
+/// names, such as `req.body`, stay as they are.
 fn md(text: &str) -> String {
+    let parts: Vec<&str> = text.split('`').collect();
+    let plain = |p: &str| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || " _.$:/()=-".contains(c))
+    };
+    let spans = parts.len() % 2 == 1 && parts.iter().skip(1).step_by(2).all(|p| plain(p));
+    if !spans {
+        return md_escape(text);
+    }
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            if i % 2 == 1 {
+                format!("`{part}`")
+            } else {
+                md_escape(part)
+            }
+        })
+        .collect()
+}
+
+fn md_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -256,12 +281,34 @@ fn esc(text: &str) -> String {
     out
 }
 
+/// Escaped text in which `name` becomes code. Our own texts use that form; content from the
+/// tested app may too, which is harmless, because everything is escaped first.
+fn rich(text: &str) -> String {
+    let text = esc(text);
+    let parts: Vec<&str> = text.split('`').collect();
+    if parts.len() % 2 == 0 {
+        return text; // An unpaired backtick: leave it all alone.
+    }
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            if i % 2 == 1 {
+                format!("<code>{part}</code>")
+            } else {
+                (*part).to_owned()
+            }
+        })
+        .collect()
+}
+
 const STYLE: &str = "
 :root{color-scheme:light}*{box-sizing:border-box}
 body{font:15px/1.55 system-ui,sans-serif;color:#1b1f24;background:#fff;max-width:920px;margin:0 auto;padding:48px 24px}
 h1{font-size:26px;line-height:1.25;margin:0 0 8px;overflow-wrap:anywhere}h2{font-size:18px;margin:44px 0 12px;padding-bottom:6px;border-bottom:1px solid #d5dae0}
 h3{font-size:16px;margin:0 0 6px;overflow-wrap:anywhere}h4{font-size:13px;margin:16px 0 4px;color:#4a5460}
 p{margin:8px 0;overflow-wrap:anywhere}.meta{color:#4a5460;margin:0 0 20px}
+code{font:.92em ui-monospace,Consolas,monospace;background:#eef1f4;border-radius:3px;padding:1px 4px}
 pre{font:12.5px/1.5 ui-monospace,Consolas,monospace;background:#f4f6f8;border:1px solid #e1e5ea;border-radius:4px;padding:12px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid #e1e5ea;vertical-align:top;overflow-wrap:anywhere}th{color:#4a5460;font-weight:600}
 article{padding:20px 0;border-top:1px solid #e1e5ea}article:first-of-type{border-top:0}
@@ -302,12 +349,12 @@ pub fn html(r: &SessionResult) -> String {
             o,
             "<article><h3><span class=\"sev {}\">{sev}</span>{}</h3><p class=\"meta\">{}</p><p>{}</p>",
             sev.to_lowercase(),
-            esc(&f.title),
+            rich(&f.title),
             meta.join(" · "),
-            esc(&f.description),
+            rich(&f.description),
         );
         if let Some(n) = &f.evidence.note {
-            let _ = write!(o, "<h4>Proof</h4><p>{}</p>", esc(n));
+            let _ = write!(o, "<h4>Proof</h4><p>{}</p>", rich(n));
         }
         for (name, text) in [
             ("Request", request_text(&f.evidence)),
@@ -318,7 +365,11 @@ pub fn html(r: &SessionResult) -> String {
                 let _ = write!(o, "<h4>{name}</h4><pre>{}</pre>", esc(&text));
             }
         }
-        let _ = write!(o, "<h4>Fix</h4><p>{}</p></article>", esc(&f.recommendation));
+        let _ = write!(
+            o,
+            "<h4>Fix</h4><p>{}</p></article>",
+            rich(&f.recommendation)
+        );
     }
     if let Some(m) = &r.matrix {
         let _ = write!(
@@ -391,5 +442,14 @@ mod tests {
     fn inline_text_cannot_add_markup() {
         assert_eq!(md("<img>\n# x [a](b)"), "&lt;img> \\# x \\[a\\](b)");
         assert_eq!(esc("<a href='x'>"), "&lt;a href=&#39;x&#39;&gt;");
+    }
+
+    #[test]
+    fn code_spans_are_kept_and_stay_harmless() {
+        assert_eq!(rich("from `q`"), "from <code>q</code>");
+        assert_eq!(rich("`<b>`"), "<code>&lt;b&gt;</code>");
+        assert_eq!(rich("a ` b"), "a ` b");
+        assert_eq!(md("use `req.body` *now*"), "use `req.body` \\*now\\*");
+        assert_eq!(md("`<img>`"), "\\`&lt;img>\\`");
     }
 }
