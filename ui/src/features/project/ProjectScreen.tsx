@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowsClockwiseIcon, TrashIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { endpointsQuery, projectQuery, useDeleteProject, useSyncProject } from "../../api/queries";
-import { Dialog, ErrorNote, Loading, Page, PageHeader, TabPanel, Tabs } from "../../components/ui";
+import { Dialog, ErrorNote, Loading, Page, PageHeader, TabPanel, Tabs, Prose } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
 import { EndpointList } from "./EndpointList";
@@ -56,7 +56,7 @@ export function ProjectScreen() {
         <ul aria-label="Import notes" className="mb-3 list-disc border border-line py-2 pr-3 pl-7 text-sm text-ink-2">
           {project.data.notes.map((note) => (
             <li key={note} className="[overflow-wrap:anywhere]">
-              {note}
+              <Prose text={note} />
             </li>
           ))}
         </ul>

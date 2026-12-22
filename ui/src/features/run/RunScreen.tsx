@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { projectQuery, sessionQuery, useCancelSession } from "../../api/queries";
 import type { Session } from "../../api/types";
 import { SandboxCell } from "../../components/SandboxCell";
-import { cx, ErrorNote, Loading, OutcomeTag, Page, PageHeader, Panel, SeverityTag, StatusTag } from "../../components/ui";
+import { cx, ErrorNote, Loading, OutcomeTag, Page, PageHeader, Panel, SeverityTag, StatusTag, Prose } from "../../components/ui";
 import { formatDuration, isFinal, plural } from "../../lib/format";
 import { phases } from "../../lib/phases";
 import { bySeverity } from "../../lib/severity";
@@ -115,7 +115,7 @@ function Run({ session }: { session: Session }) {
                         <SeverityTag severity={f.severity} className="text-xs" />
                         <span className="text-xs text-ink-3">{f.source === "static" ? "in source" : "by request"}</span>
                       </span>
-                      <span className="block text-sm [overflow-wrap:anywhere]">{f.title}</span>
+                      <span className="block text-sm [overflow-wrap:anywhere]"><Prose text={f.title} /></span>
                     </Link>
                   </li>
                 ))}
@@ -130,7 +130,7 @@ function Run({ session }: { session: Session }) {
                 {state.checks.map((check) => (
                   <li key={`${check.suite}-${check.rule_id}`} className="flex items-center justify-between gap-2 px-3 py-1.5">
                     <span className="min-w-0 truncate text-sm" title={check.note ?? check.title}>
-                      {check.title}
+                      <Prose text={check.title} />
                     </span>
                     <OutcomeTag outcome={check.outcome} />
                   </li>

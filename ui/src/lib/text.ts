@@ -13,6 +13,21 @@ export function reveal(text: string): string {
   );
 }
 
+export type Span = { text: string; code: boolean };
+
+/** Balanced single backticks become code spans. Everything else stays as written. */
+export function inlineCode(text: string): Span[] {
+  const spans: Span[] = [];
+  let at = 0;
+  for (const match of text.matchAll(/(?<!`)`([^`\n]+)`(?!`)/g)) {
+    if (match.index > at) spans.push({ text: text.slice(at, match.index), code: false });
+    spans.push({ text: match[1] ?? "", code: true });
+    at = match.index + match[0].length;
+  }
+  if (at < text.length) spans.push({ text: text.slice(at), code: false });
+  return spans;
+}
+
 export function clip(text: string, max: number): { text: string; clipped: boolean } {
   return text.length > max ? { text: text.slice(0, max), clipped: true } : { text, clipped: false };
 }

@@ -10,9 +10,27 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "re
 import { ApiError } from "../api/client";
 import type { CheckOutcome, NodeStatus, SessionStatus, Severity, SeverityCounts } from "../api/types";
 import { isFinal, STATUS_LABEL } from "../lib/format";
+import { inlineCode, reveal } from "../lib/text";
 import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../lib/severity";
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
+
+/** A sentence from the server or a tested app: text nodes only, with `code` spans. */
+export function Prose({ text }: { text: string }) {
+  return (
+    <>
+      {inlineCode(reveal(text)).map((span, i) =>
+        span.code ? (
+          <code key={i} className="rounded-sm bg-raised px-1 font-mono text-[0.92em]">
+            {span.text}
+          </code>
+        ) : (
+          span.text
+        ),
+      )}
+    </>
+  );
+}
 
 export function Page({ children, wide }: { children: ReactNode; wide?: boolean }) {
   return <div className={cx("mx-auto w-full px-3 py-4 sm:px-5", wide ? "max-w-[1600px]" : "max-w-6xl")}>{children}</div>;
@@ -88,7 +106,7 @@ export function ErrorNote({ error, onRetry, className }: { error: unknown; onRet
         <span className="flex min-w-0 items-start gap-2">
           <WarningOctagonIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
           <span className="min-w-0 break-words">
-            {message}
+            <Prose text={message} />
             {offline && " Start the server, then try again."}
           </span>
         </span>
@@ -138,7 +156,15 @@ export function SeverityMark({ severity }: { severity: Severity }) {
   );
 }
 
-export function SeveritySummary({ counts, empty = "No findings" }: { counts: SeverityCounts; empty?: string }) {
+export function SeveritySummary({
+  counts,
+  empty = "No findings",
+  words,
+}: {
+  counts: SeverityCounts;
+  empty?: string;
+  words?: boolean;
+}) {
   if (!total(counts)) return <span className="text-sm text-ink-3">{empty}</span>;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm tabular-nums">
@@ -146,7 +172,7 @@ export function SeveritySummary({ counts, empty = "No findings" }: { counts: Sev
         <span key={s} className={cx("inline-flex items-center gap-1", SEVERITY_TEXT[s])} title={SEVERITY_LABEL[s]}>
           <SeverityMark severity={s} />
           <span className="font-semibold">{counts[s]}</span>
-          <span className="sr-only">{SEVERITY_LABEL[s]}</span>
+          <span className={words ? "" : "sr-only"}>{SEVERITY_LABEL[s].toLowerCase()}</span>
         </span>
       ))}
     </span>

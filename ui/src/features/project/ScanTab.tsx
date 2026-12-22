@@ -26,7 +26,7 @@ export function ScanTab({ projectId }: { projectId: string }) {
       {scan.isError && <ErrorNote error={scan.error} className="mb-3" />}
       {scan.isSuccess && (
         <p role="status" className="mb-3 text-sm">
-          Scan finished: <SeveritySummary counts={countSeverities(scan.data)} empty="no problems found in the source." />
+          Scan finished: <SeveritySummary words counts={countSeverities(scan.data)} empty="no problems found in the source." />
         </p>
       )}
       {findings.isPending ? (

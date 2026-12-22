@@ -9,7 +9,7 @@ import { toGrid } from "./matrix";
 import { phases } from "./phases";
 import { proofNeedles, segments } from "./proof";
 import { countSeverities } from "./severity";
-import { clip, reveal, stripAnsi } from "./text";
+import { clip, reveal, stripAnsi, inlineCode } from "./text";
 import { buildTree } from "./tree";
 import { requestMessage, responseMessage } from "./wire";
 
@@ -240,5 +240,34 @@ describe("structures", () => {
     expect(matchesExchange(exchange, "canary", "all")).toBe(false);
     expect(matchesExchange(exchange, "injection", "none")).toBe(false);
     expect(matchesExchange({ suite: "injection", response: null } as never, "", "none")).toBe(true);
+  });
+});
+
+describe("inline code", () => {
+  it("turns only balanced single backticks into code", () => {
+    expect(inlineCode("Query `host` reaches `exec`.")).toEqual([
+      { text: "Query ", code: false },
+      { text: "host", code: true },
+      { text: " reaches ", code: false },
+      { text: "exec", code: true },
+      { text: ".", code: false },
+    ]);
+    for (const plain of ["one ` alone", "``` fenced ```", "across `two\nlines`"]) {
+      expect(inlineCode(plain)).toEqual([{ text: plain, code: false }]);
+    }
+  });
+});
+
+describe("dependency layout", () => {
+  it("wraps a wide rank into rows of four at most", () => {
+    const node = (id: string) => ({ id, kind: "file" as const, label: id, status: "real" as const, file: null, note: null });
+    const leaves = Array.from({ length: 10 }, (_, i) => `f${i}`);
+    const { nodes } = layoutGraph({
+      nodes: [node("root"), ...leaves.map(node)],
+      edges: leaves.map((to) => ({ from: "root", to, kind: "imports" })),
+    });
+    const perRow = new Map<number, number>();
+    for (const placed of nodes) perRow.set(placed.y, (perRow.get(placed.y) ?? 0) + 1);
+    expect(Math.max(...perRow.values())).toBeLessThanOrEqual(4);
   });
 });

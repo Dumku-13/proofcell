@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { CheckOutcome, CheckResult } from "../../api/types";
-import { cx, Empty, OUTCOME, OutcomeTag, Panel } from "../../components/ui";
+import { cx, Empty, OUTCOME, OutcomeTag, Panel, Prose } from "../../components/ui";
 import { countOutcomes, OUTCOME_ORDER, sortChecks } from "../../lib/checks";
 import { suiteLabel } from "../../lib/format";
 
@@ -61,9 +61,9 @@ export function Checks({ checks }: { checks: CheckResult[] }) {
                     <OutcomeTag outcome={check.outcome} />
                   </td>
                   <td>
-                    <span className="block">{check.title}</span>
+                    <span className="block"><Prose text={check.title} /></span>
                     <span className="block font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">{check.rule_id}</span>
-                    {check.note && <span className="mt-0.5 block text-sm text-ink-2 [overflow-wrap:anywhere]">{check.note}</span>}
+                    {check.note && <span className="mt-0.5 block text-sm text-ink-2 [overflow-wrap:anywhere]"><Prose text={check.note} /></span>}
                   </td>
                   <td className="hidden whitespace-nowrap text-ink-2 md:table-cell">{suiteLabel(check.suite)}</td>
                   <td className="hidden text-right tabular-nums sm:table-cell">{check.requests}</td>
