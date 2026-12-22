@@ -809,7 +809,10 @@ async fn findings(
     State(s): State<Shared>,
     Query(q): Query<Scope>,
 ) -> ApiResult<Json<Vec<Finding>>> {
-    Ok(Json(s.store.findings(q.project, q.session).await?))
+    Ok(Json(match q.session {
+        Some(session) => s.store.findings(q.project, Some(session)).await?,
+        None => s.store.open_findings(q.project).await?,
+    }))
 }
 
 async fn replay(
@@ -883,8 +886,8 @@ async fn kill(State(s): State<Shared>, Json(body): Json<Kill>) -> ApiResult<Json
             s.engine.cleanup_orphans().await?;
         }
     } else {
+        s.guard.release_kill_switch().map_err(anyhow::Error::from)?;
         s.store.set(KILL_SETTING, "off").await?;
-        s.guard.release_kill_switch();
     }
     Ok(Json(json!({ "kill_switch": s.guard.is_killed() })))
 }

@@ -406,6 +406,16 @@ async fn kill_switch_stops_runs_blocks_new_ones_and_survives_restart() {
     assert!(again.guard.is_killed(), "still engaged after a restart");
 
     let audit = app.json("GET", "/api/audit", None).await;
+    for action in ["kill_switch.engage", "sandbox.create"] {
+        assert!(
+            audit
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["action"] == action),
+            "{action}"
+        );
+    }
     assert!(
         audit
             .as_array()

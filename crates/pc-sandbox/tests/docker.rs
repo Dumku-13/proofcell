@@ -477,7 +477,7 @@ async fn the_app_is_isolated_and_hardened() {
         refused,
         Err(TargetError::Refused(GuardError::Killed))
     ));
-    run.guard.release_kill_switch();
+    run.guard.release_kill_switch().unwrap();
     assert_eq!(get(&run.sandbox, "/debug").await.status, 200);
     run.guard.close(&run.id);
     let refused = run.sandbox.send(&request("GET", "/debug", &[], None)).await;
