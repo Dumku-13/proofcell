@@ -542,44 +542,42 @@ async fn other_sites_and_other_files_stay_out() {
 }
 
 #[tokio::test]
-async fn the_api_needs_the_token_and_the_start_link_sets_it() {
+async fn the_api_needs_the_token_and_the_start_link_sets_a_cookie() {
     let app = App::new().await;
-    let get = |uri: String, cookie: Option<String>| {
-        let mut r = Request::builder().uri(uri).header("host", "127.0.0.1:7878");
+    let get = |host: &str, uri: String, cookie: Option<String>| {
+        let mut r = Request::builder()
+            .uri(uri)
+            .header("host", format!("{host}:7878"));
         if let Some(c) = cookie {
             r = r.header("cookie", c);
         }
         app.router.clone().oneshot(r.body(Body::empty()).unwrap())
     };
+    let own = "proofcell.localhost";
     let api = "/api/projects".to_owned();
-    assert_eq!(
-        get(api.clone(), None).await.unwrap().status(),
-        StatusCode::UNAUTHORIZED
-    );
-    let wrong = Some("proofcell_7878=nope".to_owned());
-    assert_eq!(
-        get(api.clone(), wrong).await.unwrap().status(),
-        StatusCode::UNAUTHORIZED
-    );
-    // The token in an API address is not enough: addresses end up in logs.
-    let in_url = format!("{api}?token={}", app.state.token);
-    assert_eq!(
-        get(in_url, None).await.unwrap().status(),
-        StatusCode::UNAUTHORIZED
-    );
+    let token = &app.state.token;
+    // Neither a guess, nor the token as a cookie, nor the token in an API address will do.
+    for (uri, cookie) in [
+        (api.clone(), None),
+        (api.clone(), Some("proofcell=nope".to_owned())),
+        (api.clone(), Some(format!("proofcell={token}"))),
+        (format!("{api}?token={token}"), None),
+    ] {
+        let response = get(own, uri, cookie).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
 
-    let response = get(format!("//evil.test/?token={}", app.state.token), None)
+    let response = get("127.0.0.1", format!("/?token={token}"), None)
         .await
         .unwrap();
-    assert_eq!(
-        response.headers()["location"],
-        "/evil.test/",
-        "never leaves this server"
+    assert!(
+        !response.headers().contains_key("set-cookie"),
+        "other local apps would see it"
     );
-    let response = get(format!("/?token={}", app.state.token), None)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let to = response.headers()["location"].to_str().unwrap();
+    assert!(to.starts_with("http://proofcell.localhost:7878/"));
+
+    let response = get(own, format!("/?token={token}"), None).await.unwrap();
     assert_eq!(response.headers()["location"], "/");
     let cookie = response.headers()["set-cookie"]
         .to_str()
@@ -588,7 +586,7 @@ async fn the_api_needs_the_token_and_the_start_link_sets_it() {
     assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
     let cookie = cookie.split(';').next().unwrap().to_owned();
     assert_eq!(
-        get(api, Some(cookie)).await.unwrap().status(),
+        get(own, api, Some(cookie)).await.unwrap().status(),
         StatusCode::OK
     );
 }

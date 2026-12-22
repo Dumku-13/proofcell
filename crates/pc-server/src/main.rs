@@ -63,15 +63,15 @@ async fn main() -> Result<()> {
     if ui.is_none() {
         tracing::warn!("No built UI found. Run `pnpm build` in ui/, or use the API only.");
     }
-    println!(
-        "\nProofcell is ready. Open this link:\n\n  http://127.0.0.1:{}/?token={}\n",
-        args.port, state.token
+    let link = format!(
+        "http://{}:{}/?token={}",
+        api::UI_HOST,
+        args.port,
+        state.token
     );
+    println!("\nProofcell is ready. Open this link:\n\n  {link}\n");
     if open {
-        open_browser(&format!(
-            "http://127.0.0.1:{}/?token={}",
-            args.port, state.token
-        ));
+        open_browser(&link);
     }
     let app = api::router(state.clone(), ui);
     tokio::select! {

@@ -24,6 +24,9 @@ use std::time::Duration;
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
+/// Browsers resolve every name below `localhost` to this machine.
+pub const UI_HOST: &str = "proofcell.localhost";
+
 pub struct ApiError(StatusCode, String);
 type ApiResult<T> = Result<T, ApiError>;
 
@@ -92,7 +95,7 @@ pub fn router(state: Shared, ui: Option<PathBuf>) -> Router {
 /// `Origin` or `Sec-Fetch-Site`. Opening the UI from a link elsewhere is fine.
 fn is_ours(request: &Request, port: u16) -> bool {
     let ours = |host: &str| {
-        ["127.0.0.1", "localhost", "[::1]"]
+        ["127.0.0.1", "localhost", "[::1]", UI_HOST]
             .iter()
             .any(|h| host == format!("{h}:{port}"))
     };
@@ -118,19 +121,18 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// The cookie of the browser that opened the start link, or a bearer token for scripts.
-fn knows_token(headers: &HeaderMap, state: &Shared) -> bool {
+fn is_known(headers: &HeaderMap, state: &Shared) -> bool {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    let name = format!("proofcell_{}=", state.port);
-    let cookie = headers
+    let mut cookies = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split("; "))
-        .find_map(|c| c.strip_prefix(&name));
-    bearer.or(cookie).is_some_and(|t| same(t, &state.token))
+        .filter_map(|c| c.strip_prefix("proofcell="));
+    bearer.is_some_and(|t| same(t, &state.token)) || cookies.any(|c| same(c, &state.cookie))
 }
 
 #[derive(Deserialize)]
@@ -150,22 +152,25 @@ async fn protect(State(state): State<Shared>, request: Request, next: Next) -> R
         && let Ok(Query(login)) = Query::<Login>::try_from_uri(request.uri())
         && same(&login.token, &state.token)
     {
-        // Back to the same page without the token, so it stays out of the history.
+        // Browsers share cookies between all ports of a host, so on `localhost` every other
+        // local app would see ours. A host name of our own keeps it private.
+        let own_host = format!("{UI_HOST}:{}", state.port);
+        if request
+            .headers()
+            .get(header::HOST)
+            .is_none_or(|h| h != own_host.as_str())
+        {
+            return Redirect::to(&format!("http://{own_host}/?token={}", login.token))
+                .into_response();
+        }
+        // Back to the start without the token, so it stays out of the history.
         let cookie = format!(
-            "proofcell_{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000",
-            state.port, state.token
+            "proofcell={}; HttpOnly; SameSite=Strict; Path=/",
+            state.cookie
         );
-        let to = format!("/{}", request.uri().path().trim_start_matches('/'));
-        return (
-            [
-                (header::SET_COOKIE, cookie),
-                (header::REFERRER_POLICY, "no-referrer".into()),
-            ],
-            Redirect::to(&to),
-        )
-            .into_response();
+        return ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response();
     }
-    if is_api(&request) && !knows_token(request.headers(), &state) {
+    if is_api(&request) && !is_known(request.headers(), &state) {
         let message = "Open Proofcell with the link it printed when it started";
         return ApiError(StatusCode::UNAUTHORIZED, message.into()).into_response();
     }
