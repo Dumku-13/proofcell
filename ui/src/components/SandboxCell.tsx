@@ -46,7 +46,9 @@ export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null;
         </div>
         {!measured && (
           <p className="border-b border-line px-2.5 py-1.5 text-sm text-ink-3">
-            Isolation and limits are checked once the containers exist.
+            {sandbox.state === "destroyed" || sandbox.state === "failed"
+              ? "It was removed before its isolation and limits could be read."
+              : "Isolation and limits are checked once the containers exist."}
           </p>
         )}
         <p
