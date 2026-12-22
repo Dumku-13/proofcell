@@ -74,7 +74,7 @@ pub struct BuildPlan {
 // BuildPlan is defined in pc-core so pc-sandbox does not depend on pc-analyzer.
 
 // pc-sandbox (owner: engine)
-pub struct SandboxSpec { pub id: String, pub root: PathBuf, pub config: ProjectConfig, pub plan: BuildPlan }
+pub struct SandboxSpec { pub id: String, pub instance: String, pub root: PathBuf, pub config: ProjectConfig, pub plan: BuildPlan }
 pub struct Sandbox;                                   // implements pc_core::Target
 impl Sandbox {
     pub async fn start(spec: SandboxSpec, guard: Guard, sink: Arc<dyn EventSink>) -> anyhow::Result<Sandbox>;
@@ -83,7 +83,7 @@ impl Sandbox {
 /// Never gated by the guard. The server always calls it, also after a dropped `start`.
 pub async fn destroy(id: &str) -> anyhow::Result<()>;
 pub async fn docker_version() -> Option<String>;
-pub async fn cleanup_orphans() -> anyhow::Result<usize>; // everything with our label
+pub async fn cleanup_orphans(instance: &str) -> anyhow::Result<usize>; // only this instance's sandboxes
 
 // pc-scanners (owner: scanners)
 pub struct DynamicContext<'a> {
@@ -115,7 +115,8 @@ to the session's files. Cancelling drops the future, so nothing may rely on runn
   on that network. The host talks to it over attached stdin/stdout, one JSON object per line. Its
   upstream is fixed to the app container, so a request can never reach anything else. It also runs the
   callback listener.
-- Every container and network has the labels `proofcell=1` and `proofcell.sandbox=<id>`; images have `proofcell=1`.
+- Every container and network has the labels `proofcell=1` and `proofcell.sandbox=<id>` and
+  `proofcell.instance=<data folder hash>`; images have `proofcell=1`.
 
 ## Fixtures
 

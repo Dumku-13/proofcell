@@ -58,7 +58,10 @@ async fn main() -> Result<()> {
 
     let open = args.open;
     let data = std::path::absolute(&args.data)?;
-    let state = AppState::new(data, args.port, Arc::new(RealEngine)).await?;
+    // The data folder identifies an installation. It survives restarts, so what a crash
+    // left behind is found again.
+    let instance = pc_core::Finding::fingerprint_of(&[&data.to_string_lossy()]);
+    let state = AppState::new(data, args.port, Arc::new(RealEngine { instance })).await?;
     let sweep = state.clone();
     tokio::spawn(async move {
         if sweep.engine.docker_version().await.is_none() {

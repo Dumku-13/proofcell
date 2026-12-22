@@ -1,7 +1,7 @@
 //! Disposable databases next to the app, on the same internal network, with fake
 //! credentials and data held in memory.
 
-use crate::docker::{self, ContainerSpec};
+use crate::docker::{self, ContainerSpec, Owner};
 use anyhow::{Context, Result, ensure};
 use bollard::Docker;
 use bollard::query_parameters::UploadToContainerOptionsBuilder;
@@ -130,14 +130,14 @@ pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>)
 /// Creates the container and puts the seed file where its entrypoint looks.
 pub(crate) async fn create(
     docker: &Docker,
-    id: &str,
+    owner: Owner<'_>,
     network: &str,
     spec: &ServiceSpec,
     root: &Path,
     lifetime: Duration,
 ) -> Result<String> {
     let service = definition(spec.kind);
-    let name = format!("proofcell-{id}-{}", service.role);
+    let name = format!("proofcell-{}-{}", owner.sandbox, service.role);
     let entrypoint = [
         "timeout",
         "-s",
@@ -149,7 +149,7 @@ pub(crate) async fn create(
     .to_vec();
     docker::create(
         docker,
-        id,
+        owner,
         ContainerSpec {
             name: name.clone(),
             image: service.image.to_owned(),

@@ -19,16 +19,25 @@ use std::time::Duration;
 
 pub(crate) const LABEL: &str = "proofcell";
 pub(crate) const SANDBOX_LABEL: &str = "proofcell.sandbox";
+/// Which Proofcell created it, so that two on one machine leave each other alone.
+pub(crate) const INSTANCE_LABEL: &str = "proofcell.instance";
 pub(crate) const NODE_IMAGE: &str = "node:24-slim";
 
 pub(crate) fn connect() -> Result<Docker> {
     Docker::connect_with_local_defaults().context("cannot reach Docker; is Docker Desktop running?")
 }
 
-pub(crate) fn labels(id: &str) -> HashMap<String, String> {
+#[derive(Clone, Copy)]
+pub(crate) struct Owner<'a> {
+    pub sandbox: &'a str,
+    pub instance: &'a str,
+}
+
+fn labels(owner: Owner<'_>) -> HashMap<String, String> {
     HashMap::from([
         (LABEL.to_owned(), "1".to_owned()),
-        (SANDBOX_LABEL.to_owned(), id.to_owned()),
+        (SANDBOX_LABEL.to_owned(), owner.sandbox.to_owned()),
+        (INSTANCE_LABEL.to_owned(), owner.instance.to_owned()),
     ])
 }
 
@@ -56,7 +65,7 @@ pub(crate) async fn ensure_image(docker: &Docker, image: &str, sink: &dyn EventS
     Ok(())
 }
 
-pub(crate) async fn create_network(docker: &Docker, name: &str, id: &str) -> Result<()> {
+pub(crate) async fn create_network(docker: &Docker, name: &str, owner: Owner<'_>) -> Result<()> {
     docker
         .create_network(NetworkCreateRequest {
             name: name.to_owned(),
@@ -64,7 +73,7 @@ pub(crate) async fn create_network(docker: &Docker, name: &str, id: &str) -> Res
             // No route to the internet, the LAN or the host.
             internal: Some(true),
             enable_ipv6: Some(false),
-            labels: Some(labels(id)),
+            labels: Some(labels(owner)),
             ..Default::default()
         })
         .await
@@ -96,7 +105,7 @@ pub(crate) struct ContainerSpec {
     pub keep_logs: bool,
 }
 
-pub(crate) async fn create(docker: &Docker, id: &str, spec: ContainerSpec) -> Result<()> {
+pub(crate) async fn create(docker: &Docker, owner: Owner<'_>, spec: ContainerSpec) -> Result<()> {
     let log_config = if spec.keep_logs {
         HostConfigLogConfig {
             typ: Some("json-file".to_owned()),
@@ -143,7 +152,7 @@ pub(crate) async fn create(docker: &Docker, id: &str, spec: ContainerSpec) -> Re
         env: Some(spec.env),
         user: spec.user,
         working_dir: spec.working_dir,
-        labels: Some(labels(id)),
+        labels: Some(labels(owner)),
         open_stdin: Some(spec.stdin),
         attach_stdin: Some(spec.stdin),
         attach_stdout: Some(spec.stdin),
@@ -206,9 +215,8 @@ pub(crate) async fn last_log_lines(docker: &Docker, name: &str, count: u32) -> S
 /// Removes our containers and networks matching the label filter. Returns how many
 /// were removed in total. Repeats until two passes in a row find nothing, because a
 /// create request that was abandoned half way can still complete.
-pub(crate) async fn remove_labelled(docker: &Docker, sandbox: Option<&str>) -> Result<usize> {
-    let mut wanted = vec![format!("{LABEL}=1")];
-    wanted.extend(sandbox.map(|id| format!("{SANDBOX_LABEL}={id}")));
+pub(crate) async fn remove_labelled(docker: &Docker, label: &str, value: &str) -> Result<usize> {
+    let wanted = vec![format!("{LABEL}=1"), format!("{label}={value}")];
     let filters = HashMap::from([("label".to_owned(), wanted)]);
 
     let mut removed = 0;

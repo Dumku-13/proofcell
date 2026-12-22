@@ -13,7 +13,7 @@ mod watch;
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use bollard::Docker;
-use docker::{ContainerSpec, NODE_IMAGE};
+use docker::{ContainerSpec, NODE_IMAGE, Owner};
 use gateway::{Gateway, lock};
 use pc_core::{
     BuildPlan, Callback, Canary, CanaryKind, EventKind, EventSink, Guard, HttpRequest,
@@ -38,6 +38,8 @@ const MIB: i64 = 1024 * 1024;
 
 pub struct SandboxSpec {
     pub id: String,
+    /// Which Proofcell this belongs to; `cleanup_orphans` removes only its own.
+    pub instance: String,
     pub root: PathBuf,
     pub config: ProjectConfig,
     pub plan: BuildPlan,
@@ -138,6 +140,11 @@ impl Sandbox {
         limits: Limits,
     ) -> Result<Sandbox> {
         ensure!(valid_id(&spec.id), "invalid sandbox id {:?}", spec.id);
+        ensure!(
+            valid_id(&spec.instance),
+            "invalid instance {:?}",
+            spec.instance
+        );
         let id = spec.id.clone();
         guard.open(&id)?;
         let mut scope = Scope {
@@ -302,14 +309,18 @@ async fn launch(
     publish(id, sink, info);
 
     let network = format!("proofcell-{id}");
-    docker::create_network(&docker, &network, id).await?;
+    let owner = Owner {
+        sandbox: id,
+        instance: &spec.instance,
+    };
+    docker::create_network(&docker, &network, owner).await?;
     let lifetime = limits.lifetime.as_secs().to_string();
     let port = spec.config.port.unwrap_or(3000);
 
     let gateway_name = format!("proofcell-{id}-gateway");
     docker::create(
         &docker,
-        id,
+        owner,
         ContainerSpec {
             name: gateway_name.clone(),
             image: NODE_IMAGE.to_owned(),
@@ -350,8 +361,15 @@ async fn launch(
         guard.check(id, "sandbox.start")?;
         let definition = services::definition(service.kind);
         sink.log("system", &format!("starting {}", definition.role));
-        let name =
-            services::create(&docker, id, &network, service, &spec.root, limits.lifetime).await?;
+        let name = services::create(
+            &docker,
+            owner,
+            &network,
+            service,
+            &spec.root,
+            limits.lifetime,
+        )
+        .await?;
         docker::start(&docker, &name).await?;
         wait_for(
             &docker,
@@ -403,7 +421,7 @@ async fn launch(
     let app = format!("proofcell-{id}-app");
     docker::create(
         &docker,
-        id,
+        owner,
         ContainerSpec {
             name: app.clone(),
             image: tag.clone(),
@@ -532,7 +550,7 @@ pub async fn destroy(id: &str) -> Result<()> {
         return Ok(());
     }
     let docker = docker::connect()?;
-    docker::remove_labelled(&docker, Some(id)).await?;
+    docker::remove_labelled(&docker, docker::SANDBOX_LABEL, id).await?;
     let live = lock(&LIVE).remove(id);
     if let Some((sink, mut info)) = live {
         info.state = SandboxState::Destroyed;
@@ -550,13 +568,12 @@ pub async fn docker_version() -> Option<String> {
         .version
 }
 
-/// Removes every sandbox left behind, for example by a crash. Built images are kept
-/// as a cache.
-pub async fn cleanup_orphans() -> Result<usize> {
+/// Removes every sandbox this instance left behind, for example by a crash. Built images
+/// are kept as a cache.
+pub async fn cleanup_orphans(instance: &str) -> Result<usize> {
+    ensure!(valid_id(instance), "invalid instance {instance:?}");
     let docker = docker::connect()?;
-    let removed = docker::remove_labelled(&docker, None).await?;
-    lock(&LIVE).clear();
-    Ok(removed)
+    docker::remove_labelled(&docker, docker::INSTANCE_LABEL, instance).await
 }
 
 #[cfg(test)]

@@ -57,6 +57,8 @@ fn spec(id: &str, root: &Path, endpoint: &str) -> SandboxSpec {
         .unwrap_or_else(|| panic!("no {endpoint}"));
     SandboxSpec {
         id: id.to_owned(),
+        // An instance of its own per sandbox, so tests can run side by side.
+        instance: id.to_owned(),
         root: root.to_owned(),
         config: pc_analyzer::load_config(root).unwrap(),
         plan: pc_analyzer::plan(root, endpoint).unwrap(),
@@ -753,7 +755,13 @@ async fn orphans_are_removed_and_nothing_else() {
     // As after a crash: the handle is gone, the containers are not.
     std::mem::forget(run.sandbox);
     assert!(!labelled(&id).await.is_empty());
-    let removed = cleanup_orphans().await.unwrap();
+    let other = start(&fixture("vuln-express"), "GET /debug").await;
+    let removed = cleanup_orphans(&id).await.unwrap();
+    assert!(
+        !labelled(&other.id).await.is_empty(),
+        "belongs to another instance"
+    );
+    destroy(&other.id).await.unwrap();
     assert!(removed >= 3, "{removed}");
     assert_eq!(labelled(&id).await, Vec::<String>::new());
     assert_eq!(others().await, before);
