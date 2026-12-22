@@ -15,11 +15,12 @@ Requests with a foreign `Host` or `Origin` are refused with 403, and bodies must
 |---|---|---|
 | GET `/api/health` | | `{ ok, version, docker: bool, docker_version: string\|null, kill_switch: bool }` |
 | GET `/api/stats` | | `{ projects, sessions, findings: SeverityCounts, recent_sessions: Session[] }` |
-| GET `/api/fs?path=` | | `{ path, parent: string\|null, dirs: { name, path, is_project: bool }[] }` for the folder picker; no `path` means the home folder |
+| GET `/api/fs?path=` | | `{ path, parent: string\|null, roots: string[], dirs: { name, path, is_project: bool }[] }` for the folder picker; no `path` means the home folder; `roots` are drives |
 | GET `/api/projects` | | `Project[]` |
 | POST `/api/projects` | `{ path, name? }` | `Project` (copies the folder, analyzes it) |
 | GET `/api/projects/{id}` | | `Project` |
 | DELETE `/api/projects/{id}` | | `204` (removes our copy and results, never the original) |
+| POST `/api/projects/{id}/sync` | | `Project`. Copies the original folder again, so a fix can be tested and compared (409 while a run is active) |
 | GET `/api/projects/{id}/tree` | | `{ path, dir: bool, size }[]` |
 | GET `/api/projects/{id}/file?path=` | | `{ path, content }` |
 | GET `/api/projects/{id}/config` | | `ProjectConfig` |
@@ -42,6 +43,7 @@ Requests with a foreign `Host` or `Origin` are refused with 403, and bodies must
 
 `endpoint` query values are URL-encoded `Endpoint.id` (`"GET /users/:id"`).
 
+The `status` event for `analyzing` also carries `endpoint`, and a final one carries `error`.
 Session status goes `queued → analyzing → building → running → testing → cleaning →
 completed | failed | cancelled`. In production the server also serves `ui/dist` at `/`. In
 development Vite proxies `/api` to 7878 (and must rewrite `Origin`).
@@ -94,6 +96,9 @@ pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<Vec<Finding>>
 /// Judges a replay: does this response still show the problem?
 pub fn reproduces(finding: &Finding, response: &HttpResponse) -> Option<bool>;
 ```
+
+A `CheckResult.rule_id` equals the `rule_id` of the findings it can produce, or is a dotted prefix
+of it (`sqli` for `sqli.error-based`), so a comparison of two runs knows which check vouches for a fix.
 
 `run_dynamic` emits `request`, `response`, `check`, `matrix` and `finding` events itself, and stops
 when a send returns `TargetError::Refused`. The server emits findings of the static suite, filtered

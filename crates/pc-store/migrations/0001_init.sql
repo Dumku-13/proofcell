@@ -4,7 +4,9 @@ CREATE TABLE projects (
     source_path    TEXT NOT NULL,
     workspace_path TEXT NOT NULL,
     created_at     TEXT NOT NULL,
-    endpoint_count INTEGER NOT NULL
+    endpoint_count INTEGER NOT NULL,
+    -- JSON array of strings.
+    notes          TEXT NOT NULL
 ) STRICT;
 
 -- `data` columns hold the pc-core type as JSON; the other columns exist to filter and sort.

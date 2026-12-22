@@ -1,0 +1,486 @@
+//! The life of one session: analyze, build, test, tear down. Whatever happens in
+//! between, the sandbox is destroyed and the session reaches a final status.
+
+use crate::engine::{DynamicRun, SandboxRequest};
+use crate::state::{ActiveRun, Shared};
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::Utc;
+use pc_core::{
+    CheckOutcome, CheckResult, EventKind, EventSink, Finding, HttpRequest, HttpResponse, Project,
+    Session, SessionEvent, SessionStatus, SeverityCounts, Suite,
+};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+const MAX_LOG_LINES: u32 = 5_000;
+const MAX_LOG_CHARS: usize = 4_000;
+/// Findings keep full evidence; the event log keeps enough to read along.
+const MAX_EVENT_BODY: usize = 16 * 1024;
+
+/// Numbers events and hands them to the writer task.
+struct SessionSink {
+    session_id: Uuid,
+    log_lines: AtomicU32,
+    inner: Mutex<Queue>,
+}
+
+struct Queue {
+    last_seq: u64,
+    counts: SeverityCounts,
+    /// `None` once the session is over; later events are dropped.
+    sender: Option<mpsc::UnboundedSender<SessionEvent>>,
+}
+
+impl SessionSink {
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn push(&self, kind: EventKind, data: Value) {
+        // Number and queue under one lock, so events are stored in order.
+        let mut queue = self.queue();
+        queue.last_seq += 1;
+        if kind == EventKind::Finding
+            && let Ok(severity) = serde_json::from_value(data["severity"].clone())
+        {
+            queue.counts.add(severity);
+        }
+        let event = SessionEvent {
+            seq: queue.last_seq,
+            session_id: self.session_id,
+            ts: Utc::now(),
+            kind,
+            data,
+        };
+        if let Some(sender) = &queue.sender {
+            let _ = sender.send(event);
+        }
+    }
+}
+
+fn clip(text: &str, max: usize) -> Option<&str> {
+    (text.len() > max).then(|| &text[..text.floor_char_boundary(max)])
+}
+
+impl EventSink for SessionSink {
+    fn emit(&self, kind: EventKind, mut data: Value) {
+        match kind {
+            EventKind::Log => {
+                match self.log_lines.fetch_add(1, Ordering::Relaxed) {
+                    n if n < MAX_LOG_LINES => {}
+                    MAX_LOG_LINES => {
+                        let line = format!("Log cut after {MAX_LOG_LINES} lines");
+                        return self.push(kind, json!({ "stream": "system", "line": line }));
+                    }
+                    _ => return,
+                }
+                if let Some(cut) = data["line"].as_str().and_then(|l| clip(l, MAX_LOG_CHARS)) {
+                    data["line"] = format!("{cut}…").into();
+                }
+            }
+            EventKind::Response => {
+                let body = data["response"]["body"].as_str();
+                if let Some(cut) = body
+                    .and_then(|b| clip(b, MAX_EVENT_BODY))
+                    .map(str::to_owned)
+                {
+                    data["response"]["body"] = cut.into();
+                    data["response"]["truncated"] = true.into();
+                }
+            }
+            _ => {}
+        }
+        self.push(kind, data);
+    }
+}
+
+/// Stores events in batches, and findings in their own table as they arrive, so a
+/// cancelled run keeps what it already proved.
+async fn write_events(
+    state: Shared,
+    mut queue: mpsc::UnboundedReceiver<SessionEvent>,
+    stored: watch::Sender<u64>,
+) {
+    let mut batch = Vec::new();
+    while queue.recv_many(&mut batch, 256).await > 0 {
+        let findings: Vec<Finding> = batch
+            .iter()
+            .filter(|e| e.kind == EventKind::Finding)
+            .filter_map(|e| serde_json::from_value(e.data.clone()).ok())
+            .collect();
+        if let Err(e) = state.store.add_findings(&findings).await {
+            tracing::error!("could not store findings: {e:#}");
+        }
+        if let Err(e) = state.store.add_events(&batch).await {
+            tracing::error!("could not store events: {e:#}");
+        }
+        if let Some(last) = batch.last() {
+            stored.send_replace(last.seq);
+        }
+        batch.clear();
+    }
+}
+
+/// Queues a session and returns at once.
+pub async fn start(state: &Shared, session: Session, project: Project) -> Result<()> {
+    state.store.save_session(&session).await?;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (stored_tx, stored) = watch::channel(0);
+    let cancel = CancellationToken::new();
+    state.add_run(
+        session.id,
+        ActiveRun {
+            project_id: project.id,
+            cancel: cancel.clone(),
+            stored,
+        },
+    );
+    let sink = Arc::new(SessionSink {
+        session_id: session.id,
+        log_lines: AtomicU32::new(0),
+        inner: Mutex::new(Queue {
+            last_seq: 0,
+            counts: SeverityCounts::default(),
+            sender: Some(tx),
+        }),
+    });
+    let writer = tokio::spawn(write_events(state.clone(), rx, stored_tx));
+    tokio::spawn(supervise(
+        state.clone(),
+        session,
+        project,
+        cancel,
+        sink,
+        writer,
+    ));
+    Ok(())
+}
+
+async fn supervise(
+    state: Shared,
+    mut session: Session,
+    project: Project,
+    cancel: CancellationToken,
+    sink: Arc<SessionSink>,
+    writer: tokio::task::JoinHandle<()>,
+) {
+    let id = session.id.to_string();
+    sink.push(
+        EventKind::Status,
+        json!({ "status": SessionStatus::Queued }),
+    );
+
+    let slot = tokio::select! {
+        slot = state.slots.acquire() => slot.ok(),
+        () = cancel.cancelled() => None,
+    };
+    let result = if slot.is_some() {
+        // A task of its own: a panic in analysis or a scanner must not skip cleanup.
+        let mut work = tokio::spawn(work(state.clone(), session.clone(), project, sink.clone()));
+        let result = tokio::select! {
+            done = &mut work => done.unwrap_or_else(|e| Err(anyhow!("internal error: {e}"))),
+            () = cancel.cancelled() => Err(anyhow!("cancelled")),
+            () = tokio::time::sleep(state.run_timeout) => {
+                Err(anyhow!("stopped after the {} minute limit", state.run_timeout.as_secs() / 60))
+            }
+        };
+        if !work.is_finished() {
+            work.abort();
+            // Wait until it is really gone, or it could still create containers after cleanup.
+            let _ = work.await;
+        }
+        set_status(
+            &state,
+            &mut session,
+            &sink,
+            SessionStatus::Cleaning,
+            json!({}),
+        )
+        .await;
+        match destroy(&state, &id).await {
+            Ok(()) => result,
+            Err(e) => {
+                sink.emit(EventKind::Error, json!({ "message": format!("{e:#}") }));
+                result.and(Err(e))
+            }
+        }
+    } else {
+        Err(anyhow!("cancelled"))
+    };
+    drop(slot);
+
+    session.finished_at = Some(Utc::now());
+    let status = match result {
+        _ if cancel.is_cancelled() => {
+            session.error = state
+                .guard
+                .is_killed()
+                .then(|| "Stopped by the kill switch".into());
+            SessionStatus::Cancelled
+        }
+        Ok(()) => SessionStatus::Completed,
+        Err(e) => {
+            session.error = Some(format!("{e:#}"));
+            SessionStatus::Failed
+        }
+    };
+    session.status = status;
+    session.counts = sink.queue().counts;
+    // Saved before the final event goes out: clients reload the session when they see it.
+    if let Err(e) = state.store.save_session(&session).await {
+        tracing::error!("could not store session {id}: {e:#}");
+    }
+    sink.push(
+        EventKind::Status,
+        json!({ "status": status, "error": session.error }),
+    );
+    // Close the queue even if some task still holds the sink, then wait for the rest.
+    sink.queue().sender = None;
+    let _ = writer.await;
+    state.remove_run(session.id);
+}
+
+async fn destroy(state: &Shared, id: &str) -> Result<()> {
+    state.guard.close(id);
+    let mut last = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        match state.engine.destroy(id).await {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("unknown"))).context("the sandbox could not be removed")
+}
+
+async fn set_status(
+    state: &Shared,
+    session: &mut Session,
+    sink: &SessionSink,
+    status: SessionStatus,
+    mut data: Value,
+) {
+    session.status = status;
+    if let Err(e) = state.store.save_session(session).await {
+        tracing::error!("could not store session: {e:#}");
+    }
+    data["status"] = json!(status);
+    sink.push(EventKind::Status, data);
+}
+
+async fn work(
+    state: Shared,
+    mut session: Session,
+    project: Project,
+    sink: Arc<SessionSink>,
+) -> Result<()> {
+    let root = PathBuf::from(&project.workspace_path);
+    let endpoint = state
+        .endpoints(&project)
+        .await?
+        .iter()
+        .find(|e| e.id == session.endpoint_id)
+        .cloned()
+        .with_context(|| format!("{} is no longer in this project", session.endpoint_id))?;
+    let about = json!({ "endpoint": endpoint });
+    set_status(&state, &mut session, &sink, SessionStatus::Analyzing, about).await;
+
+    let (engine, dir, ep) = (state.engine.clone(), root.clone(), endpoint.clone());
+    let (graph, config, plan) = tokio::task::spawn_blocking(move || {
+        anyhow::Ok((
+            engine.trace(&dir, &ep)?,
+            engine.config(&dir)?,
+            engine.plan(&dir, &ep)?,
+        ))
+    })
+    .await??;
+    sink.emit(EventKind::Graph, serde_json::to_value(&graph)?);
+
+    if session.suites.contains(&Suite::Static) {
+        scan_files(&state, &session, &sink, &root, &endpoint.id, &graph).await?;
+    }
+    let dynamic: Vec<Suite> = session
+        .suites
+        .iter()
+        .copied()
+        .filter(|s| *s != Suite::Static)
+        .collect();
+    if dynamic.is_empty() {
+        return Ok(());
+    }
+    if state.engine.docker_version().await.is_none() {
+        bail!("Docker is not running. Start Docker Desktop and run this again.");
+    }
+
+    set_status(
+        &state,
+        &mut session,
+        &sink,
+        SessionStatus::Building,
+        json!({}),
+    )
+    .await;
+    let request = SandboxRequest {
+        id: session.id.to_string(),
+        root,
+        config: config.clone(),
+        plan,
+    };
+    let target = state
+        .engine
+        .start(request, state.guard.clone(), sink.clone())
+        .await?;
+    set_status(
+        &state,
+        &mut session,
+        &sink,
+        SessionStatus::Running,
+        json!({}),
+    )
+    .await;
+    set_status(
+        &state,
+        &mut session,
+        &sink,
+        SessionStatus::Testing,
+        json!({}),
+    )
+    .await;
+    state
+        .engine
+        .test(DynamicRun {
+            project_id: project.id,
+            session_id: session.id,
+            endpoint: &endpoint,
+            config: &config,
+            suites: &dynamic,
+            target: target.as_ref(),
+            sink: sink.as_ref(),
+        })
+        .await
+}
+
+/// The white-box suite, limited to files this endpoint uses.
+async fn scan_files(
+    state: &Shared,
+    session: &Session,
+    sink: &SessionSink,
+    root: &std::path::Path,
+    endpoint_id: &str,
+    graph: &pc_core::DependencyGraph,
+) -> Result<()> {
+    let files: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.file.as_deref())
+        .collect();
+    let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);
+    let all = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
+    let mut found = 0;
+    for mut finding in all {
+        if finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
+            finding.session_id = Some(session.id);
+            finding
+                .endpoint_id
+                .get_or_insert_with(|| endpoint_id.to_owned());
+            sink.emit(EventKind::Finding, serde_json::to_value(&finding)?);
+            found += 1;
+        }
+    }
+    let unique: std::collections::BTreeSet<_> = files.iter().collect();
+    let check = CheckResult {
+        rule_id: "static".into(),
+        title: "White-box analysis of the files this endpoint uses".into(),
+        suite: Suite::Static,
+        outcome: if found > 0 {
+            CheckOutcome::Failed
+        } else {
+            CheckOutcome::Passed
+        },
+        requests: 0,
+        note: Some(format!("{} files read, {found} findings", unique.len())),
+    };
+    sink.emit(EventKind::Check, serde_json::to_value(&check)?);
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub struct Replay {
+    pub request: HttpRequest,
+    pub response: HttpResponse,
+    pub reproduced: Option<bool>,
+}
+
+/// Sends a finding's request again to a fresh sandbox. Runs as its own task, so a
+/// client that hangs up cannot leave a sandbox behind.
+pub async fn replay(state: Shared, project: Project, finding: Finding) -> Result<Replay> {
+    let request = finding
+        .evidence
+        .request
+        .clone()
+        .context("This finding has no request to replay")?;
+    let endpoint_id = finding
+        .endpoint_id
+        .clone()
+        .context("This finding has no endpoint")?;
+    let id = Uuid::new_v4();
+    let cancel = CancellationToken::new();
+    let (_keep, stored) = watch::channel(0);
+    state.add_run(
+        id,
+        ActiveRun {
+            project_id: project.id,
+            cancel: cancel.clone(),
+            stored,
+        },
+    );
+    tokio::spawn(async move {
+        let inner = state.clone();
+        let work = async move {
+            let _slot = inner.slots.acquire().await?;
+            let root = PathBuf::from(&project.workspace_path);
+            let endpoints = inner.endpoints(&project).await?;
+            let endpoint = endpoints
+                .iter()
+                .find(|e| e.id == endpoint_id)
+                .cloned()
+                .with_context(|| format!("{endpoint_id} is no longer in this project"))?;
+            let (config, plan) = (
+                inner.engine.config(&root)?,
+                inner.engine.plan(&root, &endpoint)?,
+            );
+            let spec = SandboxRequest {
+                id: id.to_string(),
+                root,
+                config,
+                plan,
+            };
+            let sink = Arc::new(pc_core::NullSink);
+            let target = inner.engine.start(spec, inner.guard.clone(), sink).await?;
+            let response = target.send(&request).await?;
+            let reproduced = inner.engine.reproduces(&finding, &response);
+            anyhow::Ok(Replay {
+                request,
+                response,
+                reproduced,
+            })
+        };
+        let result = tokio::select! {
+            done = work => done,
+            () = cancel.cancelled() => Err(anyhow!("cancelled")),
+            () = tokio::time::sleep(state.run_timeout) => Err(anyhow!("the replay took too long")),
+        };
+        let cleaned = destroy(&state, &id.to_string()).await;
+        state.remove_run(id);
+        cleaned.and(result)
+    })
+    .await?
+}
