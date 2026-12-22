@@ -393,7 +393,13 @@ async fn scan_files(
     // Informational notes are not failures.
     let (mut found, mut problems) = (0, 0);
     for mut finding in scan.findings {
-        if finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
+        // A file can hold several routes. The scanner names the one a finding belongs to
+        // when it knows.
+        let ours = finding
+            .endpoint_id
+            .as_deref()
+            .is_none_or(|e| e == endpoint_id);
+        if ours && finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
             finding.session_id = Some(session.id);
             finding
                 .endpoint_id
