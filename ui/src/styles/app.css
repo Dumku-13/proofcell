@@ -293,6 +293,14 @@
   --xy-edge-label-background-color: var(--color-bg);
 }
 
+/* The library's credit, kept (its authors ask that of free users) and quiet. */
+.react-flow .react-flow__attribution {
+  background: transparent;
+}
+.react-flow .react-flow__attribution a {
+  color: var(--color-ink-3);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
