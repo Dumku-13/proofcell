@@ -16,7 +16,7 @@ import { Shell } from "./Shell";
 
 const notFound = () => (
   <Page>
-    <Empty title="There is no screen at this address" action={<Link to="/" className="btn">Go to overview</Link>} />
+    <Empty heading="h1" title="There is no screen at this address" action={<Link to="/" className="btn">Go to overview</Link>} />
   </Page>
 );
 

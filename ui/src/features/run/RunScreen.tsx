@@ -126,7 +126,7 @@ function Run({ session }: { session: Session }) {
             {!state.checks.length ? (
               <p className="p-3 text-sm text-ink-3">{running ? "Each check is listed here when it ends." : "No check finished."}</p>
             ) : (
-              <ul className="max-h-80 divide-y divide-line overflow-auto">
+              <ul className="divide-y divide-line">
                 {state.checks.map((check) => (
                   <li key={`${check.suite}-${check.rule_id}`} className="flex items-center justify-between gap-2 px-3 py-1.5">
                     <span className="min-w-0 text-sm [overflow-wrap:anywhere]" title={check.note ?? undefined}>
