@@ -408,7 +408,12 @@ async fn scan_files(
     // finding there proves nothing, so this can never read as a clean pass.
     let missed: Vec<String> = files
         .iter()
-        .filter(|f| !scan.files_read.iter().any(|r| r == *f))
+        // Never read at all, or read but not fully covered (the taint walk
+        // overflowed its depth or step budget partway through it): either
+        // way, the absence of a finding there proves nothing.
+        .filter(|f| {
+            !scan.files_read.iter().any(|r| r == *f) || scan.skipped.iter().any(|(s, _)| s == *f)
+        })
         .map(|f| {
             let reason = scan
                 .skipped

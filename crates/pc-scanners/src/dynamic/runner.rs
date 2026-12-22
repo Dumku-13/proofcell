@@ -125,6 +125,11 @@ pub(crate) struct Runner<'a> {
     total: u32,
     current: Option<Current>,
     findings: Vec<Finding>,
+    /// Canary values a more specific check already explained (path traversal
+    /// reading the planted file, say). The canary suite only reports a leak
+    /// no other finding already accounts for, so the same root cause is not
+    /// reported twice under two different rule ids.
+    accounted_canaries: std::collections::HashSet<String>,
 }
 
 impl<'a> Runner<'a> {
@@ -144,7 +149,19 @@ impl<'a> Runner<'a> {
             total: 0,
             current: None,
             findings: Vec::new(),
+            accounted_canaries: std::collections::HashSet::new(),
         }
+    }
+
+    /// Call when a check's own finding already explains a canary showing up
+    /// (path traversal reading the planted file, say), so the canary suite
+    /// does not also report it as an unexplained leak.
+    pub fn account_for_canary(&mut self, value: &str) {
+        self.accounted_canaries.insert(value.to_owned());
+    }
+
+    pub fn canary_is_accounted_for(&self, value: &str) -> bool {
+        self.accounted_canaries.contains(value)
     }
 
     pub fn wants(&self, suite: Suite) -> bool {

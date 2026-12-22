@@ -75,6 +75,11 @@ pub(crate) struct Engine<'t> {
     /// Files where analysis had to stop early because of `MAX_SYNTAX_DEPTH`
     /// or `MAX_STEPS`, so the scan can say they were not fully covered.
     pub overflowed: HashSet<usize>,
+    /// Counts every time a budget cut a walk short, including a second cut
+    /// in a file already in `overflowed`. A memoized result is only as good
+    /// as "this count did not move while it was computed": checking
+    /// `overflowed.len()` instead would miss a second cut in the same file.
+    pub(super) truncations: u64,
 }
 
 const REQUEST_NAMES: [&str; 2] = ["req", "request"];
@@ -150,6 +155,18 @@ impl<'t> Engine<'t> {
             syntax_depth: 0,
             steps: 0,
             overflowed: HashSet::new(),
+            truncations: 0,
+        }
+    }
+
+    /// Marks `file`, and every file on the call stack right now, as not
+    /// fully analyzed: a truncation inside a called function makes the
+    /// caller's own flow analysis incomplete too, not only the callee's.
+    fn mark_overflowed(&mut self, file: usize) {
+        self.truncations += 1;
+        self.overflowed.insert(file);
+        for (caller, _) in self.stack.clone() {
+            self.overflowed.insert(caller);
         }
     }
 
@@ -159,7 +176,7 @@ impl<'t> Engine<'t> {
     pub(super) fn over_budget(&mut self, file: usize) -> bool {
         let over = self.syntax_depth > MAX_SYNTAX_DEPTH || self.steps > MAX_STEPS;
         if over {
-            self.overflowed.insert(file);
+            self.mark_overflowed(file);
         }
         over
     }
@@ -280,7 +297,7 @@ impl<'t> Engine<'t> {
             return Val::default();
         }
         if depth > MAX_DEPTH || self.calls > MAX_CALLS {
-            self.overflowed.insert(file);
+            self.mark_overflowed(file);
             return Val::default();
         }
         self.calls += 1;
@@ -351,11 +368,13 @@ impl<'t> Engine<'t> {
             Some(env) => env.clone(),
             None => self.module(file).env.clone(),
         };
-        let overflowed_before = self.overflowed.len();
+        let truncations_before = self.truncations;
         let result = self.run_function(file, node, env, &args, depth);
         // A truncated result must not be reused at another call site as if
-        // it were complete.
-        if self.overflowed.len() == overflowed_before {
+        // it were complete. `truncations` only ever increases, so this is
+        // exact even when the file truncated is already in `overflowed`
+        // (checking that set's size would miss a second cut there).
+        if self.truncations == truncations_before {
             self.memo.insert(key, result.clone());
         }
         result
