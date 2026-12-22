@@ -389,10 +389,10 @@ async fn scan_files(
         .filter_map(|n| n.file.as_deref())
         .collect();
     let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);
-    let all = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
+    let scan = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
     // Informational notes are not failures.
     let (mut found, mut problems) = (0, 0);
-    for mut finding in all {
+    for mut finding in scan.findings {
         if finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
             finding.session_id = Some(session.id);
             finding
@@ -403,20 +403,46 @@ async fn scan_files(
             problems += u32::from(finding.severity > pc_core::Severity::Info);
         }
     }
-    let unique: std::collections::BTreeSet<_> = files.iter().collect();
-    let check = CheckResult {
-        rule_id: "static".into(),
-        title: "White-box analysis of the files this endpoint uses".into(),
+    let used = |f: &str| files.contains(&f);
+    let read = scan.files_read.iter().filter(|f| used(f)).count();
+    let missed: Vec<String> = scan
+        .skipped
+        .iter()
+        .filter(|(f, _)| used(f))
+        .map(|(f, reason)| format!("{f} ({reason})"))
+        .collect();
+    let check = |rule_id: &str, title: &str, outcome, note| CheckResult {
+        rule_id: rule_id.into(),
+        title: title.into(),
         suite: Suite::Static,
-        outcome: if problems > 0 {
+        outcome,
+        requests: 0,
+        note: Some(note),
+    };
+    let mut checks = vec![check(
+        "static",
+        "Source analysis of the files this endpoint uses",
+        if problems > 0 {
             CheckOutcome::Failed
+        } else if read == 0 {
+            CheckOutcome::Inconclusive
         } else {
             CheckOutcome::Passed
         },
-        requests: 0,
-        note: Some(format!("{} files read, {found} findings", unique.len())),
-    };
-    sink.emit(EventKind::Check, serde_json::to_value(&check)?);
+        format!("{read} files read, {found} findings"),
+    )];
+    if !missed.is_empty() {
+        // Nothing found in a file that was not read proves nothing.
+        checks.push(check(
+            "static.coverage",
+            "Files that could not be fully analyzed",
+            CheckOutcome::Inconclusive,
+            missed.join(", "),
+        ));
+    }
+    for check in checks {
+        sink.emit(EventKind::Check, serde_json::to_value(&check)?);
+    }
     Ok(())
 }
 

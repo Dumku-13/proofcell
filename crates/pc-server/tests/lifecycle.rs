@@ -112,8 +112,12 @@ impl Engine for Fake {
     fn plan(&self, _: &Path, _: &Endpoint) -> Result<BuildPlan> {
         Ok(BuildPlan::default())
     }
-    fn scan(&self, _: &Path, _: Uuid) -> Result<Vec<Finding>> {
-        Ok(vec![])
+    fn scan(&self, _: &Path, _: Uuid) -> Result<pc_scanners::StaticScan> {
+        Ok(pc_scanners::StaticScan {
+            findings: vec![],
+            files_read: vec![],
+            skipped: vec![],
+        })
     }
     fn reproduces(&self, _: &Finding, _: &HttpResponse) -> Option<bool> {
         assert!(!self.replay_panics.load(SeqCst), "replay bug");

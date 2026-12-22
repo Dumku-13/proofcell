@@ -22,6 +22,22 @@ pub(crate) mod class {
 }
 
 const MAX_STEPS: usize = 14;
+/// Caps how much fixed text a folded value can carry, so that repeated
+/// concatenation (`a + a + a + ...`) cannot make it, or the comparisons that
+/// read it, grow without bound.
+const MAX_TEXT: usize = 64 * 1024;
+
+/// Truncates `text` to [`MAX_TEXT`] bytes, on a UTF-8 boundary.
+pub(crate) fn cap_text(mut text: String) -> String {
+    if text.len() > MAX_TEXT {
+        let mut end = MAX_TEXT;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct Taint {
@@ -138,7 +154,10 @@ pub(crate) fn join(a: Option<Taint>, b: Option<Taint>) -> Option<Taint> {
                 return Some(b);
             }
             a.bits |= b.bits;
-            a.text.push_str(&b.text);
+            if a.text.len() < MAX_TEXT {
+                a.text.push_str(&b.text);
+            }
+            a.text = cap_text(std::mem::take(&mut a.text));
             a.resolved |= b.resolved;
             a.container &= b.container;
             Some(a)

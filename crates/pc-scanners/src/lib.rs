@@ -11,4 +11,4 @@ mod statics;
 
 pub use dynamic::{DynamicContext, run_dynamic};
 pub use replay::reproduces;
-pub use statics::run_static;
+pub use statics::{StaticScan, run_static};

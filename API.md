@@ -96,7 +96,8 @@ pub struct DynamicContext<'a> {
     pub sink: &'a dyn EventSink,
 }
 pub async fn run_dynamic(ctx: DynamicContext<'_>) -> anyhow::Result<Vec<Finding>>;
-pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<Vec<Finding>>;
+pub struct StaticScan { pub findings: Vec<Finding>, pub files_read: Vec<String>, pub skipped: Vec<(String, String)> }
+pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan>;
 /// Judges a replay: does this response still show the problem?
 pub fn reproduces(finding: &Finding, response: &HttpResponse) -> Option<bool>;
 ```
