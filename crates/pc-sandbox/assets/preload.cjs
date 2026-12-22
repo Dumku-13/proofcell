@@ -1,24 +1,15 @@
-// Loaded before the app. Plants the file canary and makes the app listen where the
-// gateway expects it, without changing the app's code.
+// Loaded before the app. Makes the app listen where the gateway expects it, without
+// changing the app's code.
 "use strict";
-const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-const port = Number(process.env.PC_PORT);
-const entry = path.resolve("/app", process.env.PC_ENTRY);
-const canaryFile = process.env.PC_CANARY_FILE;
-const canary = process.env.PC_CANARY_VALUE;
-for (const name of ["PC_PORT", "PC_ENTRY", "PC_CANARY_FILE", "PC_CANARY_VALUE"]) {
-  delete process.env[name];
-}
-try {
-  fs.writeFileSync(canaryFile, canary + "\n", { flag: "wx", mode: 0o600 });
-} catch (error) {
-  console.error("proofcell: could not plant the file canary: " + error.message);
-}
+// Written into the image, so that the app's environment holds nothing of ours.
+const settings = __SETTINGS__;
+const port = settings.port;
+const entry = path.resolve("/app", settings.entry);
 
 let listening = false;
 const listen = net.Server.prototype.listen;

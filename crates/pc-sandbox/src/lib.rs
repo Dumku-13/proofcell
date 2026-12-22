@@ -178,6 +178,8 @@ impl Sandbox {
             Err(error) => {
                 info.state = SandboxState::Failed;
                 publish(&id, &sink, &info);
+                // `failed` is the last word: removing the leftovers is not reported.
+                lock(&LIVE).remove(&id);
                 if let Err(cleanup) = destroy(&id).await {
                     sink.log("system", &format!("cleanup after the failure: {cleanup:#}"));
                 }
@@ -294,7 +296,10 @@ async fn launch(
 
     // Build first: it needs the network and may take a while.
     docker::ensure_image(&docker, NODE_IMAGE, sink.as_ref()).await?;
-    let context = image::context(&spec.root, &spec.plan, PRELOAD, sink.as_ref())?;
+    let port = spec.config.port.unwrap_or(3000);
+    let settings = json!({ "port": port, "entry": spec.plan.entry });
+    let preload = PRELOAD.replace("__SETTINGS__", &settings.to_string());
+    let context = image::context(&spec.root, &spec.plan, &preload, sink.as_ref())?;
     let (tag, typescript) = (context.tag.clone(), context.typescript);
     image::build(&docker, context, sink.as_ref()).await?;
     for service in &spec.plan.services {
@@ -315,7 +320,6 @@ async fn launch(
     };
     docker::create_network(&docker, &network, owner).await?;
     let lifetime = limits.lifetime.as_secs().to_string();
-    let port = spec.config.port.unwrap_or(3000);
 
     let gateway_name = format!("proofcell-{id}-gateway");
     docker::create(
@@ -395,14 +399,6 @@ async fn launch(
     let file_canary = secret("file");
     env.insert(env_canary_name.to_owned(), env_canary.clone());
     env.insert("PORT".to_owned(), port.to_string());
-    for (name, value) in [
-        ("PC_PORT", port.to_string()),
-        ("PC_ENTRY", spec.plan.entry.clone()),
-        ("PC_CANARY_FILE", FILE_CANARY_PATH.to_owned()),
-        ("PC_CANARY_VALUE", file_canary.clone()),
-    ] {
-        env.insert(name.to_owned(), value);
-    }
 
     let mut command = vec![
         "node".to_owned(),
@@ -455,6 +451,7 @@ async fn launch(
     docker::start(&docker, &app).await?;
     let watch = Watch::start(docker.clone(), app.clone(), sink.clone());
     wait_for(&docker, &gateway, &app, ("app", port), limits.startup).await?;
+    docker::write_file(&docker, &app, FILE_CANARY_PATH, &file_canary).await?;
     containers.push(container(&app, "app", &tag));
 
     // Report what Docker says it did, not what we asked for.

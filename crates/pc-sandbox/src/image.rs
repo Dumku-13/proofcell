@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 const TSX_VERSION: &str = "4.23.16";
+/// Flags rather than `ENV`, so that nothing of the build is left in the app's environment.
+const NPM_INSTALL: &str = "npm install --ignore-scripts --no-audit --no-fund --no-update-notifier";
 const MAX_CONTEXT_BYTES: usize = 200 * 1024 * 1024;
 const LOCKFILES: [&str; 3] = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock"];
 /// Parts of `package.json` that change how modules load or what gets installed.
@@ -140,22 +142,15 @@ fn warn_about_scripts(lock: &[u8], packages: &[String], sink: &dyn EventSink) {
 }
 
 fn dockerfile(typescript: bool, has_dependencies: bool) -> String {
-    let mut lines = vec![
-        format!("FROM {NODE_IMAGE}"),
-        format!("LABEL {LABEL}=1"),
-        "ENV NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false"
-            .to_owned(),
-    ];
+    let mut lines = vec![format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
     if typescript {
         lines.push("WORKDIR /pc-tools".to_owned());
-        lines.push(format!(
-            "RUN npm install --ignore-scripts tsx@{TSX_VERSION}"
-        ));
+        lines.push(format!("RUN {NPM_INSTALL} tsx@{TSX_VERSION}"));
     }
     lines.push("WORKDIR /app".to_owned());
     lines.push("COPY deps/ ./".to_owned());
     if has_dependencies {
-        lines.push("RUN npm install --ignore-scripts --omit=dev".to_owned());
+        lines.push(format!("RUN {NPM_INSTALL} --omit=dev"));
     }
     lines.push("COPY app/ ./".to_owned());
     lines.push("COPY pc/ /pc/".to_owned());
@@ -378,6 +373,7 @@ mod tests {
         assert!(manifest.contains("express") && !manifest.contains("other"));
         assert!(!manifest.contains("postinstall"));
         assert!(files["Dockerfile"].contains("--ignore-scripts"));
+        assert!(!files["Dockerfile"].contains("\nENV "));
         assert!(
             sink.events()
                 .iter()

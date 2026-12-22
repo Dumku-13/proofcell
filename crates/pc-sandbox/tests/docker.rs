@@ -357,6 +357,14 @@ async fn the_app_is_isolated_and_hardened() {
             .clone()
     };
     has(&format!("file={}", value(CanaryKind::File)));
+    // The file canary can only be found by reading the file.
+    let environ = exec(
+        &app,
+        &["sh", "-c", "cat /proc/[0-9]*/environ | tr '\\0' '\\n'"],
+    )
+    .await;
+    assert!(environ.contains(&value(CanaryKind::Env)), "{environ}");
+    assert!(!environ.contains(&value(CanaryKind::File)), "{environ}");
     // Only the image's own variables, the planned fakes and the canary.
     let names = report
         .lines()
