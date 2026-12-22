@@ -390,7 +390,8 @@ async fn scan_files(
         .collect();
     let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);
     let all = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
-    let mut found = 0;
+    // Informational notes are not failures.
+    let (mut found, mut problems) = (0, 0);
     for mut finding in all {
         if finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
             finding.session_id = Some(session.id);
@@ -399,6 +400,7 @@ async fn scan_files(
                 .get_or_insert_with(|| endpoint_id.to_owned());
             sink.emit(EventKind::Finding, serde_json::to_value(&finding)?);
             found += 1;
+            problems += u32::from(finding.severity > pc_core::Severity::Info);
         }
     }
     let unique: std::collections::BTreeSet<_> = files.iter().collect();
@@ -406,7 +408,7 @@ async fn scan_files(
         rule_id: "static".into(),
         title: "White-box analysis of the files this endpoint uses".into(),
         suite: Suite::Static,
-        outcome: if found > 0 {
+        outcome: if problems > 0 {
             CheckOutcome::Failed
         } else {
             CheckOutcome::Passed
