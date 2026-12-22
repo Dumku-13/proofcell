@@ -1092,3 +1092,110 @@ async fn a_restart_does_not_extend_the_lifetime() {
     let late = sandbox.send(&request("GET", "/ok", &[], None)).await;
     assert!(matches!(late, Err(TargetError::Unreachable(_))), "{late:?}");
 }
+
+/// Starts a fixture the way the server does, for one of its endpoints.
+async fn start_fixture(name: &str, endpoint: &str) -> Run {
+    start(&fixture(name), endpoint).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn an_esm_app_with_controllers_and_mongo_answers() {
+    let _shared = EVERYONE.read().await;
+    let root = fixture("engine-esm-layers");
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("proofcell.json")).unwrap())
+            .unwrap();
+    let token = |i: usize| {
+        config["identities"][i]["headers"]["authorization"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (user, admin) = (token(1), token(2));
+    let run = start_fixture("engine-esm-layers", "DELETE /api/v1/books/:id").await;
+    let sandbox = &run.sandbox;
+
+    let book = get(sandbox, "/api/v1/books/1").await;
+    assert_eq!(book.status, 200, "{}", book.body);
+    assert!(book.body.contains("Dune"), "{}", book.body);
+    let found = get(sandbox, "/api/v1/books?q=emm").await;
+    assert!(found.body.contains("Emma"), "{}", found.body);
+
+    let delete = async |token: &str| {
+        sandbox
+            .send(&request(
+                "DELETE",
+                "/api/v1/books/2",
+                &[("authorization", token)],
+                None,
+            ))
+            .await
+            .unwrap()
+            .status
+    };
+    assert_eq!(delete("Bearer nonsense").await, 401);
+    assert_eq!(delete(&user).await, 403);
+    assert_eq!(delete(&admin).await, 204);
+    assert_eq!(get(sandbox, "/api/v1/books/2").await.status, 404);
+    // The other router was replaced by an empty one.
+    assert_eq!(get(sandbox, "/api/v1/authors").await.status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn typescript_with_path_aliases_runs_on_tsx() {
+    let _shared = EVERYONE.read().await;
+    let run = start_fixture("engine-ts-aliases", "POST /users").await;
+    let sandbox = &run.sandbox;
+    let post = async |body: &str| {
+        sandbox
+            .send(&request(
+                "POST",
+                "/users",
+                &[("content-type", "application/json")],
+                Some(body),
+            ))
+            .await
+            .unwrap()
+    };
+    let created = post(r#"{"id":"7","name":"Ada"}"#).await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let refused = post(r#"{"id":"seven","name":""}"#).await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    let user = get(sandbox, "/users/7").await;
+    assert!(
+        user.body.contains("\"greeting\":\"hello\""),
+        "{}",
+        user.body
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn an_app_missing_its_queue_and_payment_provider_still_runs() {
+    let _shared = EVERYONE.read().await;
+    let run = start_fixture("engine-missing-service", "POST /orders").await;
+    let sandbox = &run.sandbox;
+    let post = async |path: &str, body: &str| {
+        sandbox
+            .send(&request(
+                "POST",
+                path,
+                &[("content-type", "application/json")],
+                Some(body),
+            ))
+            .await
+            .unwrap()
+    };
+    assert_eq!(get(sandbox, "/orders/1").await.status, 200);
+    let order = post("/orders", r#"{"total":5}"#).await;
+    assert_eq!(order.status, 503, "{}", order.body);
+    let paid = post("/orders/1/pay", r#"{"card":"4242"}"#).await;
+    assert_eq!(paid.status, 502, "{}", paid.body);
+    // The logs say why, so it does not look like a fault in the app.
+    let logs = sandbox.drain_logs().await.join("\n");
+    assert!(logs.contains("queue unavailable"), "{logs}");
+    // The name cannot even be looked up: there is no way out of the sandbox.
+    assert!(logs.contains("payment failed: EAI_AGAIN"), "{logs}");
+}

@@ -1,0 +1,16 @@
+{
+  // Comments and trailing commas are allowed here.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "resolveJsonModule": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"],
+      "@config": ["src/config/index.ts"],
+    },
+  },
+  "include": ["src"],
+}
