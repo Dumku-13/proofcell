@@ -80,7 +80,7 @@ export function FindingDetail({ finding }: { finding: Finding }) {
                 <p className="text-sm">
                   {i === 0 ? <strong className="font-semibold">Source. </strong> : null}
                   {i === evidence.trace.length - 1 && i > 0 ? <strong className="font-semibold text-high">Sink. </strong> : null}
-                  {reveal(step.note)}
+                  <Prose text={step.note} />
                 </p>
                 <SourceLink projectId={finding.project_id} file={step.file} line={step.line} />
                 <pre className="mt-1 overflow-x-auto rounded-sm border border-line bg-bg px-2 py-1 text-xs" tabIndex={0}>

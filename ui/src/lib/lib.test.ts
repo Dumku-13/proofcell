@@ -9,7 +9,7 @@ import { toGrid } from "./matrix";
 import { phases } from "./phases";
 import { proofNeedles, segments } from "./proof";
 import { countSeverities } from "./severity";
-import { clip, reveal, stripAnsi, inlineCode } from "./text";
+import { clip, reveal, stripAnsi, inlineCode, errorHeadline } from "./text";
 import { buildTree } from "./tree";
 import { requestMessage, responseMessage } from "./wire";
 
@@ -281,5 +281,13 @@ describe("phase durations", () => {
     );
     expect(result.find((p) => p.id === "running")?.ms).toBe(0);
     expect(result.find((p) => p.id === "testing")?.ms).toBe(4910);
+  });
+});
+
+describe("error headline", () => {
+  it("keeps what happened and the error, not the stack", () => {
+    const text = "app stopped while starting (exit code 1):\n/app/server.js:4\nthrow new Error(1);\n^\n\nError: cannot start\n    at x";
+    expect(errorHeadline(text)).toBe("app stopped while starting (exit code 1): Error: cannot start");
+    expect(errorHeadline("Docker is not running")).toBe("Docker is not running");
   });
 });

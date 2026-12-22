@@ -16,7 +16,8 @@ powershell -ExecutionPolicy Bypass -File start.ps1
 ```
 
 This builds the UI and the server and opens the start link in your browser. The link holds a token that
-is new at every start; the server refuses requests without it. To try it, import
+is new at every start; the server refuses requests without it.
+The first build takes about three minutes, later starts a few seconds. To try it, import
 `fixtures/vuln-express`, an intentionally vulnerable app, and compare it with
 `fixtures/fixed-express`.
 

@@ -10,8 +10,9 @@ export function ScanTab({ projectId }: { projectId: string }) {
   const navigate = useNavigate({ from: "/projects/$projectId" });
   const findings = useQuery(findingsQuery({ project: projectId }));
   const scan = useScanProject(projectId);
-  // The project-wide scan has no session; run findings belong to their run.
-  const scanned = findings.data?.filter((f) => f.session_id === null) ?? [];
+  // Everything found by reading the source. The server lists each open problem
+  // once, so one that a run also saw carries that run, not the scan.
+  const scanned = findings.data?.filter((f) => f.source === "static") ?? [];
 
   return (
     <div>

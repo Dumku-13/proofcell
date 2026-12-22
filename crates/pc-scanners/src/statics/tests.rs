@@ -363,3 +363,39 @@ fn deeply_nested_source_is_bounded_not_a_stack_overflow() {
         scan.skipped
     );
 }
+
+#[test]
+fn literal_concatenation_is_bounded_not_exponential() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut body = String::from("let a = \"x\";\n");
+    for _ in 0..60 {
+        body.push_str("a = a + a;\n");
+    }
+    body.push_str(r#"require("node:fs").writeFileSync("/tmp/out", a);"#);
+    std::fs::write(dir.path().join("grow.js"), &body).unwrap();
+    // 2^60 characters would never finish (or fit in memory) if concatenation
+    // of two plain literals were not capped like every other taint text is.
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    assert!(scan.files_read.contains(&"grow.js".to_owned()));
+}
+
+#[test]
+fn a_call_that_overflows_the_depth_budget_is_reported_not_memoized_as_clean() {
+    // A chain of calls deeper than MAX_DEPTH, ending in a sink. The first
+    // call into the chain must not come back as "clean" and get cached that
+    // way for use elsewhere: the file must show up as not fully analyzed.
+    let mut chain = String::new();
+    for n in 0..30 {
+        chain.push_str(&format!("function f{n}(x) {{ return f{}(x); }}\n", n + 1));
+    }
+    chain.push_str("function f30(x) { require(\"node:child_process\").exec(x); }\n");
+    chain.push_str(r#"require("express")().get("/x", (req, res) => { f0(req.query.cmd); });"#);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("chain.js"), &chain).unwrap();
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    assert!(
+        scan.skipped.iter().any(|(f, _)| f == "chain.js"),
+        "expected chain.js to be reported as not fully analyzed: {:?}",
+        scan.skipped
+    );
+}

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { diffQuery } from "../../api/queries";
 import type { Finding } from "../../api/types";
+import { SyncProject } from "../../components/SyncProject";
 import { cx, Empty, ErrorNote, Loading, Panel, SeverityTag, Prose } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { bySeverity } from "../../lib/severity";
@@ -35,13 +36,16 @@ export function Changes({ sessionId }: { sessionId: string }) {
   ];
   return (
     <div className="space-y-3">
-      <p className="text-sm text-ink-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <p className="mr-auto text-sm text-ink-3">
         Compared with the run of{" "}
         <Link to="/runs/$sessionId/result" params={{ sessionId: before.id }} className="link">
           {formatDateTime(before.created_at)}
         </Link>
-        .
+        . Changed the code? Copy it again, then use Run again.
       </p>
+      <SyncProject id={before.project_id} />
+      </div>
       <div className="grid gap-3 lg:grid-cols-2">
         {groups.map((group) => (
           <Panel key={group.title} title={<span className={group.tone}>{`${group.title} (${group.findings.length})`}</span>}>
