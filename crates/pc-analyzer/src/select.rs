@@ -1,6 +1,7 @@
 //! Which files, packages, variables and databases one endpoint needs.
 
 use crate::analysis::Analysis;
+use crate::npm;
 use crate::routes::Route;
 use anyhow::{Context, Result};
 use pc_core::{ServiceKind, ServiceSpec};
@@ -52,6 +53,8 @@ pub(crate) struct Selection {
     pub packages: BTreeSet<String>,
     /// Imported but not declared anywhere, so they cannot be installed.
     pub undeclared: BTreeSet<String>,
+    /// Declared, but from somewhere it is not safe to install from, with the reason.
+    pub refused: BTreeMap<String, &'static str>,
     pub services: Vec<ServiceSpec>,
 }
 
@@ -243,11 +246,14 @@ impl Selection {
                 || analysis.package.dev_dependencies.contains_key(*name)
         };
         packages.extend(analysis.aliases.packages.iter().filter(declared).cloned());
+        let refused = npm::refused_packages(root, &packages).map_err(anyhow::Error::msg)?;
         let services = if analysis.config.services.is_empty() {
             detect_services(analysis, &sources, &packages, &known)
         } else {
             analysis.config.services.clone()
         };
+
+        packages.retain(|p| !refused.contains_key(p));
 
         Ok(Self {
             entry,
@@ -257,6 +263,7 @@ impl Selection {
             total_files: files.len(),
             packages,
             undeclared,
+            refused,
             services,
         })
     }

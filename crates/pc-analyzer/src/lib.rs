@@ -7,6 +7,7 @@ mod config;
 mod deps;
 mod graph;
 mod interp;
+pub mod npm;
 mod params;
 mod routes;
 mod select;
