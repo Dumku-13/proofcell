@@ -75,7 +75,7 @@ export function Shell() {
                 Ctrl K
               </span>
             </button>
-            <DockerState health={health.data} offline={offline} />
+            <DockerState health={health.data} offline={offline} locked={locked} />
             <KillSwitch health={health.data} offline={offline} />
           </div>
         </div>
@@ -136,10 +136,12 @@ function NavLinks() {
   );
 }
 
-function DockerState({ health, offline }: { health: Health | undefined; offline: boolean }) {
+function DockerState({ health, offline, locked }: { health: Health | undefined; offline: boolean; locked: boolean }) {
   const [label, short, bad] = offline
     ? ["Server offline", "Offline", true]
-    : !health
+    : locked
+      ? ["Not signed in", "Signed out", true]
+      : !health
       ? ["Checking", "...", false]
       : health.docker
         ? [`Docker ${health.docker_version ?? "running"}`, "Docker", false]
