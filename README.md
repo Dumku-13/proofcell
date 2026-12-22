@@ -1,0 +1,55 @@
+# Proofcell
+
+Security-test one endpoint of your own Node/Express project in a throwaway sandbox on your own
+machine. Proofcell copies your project, maps what the endpoint needs, rebuilds just that in an
+isolated Docker network, attacks it, shows the proof, and removes everything afterwards.
+
+Only for code you own or may test.
+
+## Start
+
+Needs Windows with [Docker Desktop](https://docs.docker.com/desktop/) running,
+[Rust](https://rustup.rs) 1.90 or later with the MSVC build tools, Node 24 and pnpm.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File start.ps1
+```
+
+This builds the UI and the server and opens <http://127.0.0.1:7878>. To try it, import
+`fixtures/vuln-express`, an intentionally vulnerable app, and compare it with
+`fixtures/fixed-express`.
+
+## How it stays contained
+
+- The sandbox network has no route to the internet, your network or your machine, and publishes no
+  ports. Requests go through a gateway container whose only destination is the tested app.
+- Containers run without root, capabilities or a writable root file system, with memory, CPU,
+  process and time limits.
+- Your original folder is only read. `.env` files, keys and similar are never copied; the sandbox
+  gets generated fake values.
+- Every action is checked against the list of sandboxes Proofcell created and written to
+  `.proofcell/audit.jsonl`. The kill switch stops all runs, removes all sandboxes and stays on
+  until you turn it off.
+- The server listens on 127.0.0.1 only and refuses requests coming from other web pages.
+
+Docker containers share a kernel, so this is not a boundary for running malware. Installing npm
+packages is a separate build step that does use the network, with install scripts disabled.
+
+## Settings for a project
+
+An optional `proofcell.json` in the project root makes tests sharper: identities for the
+authorization matrix, which role may reach what, and example requests. See
+[fixtures/vuln-express/proofcell.json](fixtures/vuln-express/proofcell.json). Use fake values only.
+
+## Development
+
+| | |
+|---|---|
+| All fast tests | `cargo test --workspace` |
+| Tests that need Docker | `cargo test --workspace -- --ignored` |
+| Lint | `cargo clippy --workspace --all-targets` |
+| UI | `cd ui`, then `pnpm dev`, `pnpm test`, `pnpm lint` |
+
+[API.md](API.md) describes the HTTP API and how the crates fit together,
+[DECISIONS.md](DECISIONS.md) why things are the way they are. `rangeforge/` is the earlier Python
+prototype the safety rules come from.

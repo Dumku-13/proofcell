@@ -1,5 +1,7 @@
 //! The server with a fake engine: every way a run can end must clean up and tell the truth.
 
+#![allow(clippy::unwrap_used)]
+
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use axum::Router;
