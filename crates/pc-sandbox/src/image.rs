@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use pc_core::{BuildPlan, EventSink};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 const TSX_VERSION: &str = "4.23.16";
@@ -268,11 +268,10 @@ pub(crate) async fn build(docker: &Docker, context: Context_, sink: &dyn EventSi
         );
         return Ok(());
     }
-    let labels = HashMap::from([(LABEL, "1")]);
+    // The label is in the Dockerfile; asking the builder for it too adds a step.
     let options = BuildImageOptionsBuilder::default()
         .dockerfile("Dockerfile")
         .t(&context.tag)
-        .labels(&labels)
         .rm(true)
         .forcerm(true)
         .build();

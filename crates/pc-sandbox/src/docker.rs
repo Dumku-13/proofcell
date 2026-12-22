@@ -11,7 +11,8 @@ use bollard::models::{
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectContainerOptions,
     InspectImageOptions, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
-    LogsOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, RestartContainerOptionsBuilder,
+    StartContainerOptions,
 };
 use futures_util::StreamExt;
 use pc_core::EventSink;
@@ -181,6 +182,15 @@ pub(crate) async fn start(docker: &Docker, name: &str) -> Result<()> {
         .await
         .with_context(|| format!("start container {name}"))?;
     Ok(())
+}
+
+/// Kills the container's process if it still runs, and starts it again.
+pub(crate) async fn restart(docker: &Docker, name: &str) -> Result<()> {
+    let options = RestartContainerOptionsBuilder::default().t(0).build();
+    docker
+        .restart_container(name, Some(options))
+        .await
+        .with_context(|| format!("restart container {name}"))
 }
 
 pub(crate) async fn inspect(docker: &Docker, name: &str) -> Result<ContainerInspectResponse> {
