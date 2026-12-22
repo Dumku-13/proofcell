@@ -468,6 +468,9 @@ pub struct Evidence {
     pub response: Option<crate::HttpResponse>,
     #[serde(default)]
     pub trace: Vec<TraceStep>,
+    /// Exact substrings of the response that prove the finding.
+    #[serde(default)]
+    pub highlights: Vec<String>,
     pub note: Option<String>,
 }
 

@@ -3,4 +3,8 @@ import type { HttpRequest } from "./HttpRequest";
 import type { HttpResponse } from "./HttpResponse";
 import type { TraceStep } from "./TraceStep";
 
-export type Evidence = { request: HttpRequest | null, response: HttpResponse | null, trace: Array<TraceStep>, note: string | null, };
+export type Evidence = { request: HttpRequest | null, response: HttpResponse | null, trace: Array<TraceStep>, 
+/**
+ * Exact substrings of the response that prove the finding.
+ */
+highlights: Array<string>, note: string | null, };
