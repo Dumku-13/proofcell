@@ -1,0 +1,30 @@
+{
+  "port": 3000,
+  "env": {
+    "JWT_SECRET": "fixture-jwt-secret"
+  },
+  "services": [
+    {
+      "kind": "mongo",
+      "env": "MONGODB_URI",
+      "seed": "db/seed.js"
+    }
+  ],
+  "identities": [
+    {
+      "role": "anonymous"
+    },
+    {
+      "role": "user",
+      "headers": {
+        "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsInJvbGUiOiJ1c2VyIn0.XyNcjOV4jNRdhLkhAFbLdRNNjoqO8w_cEQmFM8iNNuE"
+      }
+    },
+    {
+      "role": "admin",
+      "headers": {
+        "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJyb290Iiwicm9sZSI6ImFkbWluIn0.AIn4CKSYm1M20-gnAe5pw7NBmZJOA-04yXZ7_I49zpE"
+      }
+    }
+  ]
+}

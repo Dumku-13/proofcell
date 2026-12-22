@@ -21,6 +21,16 @@ const REMOTE_SDKS: [(&str, &str); 12] = [
     ("@supabase/supabase-js", "Supabase"),
 ];
 
+/// Libraries for a server the sandbox does not run.
+const NOT_PROVIDED: [(&str, &str); 6] = [
+    ("amqplib", "RabbitMQ"),
+    ("kafkajs", "Kafka"),
+    ("@elastic/elasticsearch", "Elasticsearch"),
+    ("nats", "NATS"),
+    ("mqtt", "MQTT broker"),
+    ("cassandra-driver", "Cassandra"),
+];
+
 #[derive(Default)]
 struct Builder {
     graph: DependencyGraph,
@@ -211,7 +221,9 @@ pub(crate) fn build(
             );
             b.edge(&from, &to, "queries");
         }
-        for (package, label) in REMOTE_SDKS {
+        let remote = REMOTE_SDKS.map(|s| (s, "the sandbox has no internet; calls to it fail"));
+        let local = NOT_PROVIDED.map(|s| (s, "the sandbox does not run one; calls to it fail"));
+        for ((package, label), note) in remote.into_iter().chain(local) {
             if facts.packages.contains(package) {
                 let to = b.node(
                     NodeKind::Service,
@@ -219,7 +231,7 @@ pub(crate) fn build(
                     label,
                     NodeStatus::Missing,
                     None,
-                    Some("the sandbox has no internet; calls to it fail".to_owned()),
+                    Some(note.to_owned()),
                 );
                 b.edge(&from, &to, "queries");
             }

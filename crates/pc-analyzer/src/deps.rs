@@ -1,5 +1,6 @@
 //! What each source file needs: imports, environment variables, literals, outbound URLs.
 
+use crate::aliases::Aliases;
 use pc_js::{Import, SourceFile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -27,7 +28,7 @@ pub(crate) struct Facts {
     pub aliased_import: bool,
 }
 
-pub(crate) fn facts(root: &Path, file: &SourceFile) -> Facts {
+pub(crate) fn facts(root: &Path, file: &SourceFile, aliases: &Aliases) -> Facts {
     let mut facts = Facts::default();
     let mut env_objects = BTreeSet::new();
     let mut nodes = Vec::new();
@@ -79,7 +80,7 @@ pub(crate) fn facts(root: &Path, file: &SourceFile) -> Facts {
                         .and_then(|c| field(*c, "source").or_else(|| named(*c).last().copied()))
                 });
                 if let Some(spec) = source.and_then(|s| pc_js::string_value(file, s)) {
-                    add_import(root, file, &spec, &mut facts);
+                    add_import(root, file, aliases, &spec, &mut facts);
                 }
             }
             "call_expression" => {
@@ -92,7 +93,7 @@ pub(crate) fn facts(root: &Path, file: &SourceFile) -> Facts {
                 }
                 let arg = field(node, "arguments").and_then(|a| named(a).first().copied());
                 match arg.and_then(|a| pc_js::string_value(file, a)) {
-                    Some(spec) => add_import(root, file, &spec, &mut facts),
+                    Some(spec) => add_import(root, file, aliases, &spec, &mut facts),
                     None => facts.dynamic_require = true,
                 }
             }
@@ -169,13 +170,16 @@ fn is_process_env(file: &SourceFile, node: Node<'_>) -> bool {
     node.kind() == "member_expression" && file.text(node) == "process.env"
 }
 
-fn add_import(root: &Path, file: &SourceFile, spec: &str, facts: &mut Facts) {
+fn add_import(root: &Path, file: &SourceFile, aliases: &Aliases, spec: &str, facts: &mut Facts) {
+    let resolved = aliases.resolve(root, &file.path, spec);
     // `@/x`, `~/x` and `#x` are aliases by convention, not packages.
-    if spec.starts_with("@/") || spec.starts_with("~/") || spec.starts_with('#') {
+    if !matches!(resolved, Import::File(_))
+        && (spec.starts_with("@/") || spec.starts_with("~/") || spec.starts_with('#'))
+    {
         facts.aliased_import = true;
         return;
     }
-    match pc_js::resolve(root, &file.path, spec) {
+    match resolved {
         Import::File(path) => {
             facts.files.insert(path);
         }

@@ -672,3 +672,107 @@ fn copies_names_and_paths_are_bounded_too() {
         assert!(endpoint.params.iter().all(|p| p.name.len() <= 200));
     }
 }
+
+#[test]
+fn an_esm_app_with_layers() {
+    let root = fixture("engine-esm-layers");
+    let endpoints = list_endpoints(&root).unwrap();
+    let remove = endpoints
+        .iter()
+        .find(|e| e.id == "DELETE /api/v1/books/:id")
+        .unwrap();
+    assert_eq!(remove.file, "src/routes/books.routes.js");
+    assert_eq!(remove.handler.as_deref(), Some("books.remove"));
+    assert_eq!(
+        remove.middlewares[4..],
+        ["authenticate".to_owned(), "requireRole".to_owned()]
+    );
+    let plan = plan(&root, remove).unwrap();
+    assert_eq!(plan.stub_modules, ["src/routes/authors.routes.js"]);
+    for needed in [
+        "src/services/books.service.js",
+        "src/models/book.model.js",
+        // Only ever named by `new URL(..., import.meta.url)`.
+        "src/config/limits.json",
+    ] {
+        assert!(plan.files.iter().any(|f| f == needed), "{needed}: {plan:?}");
+    }
+}
+
+#[test]
+fn typescript_path_aliases_are_followed() {
+    let root = fixture("engine-ts-aliases");
+    let endpoints = list_endpoints(&root).unwrap();
+    let ids: Vec<&str> = endpoints.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["GET /users/:id", "POST /users"]);
+    let create = &endpoints[1];
+    assert!(
+        create.middlewares.contains(&"validate".to_owned()),
+        "{create:?}"
+    );
+    let plan = plan(&root, create).unwrap();
+    for needed in [
+        "tsconfig.json",
+        "src/config/index.ts",
+        "src/config/defaults.json",
+        "src/shared/store.ts",
+        "src/http/validate.ts",
+    ] {
+        assert!(plan.files.iter().any(|f| f == needed), "{needed}: {plan:?}");
+    }
+    assert_eq!(plan.entry, "src/server.ts");
+    assert_eq!(plan.packages, ["express", "ioredis", "zod"]);
+    assert_eq!(plan.env["REDIS_URL"], "redis://redis:6379");
+}
+
+#[test]
+fn a_service_the_sandbox_cannot_provide_is_shown_as_missing() {
+    let root = fixture("engine-missing-service");
+    let endpoint = list_endpoints(&root)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.id == "POST /orders")
+        .unwrap();
+    let plan = plan(&root, &endpoint).unwrap();
+    assert!(plan.services.is_empty(), "{plan:?}");
+    assert_eq!(plan.env["AMQP_URL"], "amqp://external.invalid");
+    let graph = crate::trace(&root, &endpoint).unwrap();
+    for missing in ["RabbitMQ", "api.payments.example.com"] {
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .any(|n| n.label == missing && n.status == pc_core::NodeStatus::Missing),
+            "{missing}: {graph:?}"
+        );
+    }
+}
+
+#[test]
+fn tsconfig_is_read_with_comments_extends_and_nothing_outside_the_project() {
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
+        (
+            "tsconfig.json",
+            "/* a */ {\n  \"extends\": \"./config/base\", // b\n  \"include\": [\"src//x\"],\n}\n",
+        ),
+        (
+            "config/base.json",
+            r##"{"extends":"../../outside","compilerOptions":{"paths":{"#lib/*":["../src/*"],}}}"##,
+        ),
+        (
+            "server.ts",
+            "import express from 'express';\nimport r from '#lib/r.js';\nconst app = express();\napp.use(r);\napp.listen(3000);\n",
+        ),
+        (
+            "src/r.ts",
+            "import { Router } from 'express';\nconst r = Router();\nr.get('/aliased', (q, s) => s.end());\nexport default r;\n",
+        ),
+    ]);
+    let ids: Vec<String> = list_endpoints(dir.path())
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids, ["GET /aliased"]);
+}

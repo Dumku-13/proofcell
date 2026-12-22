@@ -1,6 +1,7 @@
 //! Reads an Express project without running it: which endpoints it has, what one of
 //! them depends on, and what a sandbox needs to contain to serve it.
 
+mod aliases;
 mod analysis;
 mod config;
 mod deps;
