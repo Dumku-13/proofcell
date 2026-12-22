@@ -25,6 +25,9 @@ export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null;
   }
   const live = sandbox.state === "ready";
   const current = live ? metrics?.[metrics.length - 1] : undefined;
+  // Isolation and limits are read back from Docker once the containers exist.
+  // Until then they are unknown, and saying anything about them would be a guess.
+  const measured = sandbox.memory_limit_bytes > 0;
 
   return (
     <section
@@ -41,9 +44,16 @@ export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null;
             {STATE[sandbox.state]}
           </p>
         </div>
+        {!measured && (
+          <p className="border-b border-line px-2.5 py-1.5 text-sm text-ink-3">
+            Isolation and limits are checked once the containers exist.
+          </p>
+        )}
         <p
+          hidden={!measured}
           className={cx(
             "flex items-center gap-2 border-b border-line px-2.5 py-1.5 text-sm font-medium",
+            !measured && "hidden",
             sandbox.internet_access && "bg-danger/15 text-danger",
           )}
         >
@@ -72,16 +82,20 @@ export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null;
         )}
 
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 px-2.5 py-2 text-xs">
-          <Fact name="Limits" value={`${sandbox.cpu_limit} CPU, ${formatBytes(sandbox.memory_limit_bytes)}, ${sandbox.pids_limit} processes`} />
-          <Fact name="User" value={sandbox.user} />
-          <Fact name="Root filesystem" value={sandbox.read_only_root ? "read only" : "writable"} />
+          {measured && (
+            <>
+              <Fact name="Limits" value={`${sandbox.cpu_limit} CPU, ${formatBytes(sandbox.memory_limit_bytes)}, ${sandbox.pids_limit} processes`} />
+              <Fact name="User" value={sandbox.user} />
+              <Fact name="Root filesystem" value={sandbox.read_only_root ? "read only" : "writable"} />
+            </>
+          )}
           <Fact
             name="Source"
             value={`${plural(sandbox.files_included, "file")} copied, ${sandbox.files_excluded} left out`}
           />
           {sandbox.stubbed.length > 0 && <Fact name="Stubbed routers" value={sandbox.stubbed.join(", ")} mono />}
-          <Fact name="Image" value={sandbox.image} mono />
-          <Fact name="Network" value={sandbox.network} mono />
+          {sandbox.image && <Fact name="Image" value={sandbox.image} mono />}
+          {sandbox.network && <Fact name="Network" value={sandbox.network} mono />}
         </dl>
         {sandbox.containers.length > 0 && (
           <ul className="divide-y divide-line border-t border-line">
