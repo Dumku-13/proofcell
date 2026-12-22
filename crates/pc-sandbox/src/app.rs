@@ -33,6 +33,8 @@ pub(crate) struct App {
     pub startup: Duration,
     /// Set while a request is unanswered: the app may be stuck.
     pub unanswered: AtomicBool,
+    /// A restart began and did not get as far as planting the file canary again.
+    pub incomplete: AtomicBool,
     /// Restarts so far. Held while restarting, so only one happens at a time.
     pub restarts: tokio::sync::Mutex<u32>,
 }
@@ -42,6 +44,10 @@ impl App {
     async fn fault(&self) -> Option<String> {
         if let Some(code) = docker::exit_code(&self.docker, &self.name).await {
             return Some(format!("stopped with exit code {code}"));
+        }
+        // Answering is not enough: without its canary a leak would go unseen.
+        if self.incomplete.load(Ordering::SeqCst) {
+            return Some("was not started again completely".to_owned());
         }
         if !self.unanswered.load(Ordering::SeqCst) {
             return None;
@@ -97,7 +103,6 @@ impl App {
             &format!("the app {fault}; restarting it ({restarts} of {MAX_RESTARTS})"),
         );
         self.restart().await.map_err(|error| {
-            self.unanswered.store(true, Ordering::SeqCst);
             TargetError::Unreachable(format!(
                 "the app {fault} and could not be started again: {error:#}"
             ))
@@ -105,6 +110,7 @@ impl App {
     }
 
     async fn restart(&self) -> Result<()> {
+        self.incomplete.store(true, Ordering::SeqCst);
         docker::restart(&self.docker, &self.name).await?;
         self.watch.follow_again().await;
         wait_for(
@@ -123,6 +129,7 @@ impl App {
             &self.file_canary,
         )
         .await?;
+        self.incomplete.store(false, Ordering::SeqCst);
         self.unanswered.store(false, Ordering::SeqCst);
         Ok(())
     }

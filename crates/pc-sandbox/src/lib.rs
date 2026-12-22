@@ -29,6 +29,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use watch::Watch;
 
+/// Runs the command after `$1` until the host's uptime reaches `$1`, so that restarting
+/// the container does not give it a new lifetime.
+const UNTIL_DEADLINE: &str = r#"read -r up _ < /proc/uptime; left=$(($1 - ${up%.*})); shift
+[ "$left" -gt 0 ] || exit 124
+exec timeout -s KILL "$left" "$@""#;
 const PRELOAD: &str = include_str!("../assets/preload.cjs");
 const CALLBACK_HOST: &str = "callback.proofcell";
 const CALLBACK_PORT: u16 = 9000;
@@ -418,6 +423,7 @@ async fn launch(
     command.push(format!("/app/{}", spec.plan.entry));
 
     guard.check(id, "sandbox.start")?;
+    let deadline = (gateway.uptime().await? + limits.lifetime.as_secs()).to_string();
     let app = format!("proofcell-{id}-app");
     docker::create(
         &docker,
@@ -428,7 +434,7 @@ async fn launch(
             network: network.clone(),
             aliases: vec!["app".to_owned()],
             entrypoint: Some(
-                ["timeout", "-s", "KILL", &lifetime]
+                ["sh", "-c", UNTIL_DEADLINE, "sh", &deadline]
                     .map(str::to_owned)
                     .to_vec(),
             ),
@@ -501,6 +507,7 @@ async fn launch(
             lifetime: limits.lifetime,
             startup: limits.startup,
             unanswered: AtomicBool::new(false),
+            incomplete: AtomicBool::new(false),
             restarts: tokio::sync::Mutex::new(0),
         }),
         canaries: vec![

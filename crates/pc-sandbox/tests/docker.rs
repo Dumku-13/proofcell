@@ -1046,3 +1046,49 @@ async fn a_bad_request_cannot_fail_every_later_one() {
     destroy(&run.id).await.unwrap();
     assert_eq!(labelled(&run.id).await, Vec::<String>::new());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_restart_does_not_extend_the_lifetime() {
+    let _shared = EVERYONE.read().await;
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5.1.0"}}"#),
+        ("server.js", HOSTILE),
+    ]);
+    let id = new_id();
+    let _cleanup = Cleanup(id.clone());
+    let limits = Limits {
+        lifetime: Duration::from_secs(25),
+        ..Limits::default()
+    };
+    let sandbox = Sandbox::start_with_limits(
+        spec(&id, dir.path(), "GET /ok"),
+        guard(),
+        Arc::new(MemorySink::default()),
+        limits,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(
+        sandbox
+            .send(&request("GET", "/crash", &[], None))
+            .await
+            .is_err()
+    );
+    assert_eq!(get(&sandbox, "/ok").await.body, "ok");
+    // Ten seconds after a fresh lifetime would still have left it running.
+    tokio::time::sleep(Duration::from_secs(19)).await;
+    let state = docker()
+        .inspect_container(
+            &format!("proofcell-{id}-app"),
+            None::<InspectContainerOptions>,
+        )
+        .await
+        .unwrap()
+        .state
+        .unwrap();
+    assert_eq!(state.running, Some(false), "{state:?}");
+    let late = sandbox.send(&request("GET", "/ok", &[], None)).await;
+    assert!(matches!(late, Err(TargetError::Unreachable(_))), "{late:?}");
+}

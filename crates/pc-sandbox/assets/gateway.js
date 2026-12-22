@@ -3,6 +3,7 @@
 "use strict";
 const http = require("node:http");
 const net = require("node:net");
+const os = require("node:os");
 
 const APP_HOST = "app";
 const APP_PORT = Number(process.env.APP_PORT);
@@ -132,6 +133,8 @@ process.stdin.on("data", (chunk) => {
     }
     if (message.op === "http") request(message);
     else if (message.op === "probe") probe(message);
+    // The kernel's clock, which restarting a container does not set back.
+    else if (message.op === "uptime") send({ id: message.id, seconds: Math.ceil(os.uptime()) });
   }
 });
 // The host is gone, so nothing is listening for answers.
