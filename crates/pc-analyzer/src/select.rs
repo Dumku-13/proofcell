@@ -98,7 +98,7 @@ pub(crate) fn is_secret(path: &str) -> bool {
 }
 
 /// A key file under an innocent name.
-fn holds_a_private_key(root: &Path, path: &str) -> bool {
+pub(crate) fn holds_a_private_key(root: &Path, path: &str) -> bool {
     std::fs::read(root.join(path)).is_ok_and(|bytes| {
         let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
         has(b"PRIVATE KEY-----") || has(b"\"private_key\"")

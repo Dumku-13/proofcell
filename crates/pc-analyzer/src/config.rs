@@ -72,12 +72,11 @@ pub(crate) fn package_json(root: &Path) -> Result<PackageJson> {
     })
 }
 
-/// Is this a real file inside the project once links are followed?
-pub(crate) fn is_inside(root: &Path, relative: &str) -> bool {
-    match (root.canonicalize(), root.join(relative).canonicalize()) {
-        (Ok(root), Ok(file)) => file.is_file() && file.starts_with(root),
-        _ => false,
-    }
+/// The file a path really leads to, links followed, if that is inside the project.
+pub(crate) fn resolved(root: &Path, relative: &str) -> Option<String> {
+    let root = root.canonicalize().ok()?;
+    let file = root.join(relative).canonicalize().ok()?;
+    file.is_file().then(|| pc_js::relative(&root, &file))?
 }
 
 /// A relative path that stays inside the project, with forward slashes.
@@ -105,7 +104,7 @@ pub fn load_config(root: &Path) -> Result<ProjectConfig> {
     match &config.entry {
         Some(entry) => {
             let clean = clean_relative(entry)
-                .filter(|e| is_inside(root, e))
+                .filter(|e| resolved(root, e).is_some())
                 .with_context(|| {
                     format!("invalid {CONFIG_FILE}: `entry` {entry:?} is not a file in the project")
                 })?;
@@ -115,9 +114,14 @@ pub fn load_config(root: &Path) -> Result<ProjectConfig> {
     }
     for service in &mut config.services {
         if let Some(seed) = &service.seed {
-            let Some(clean) =
-                clean_relative(seed).filter(|s| is_inside(root, s) && !crate::select::is_secret(s))
-            else {
+            let usable = |s: &String| {
+                resolved(root, s).is_some_and(|real| {
+                    !crate::select::is_secret(s)
+                        && !crate::select::is_secret(&real)
+                        && !crate::select::holds_a_private_key(root, &real)
+                })
+            };
+            let Some(clean) = clean_relative(seed).filter(usable) else {
                 bail!("invalid {CONFIG_FILE}: seed {seed:?} is not a usable file in the project");
             };
             service.seed = Some(clean);
