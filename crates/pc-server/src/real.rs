@@ -36,7 +36,7 @@ impl Engine for RealEngine {
         pc_analyzer::plan(root, endpoint)
     }
 
-    fn scan(&self, root: &Path, project_id: Uuid) -> Result<Vec<Finding>> {
+    fn scan(&self, root: &Path, project_id: Uuid) -> Result<pc_scanners::StaticScan> {
         pc_scanners::run_static(root, project_id)
     }
 

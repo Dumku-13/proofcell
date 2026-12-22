@@ -486,7 +486,7 @@ async fn scan(
         engine.scan(Path::new(&project.workspace_path), project.id)
     });
     s.store
-        .replace_scan(id, &found.await.map_err(bad)??)
+        .replace_scan(id, &found.await.map_err(bad)??.findings)
         .await?;
     // Read back, so the order is the same as everywhere else.
     let all = s.store.findings(Some(id), None).await?;

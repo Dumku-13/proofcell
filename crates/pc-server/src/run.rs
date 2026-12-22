@@ -389,9 +389,9 @@ async fn scan_files(
         .filter_map(|n| n.file.as_deref())
         .collect();
     let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);
-    let all = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
+    let scan = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
     let mut found = 0;
-    for mut finding in all {
+    for mut finding in scan.findings {
         if finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
             finding.session_id = Some(session.id);
             finding
@@ -402,17 +402,37 @@ async fn scan_files(
         }
     }
     let unique: std::collections::BTreeSet<_> = files.iter().collect();
+    // A file this endpoint actually uses was not (or not fully) read: the
+    // absence of a finding there proves nothing, so this can never pass.
+    let missed: Vec<String> = scan
+        .skipped
+        .iter()
+        .filter(|(f, _)| files.contains(&f.as_str()))
+        .map(|(f, reason)| format!("{f} ({reason})"))
+        .collect();
+    let outcome = if !missed.is_empty() {
+        CheckOutcome::Inconclusive
+    } else if found > 0 {
+        CheckOutcome::Failed
+    } else {
+        CheckOutcome::Passed
+    };
+    let note = if missed.is_empty() {
+        format!("{} files read, {found} findings", unique.len())
+    } else {
+        format!(
+            "{} files read, {found} findings; not fully analyzed: {}",
+            unique.len(),
+            missed.join(", ")
+        )
+    };
     let check = CheckResult {
         rule_id: "static".into(),
         title: "White-box analysis of the files this endpoint uses".into(),
         suite: Suite::Static,
-        outcome: if found > 0 {
-            CheckOutcome::Failed
-        } else {
-            CheckOutcome::Passed
-        },
+        outcome,
         requests: 0,
-        note: Some(format!("{} files read, {found} findings", unique.len())),
+        note: Some(note),
     };
     sink.emit(EventKind::Check, serde_json::to_value(&check)?);
     Ok(())
