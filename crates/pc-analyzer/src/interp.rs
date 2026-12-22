@@ -17,7 +17,11 @@ const MAX_CALLS: u32 = 20_000;
 const MAX_STEPS: u32 = 1_000_000;
 const MAX_NESTING: u32 = 64;
 const MAX_STRING: usize = 8 * 1024;
+/// Total elements of an array, nested ones included.
 const MAX_ARRAY: usize = 1_000;
+const MAX_ARRAY_DEPTH: usize = 8;
+const MAX_WRAPPED: usize = 8;
+const MAX_PACKAGE: usize = 200;
 const MAX_OBJECTS: usize = 100_000;
 const MAX_LAYERS: u32 = 5_000;
 pub(crate) const METHODS: [&str; 7] = ["get", "post", "put", "patch", "delete", "head", "options"];
@@ -265,7 +269,9 @@ impl<'a> Interp<'a> {
                 Object::Plain(map) => map.get(name).cloned().unwrap_or(Value::Unknown),
                 _ => Value::Unknown,
             },
-            Value::Package(p) => Value::Package(format!("{p}.{name}")),
+            Value::Package(p) if p.len() + name.len() < MAX_PACKAGE => {
+                Value::Package(format!("{p}.{name}"))
+            }
             _ => Value::Unknown,
         }
     }
@@ -641,6 +647,20 @@ impl<'a> Interp<'a> {
     }
 
     fn bind(&mut self, file: FileId, pattern: Node<'a>, value: Value<'a>, scope: ScopeId) {
+        self.bind_within(file, pattern, value, scope, 16);
+    }
+
+    fn bind_within(
+        &mut self,
+        file: FileId,
+        pattern: Node<'a>,
+        value: Value<'a>,
+        scope: ScopeId,
+        depth: u32,
+    ) {
+        let Some(depth) = depth.checked_sub(1) else {
+            return;
+        };
         match pattern.kind() {
             "identifier" | "shorthand_property_identifier_pattern" => {
                 self.declare(scope, self.text(file, pattern), value);
@@ -659,13 +679,13 @@ impl<'a> Interp<'a> {
                             {
                                 let key = self.text(file, key).trim_matches(['"', '\'']);
                                 let v = self.property(&value, key);
-                                self.bind(file, target, v, scope);
+                                self.bind_within(file, target, v, scope, depth);
                             }
                         }
                         "object_assignment_pattern" => {
                             if let Some(left) = field(part, "left") {
                                 let v = self.property(&value, self.text(file, left));
-                                self.bind(file, left, v, scope);
+                                self.bind_within(file, left, v, scope, depth);
                             }
                         }
                         _ => {}
@@ -675,7 +695,7 @@ impl<'a> Interp<'a> {
             "array_pattern" => {
                 if let Value::Array(items) = value {
                     for (target, item) in named(pattern).into_iter().zip(items) {
-                        self.bind(file, target, item.value, scope);
+                        self.bind_within(file, target, item.value, scope, depth);
                     }
                 }
             }
@@ -685,7 +705,7 @@ impl<'a> Interp<'a> {
                         (Value::Unknown, Some(right)) => self.eval(file, right, scope),
                         (value, _) => value,
                     };
-                    self.bind(file, left, value, scope);
+                    self.bind_within(file, left, value, scope, depth);
                 }
             }
             _ => {}
@@ -732,17 +752,28 @@ impl<'a> Interp<'a> {
 
     /// Arguments or array elements as items. `...list` is spread.
     fn items(&mut self, file: FileId, args: &[Node<'a>], scope: ScopeId) -> Vec<Item<'a>> {
-        let mut out = Vec::new();
+        let mut out: Vec<Item<'a>> = Vec::new();
+        let mut size = 0;
         for arg in args {
+            if size > MAX_ARRAY {
+                break;
+            }
             if arg.kind() == "spread_element" {
                 if let Some(inner) = named(*arg).first()
                     && let Value::Array(items) = self.eval(file, *inner, scope)
                 {
-                    out.extend(items.into_iter().take(MAX_ARRAY));
+                    for item in items {
+                        size += 1 + weight(&item.value).0;
+                        out.push(item);
+                        if size > MAX_ARRAY {
+                            break;
+                        }
+                    }
                 }
                 continue;
             }
             let value = self.eval(file, *arg, scope);
+            size += 1 + weight(&value).0;
             out.push(Item {
                 name: self.name_of(file, *arg),
                 value,
@@ -770,7 +801,6 @@ impl<'a> Interp<'a> {
         self.depth -= 1;
         match value {
             Value::Str(s) if s.len() > MAX_STRING => Value::Unknown,
-            Value::Array(items) if items.len() > MAX_ARRAY => Value::Unknown,
             value => value,
         }
     }
@@ -795,7 +825,7 @@ impl<'a> Interp<'a> {
                             return Value::Unknown;
                         };
                         match self.eval(file, inner, scope) {
-                            Value::Str(s) => out.push_str(&s),
+                            Value::Str(s) if out.len() + s.len() <= MAX_STRING => out.push_str(&s),
                             _ => return Value::Unknown,
                         }
                     }
@@ -806,7 +836,7 @@ impl<'a> Interp<'a> {
             }
             "array" => {
                 let children = named(node);
-                Value::Array(self.items(file, &children, scope))
+                array(self.items(file, &children, scope))
             }
             "object" => {
                 let mut map = BTreeMap::new();
@@ -1029,14 +1059,14 @@ impl<'a> Interp<'a> {
                             results.push(Item { name: None, value });
                         }
                     }
-                    return Value::Array(results);
+                    return array(results);
                 }
                 Value::Class(class) => {
                     let target = self.static_member(class, method);
                     return self.apply(file, target, &args, scope);
                 }
                 Value::Package(p) => {
-                    let target = Value::Package(format!("{p}.{method}"));
+                    let target = self.property(&Value::Package(p), method);
                     return self.apply(file, target, &args, scope);
                 }
                 // e.g. `db.connect().then(start)`
@@ -1085,12 +1115,15 @@ impl<'a> Interp<'a> {
             return result;
         }
         match result {
-            Value::Func(f) => Value::Wrapped(std::iter::once(f).chain(handed).collect()),
+            Value::Func(f) => {
+                Value::Wrapped(std::iter::once(f).chain(handed).take(MAX_WRAPPED).collect())
+            }
             Value::Wrapped(mut fs) => {
                 fs.extend(handed);
+                fs.truncate(MAX_WRAPPED);
                 Value::Wrapped(fs)
             }
-            Value::Unknown => Value::Wrapped(handed),
+            Value::Unknown => Value::Wrapped(handed.into_iter().take(MAX_WRAPPED).collect()),
             other => other,
         }
     }
@@ -1376,6 +1409,28 @@ fn is_router_factory(package: &str) -> bool {
         package,
         "express.Router" | "express.default.Router" | "express-promise-router"
     )
+}
+
+/// Elements and nesting depth of a value. Cheap, because every array is bounded.
+fn weight(value: &Value<'_>) -> (usize, usize) {
+    match value {
+        Value::Array(items) => items.iter().fold((0, 1), |(count, depth), item| {
+            let (c, d) = weight(&item.value);
+            (count + 1 + c, depth.max(d + 1))
+        }),
+        _ => (0, 0),
+    }
+}
+
+/// The only way to make an array value, so copying or walking one stays cheap.
+fn array(items: Vec<Item<'_>>) -> Value<'_> {
+    let value = Value::Array(items);
+    let (count, depth) = weight(&value);
+    if count > MAX_ARRAY || depth > MAX_ARRAY_DEPTH {
+        Value::Unknown
+    } else {
+        value
+    }
 }
 
 fn flatten_into<'a>(items: Vec<Item<'a>>, out: &mut Vec<Item<'a>>) {

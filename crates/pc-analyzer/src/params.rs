@@ -268,6 +268,13 @@ impl<'a> Scan<'_, 'a, '_> {
     }
 
     fn bind(&mut self, pattern: Node<'a>, alias: &Alias) {
+        self.bind_within(pattern, alias, 16);
+    }
+
+    fn bind_within(&mut self, pattern: Node<'a>, alias: &Alias, depth: u32) {
+        let Some(depth) = depth.checked_sub(1) else {
+            return;
+        };
         match pattern.kind() {
             "identifier" | "shorthand_property_identifier_pattern" => {
                 self.aliases
@@ -306,12 +313,12 @@ impl<'a> Scan<'_, 'a, '_> {
                         "assignment_pattern" => field(target, "left").unwrap_or(target),
                         _ => target,
                     };
-                    self.bind(target, &inner);
+                    self.bind_within(target, &inner, depth);
                 }
             }
             "assignment_pattern" => {
                 if let Some(left) = field(pattern, "left") {
-                    self.bind(left, alias);
+                    self.bind_within(left, alias, depth);
                 }
             }
             _ => {}

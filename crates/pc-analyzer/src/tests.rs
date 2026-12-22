@@ -542,6 +542,40 @@ fn hostile_code_stays_within_budget() {
 }
 
 #[test]
+fn values_cannot_grow_without_bound() {
+    let pattern = format!("const {}x{} = a;", "[".repeat(20_000), "]".repeat(20_000));
+    let nested = "for (const i of [1,2,3,4,5,6,7,8,9,10])".repeat(3);
+    let holes = "${s}".repeat(20_000);
+    let found = endpoints_of(&[(
+        "server.js",
+        &format!(
+            r#"const app = require('express')();
+            app.get('/ok', h);
+            let a = [1]; let f = () => 1; let p = require('pkg'); let s = 'aaaaaaaaaaaaaaaa';
+            {nested} {{ a = [a, a]; f = wrap(f, f); p = p.more; s = s + s; app.use([a, a], f); }}
+            const big = `{holes}`;
+            {pattern}
+            app.get('/q', ({{ query: {{ a: {{ b: {{ c }} }} }} }}) => c);
+            "#
+        ),
+    )]);
+    assert!(ids(&found).contains(&"GET /ok"));
+}
+
+#[test]
+fn a_seed_that_is_really_a_secret_is_refused() {
+    let dir = project(&[
+        (
+            "proofcell.json",
+            r#"{"services":[{"kind":"postgres","env":"DATABASE_URL","seed":"seed.sql"}]}"#,
+        ),
+        ("seed.sql", "-----BEGIN PRIVATE KEY-----"),
+    ]);
+    let error = format!("{:#}", crate::load_config(dir.path()).unwrap_err());
+    assert!(error.contains("not a usable file"), "{error}");
+}
+
+#[test]
 fn secret_files_never_reach_a_plan() {
     use crate::select::is_secret;
     for path in [
