@@ -1,6 +1,7 @@
 //! `paths` and `baseUrl` from `tsconfig.json`, which `tsx` also follows at run time.
 
 use crate::config;
+use crate::select::is_secret;
 use pc_js::Import;
 use serde_json::Value;
 use std::path::Path;
@@ -129,6 +130,10 @@ fn join(dir: &str, path: &str) -> Option<String> {
 
 fn read(root: &Path, file: &str) -> Option<Value> {
     let real = config::resolved(root, file)?;
+    // `extends` can name any file.
+    if is_secret(file) || is_secret(&real) {
+        return None;
+    }
     let path = root.join(real);
     if std::fs::metadata(&path).ok()?.len() > MAX_BYTES {
         return None;

@@ -776,3 +776,20 @@ fn tsconfig_is_read_with_comments_extends_and_nothing_outside_the_project() {
         .collect();
     assert_eq!(ids, ["GET /aliased"]);
 }
+
+#[test]
+fn a_tsconfig_cannot_pull_a_secret_file_into_the_sandbox() {
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
+        ("tsconfig.json", r#"{"extends":"./secrets.json"}"#),
+        ("secrets.json", r#"{"token":"do-not-copy"}"#),
+        (
+            "server.ts",
+            "import express from 'express';\nconst app = express();\napp.get('/', (q, s) => s.end());\napp.listen(3000);\n",
+        ),
+    ]);
+    let endpoint = list_endpoints(dir.path()).unwrap().remove(0);
+    let plan = plan(dir.path(), &endpoint).unwrap();
+    assert!(plan.files.iter().any(|f| f == "tsconfig.json"), "{plan:?}");
+    assert!(!plan.files.iter().any(|f| f == "secrets.json"), "{plan:?}");
+}

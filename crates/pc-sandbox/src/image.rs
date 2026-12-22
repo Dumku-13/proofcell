@@ -37,12 +37,9 @@ fn checked(path: &str) -> Result<PathBuf> {
                 .all(|c| matches!(c, Component::Normal(_))),
         "refusing to copy {path:?}: not a plain relative path"
     );
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    // The analyzer's rule again, in case a plan did not come from it.
     ensure!(
-        !(name.starts_with(".env")
-            || name.ends_with(".pem")
-            || name.ends_with(".key")
-            || name == ".npmrc"),
+        !pc_analyzer::is_secret(path),
         "refusing to copy {path:?}: it looks like a secret"
     );
     Ok(path_buf)
@@ -386,7 +383,14 @@ mod tests {
     #[test]
     fn refuses_secrets_and_paths_outside_the_project() {
         let dir = project();
-        for bad in [".env", "../x.js", "/etc/passwd", "server.js/../../x"] {
+        for bad in [
+            ".env",
+            "secrets.json",
+            "keys/id_rsa",
+            "../x.js",
+            "/etc/passwd",
+            "server.js/../../x",
+        ] {
             let wanted = plan(&["server.js", bad]);
             let result = context(dir.path(), &wanted, "", &pc_core::NullSink);
             assert!(result.is_err(), "{bad} was accepted");
