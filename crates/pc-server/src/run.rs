@@ -190,11 +190,7 @@ async fn supervise(
                 Err(anyhow!("stopped after the {} minute limit", state.run_timeout.as_secs() / 60))
             }
         };
-        if !work.is_finished() {
-            work.abort();
-            // Wait until it is really gone, or it could still create containers after cleanup.
-            let _ = work.await;
-        }
+        stop(work).await;
         set_status(
             &state,
             &mut session,
@@ -244,6 +240,15 @@ async fn supervise(
     sink.queue().sender = None;
     let _ = writer.await;
     state.remove_run(session.id);
+}
+
+/// Waits until an aborted task is really gone, or it could still create containers after
+/// the cleanup.
+async fn stop<T>(work: tokio::task::JoinHandle<T>) {
+    if !work.is_finished() {
+        work.abort();
+        let _ = work.await;
+    }
 }
 
 async fn destroy(state: &Shared, id: &str) -> Result<()> {
@@ -444,7 +449,8 @@ pub async fn replay(state: Shared, project: Project, finding: Finding) -> Result
     );
     tokio::spawn(async move {
         let inner = state.clone();
-        let work = async move {
+        // A task of its own, so that a panic cannot skip the cleanup below.
+        let mut work = tokio::spawn(async move {
             let _slot = inner.slots.acquire().await?;
             let root = PathBuf::from(&project.workspace_path);
             let endpoints = inner.endpoints(&project).await?;
@@ -472,12 +478,13 @@ pub async fn replay(state: Shared, project: Project, finding: Finding) -> Result
                 response,
                 reproduced,
             })
-        };
+        });
         let result = tokio::select! {
-            done = work => done,
+            done = &mut work => done.unwrap_or_else(|e| Err(anyhow!("internal error: {e}"))),
             () = cancel.cancelled() => Err(anyhow!("cancelled")),
             () = tokio::time::sleep(state.run_timeout) => Err(anyhow!("the replay took too long")),
         };
+        stop(work).await;
         let cleaned = destroy(&state, &id.to_string()).await;
         state.remove_run(id);
         cleaned.and(result)

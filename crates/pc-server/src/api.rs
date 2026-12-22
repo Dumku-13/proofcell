@@ -1,10 +1,10 @@
 use crate::state::{KILL_SETTING, Shared};
 use crate::{import, report, run};
 use axum::extract::{Path as UrlPath, Query, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
@@ -89,7 +89,7 @@ pub fn router(state: Shared, ui: Option<PathBuf>) -> Router {
 }
 
 /// Keeps other web pages out: DNS rebinding shows up in `Host`, cross-site requests in
-/// `Origin` or `Sec-Fetch-Site`.
+/// `Origin` or `Sec-Fetch-Site`. Opening the UI from a link elsewhere is fine.
 fn is_ours(request: &Request, port: u16) -> bool {
     let ours = |host: &str| {
         ["127.0.0.1", "localhost", "[::1]"]
@@ -102,10 +102,40 @@ fn is_ours(request: &Request, port: u16) -> bool {
             .get(name)
             .map(|v: &HeaderValue| v.to_str().unwrap_or("?"))
     };
-    let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     text(header::HOST).is_some_and(ours)
         && text(header::ORIGIN).is_none_or(|o| o.strip_prefix("http://").is_some_and(ours))
-        && !(changes && text(HeaderName::from_static("sec-fetch-site")) == Some("cross-site"))
+        && !(is_api(request)
+            && text(HeaderName::from_static("sec-fetch-site")) == Some("cross-site"))
+}
+
+fn is_api(request: &Request) -> bool {
+    request.uri().path().starts_with("/api")
+}
+
+/// Compares every byte, so timing tells nothing about the token.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// The cookie of the browser that opened the start link, or a bearer token for scripts.
+fn knows_token(headers: &HeaderMap, state: &Shared) -> bool {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let name = format!("proofcell_{}=", state.port);
+    let cookie = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split("; "))
+        .find_map(|c| c.strip_prefix(&name));
+    bearer.or(cookie).is_some_and(|t| same(t, &state.token))
+}
+
+#[derive(Deserialize)]
+struct Login {
+    token: String,
 }
 
 async fn protect(State(state): State<Shared>, request: Request, next: Next) -> Response {
@@ -115,6 +145,29 @@ async fn protect(State(state): State<Shared>, request: Request, next: Next) -> R
             "Requests from other sites are refused".into(),
         )
         .into_response();
+    }
+    if !is_api(&request)
+        && let Ok(Query(login)) = Query::<Login>::try_from_uri(request.uri())
+        && same(&login.token, &state.token)
+    {
+        // Back to the same page without the token, so it stays out of the history.
+        let cookie = format!(
+            "proofcell_{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000",
+            state.port, state.token
+        );
+        let to = format!("/{}", request.uri().path().trim_start_matches('/'));
+        return (
+            [
+                (header::SET_COOKIE, cookie),
+                (header::REFERRER_POLICY, "no-referrer".into()),
+            ],
+            Redirect::to(&to),
+        )
+            .into_response();
+    }
+    if is_api(&request) && !knows_token(request.headers(), &state) {
+        let message = "Open Proofcell with the link it printed when it started";
+        return ApiError(StatusCode::UNAUTHORIZED, message.into()).into_response();
     }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -166,7 +219,7 @@ struct Dir {
 
 async fn browse(Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
     let path = match q.path.filter(|p| !p.trim().is_empty()) {
-        Some(p) => std::path::absolute(p.trim()).map_err(bad)?,
+        Some(p) => import::local_path(&p).map_err(bad)?,
         None => std::env::home_dir().ok_or_else(|| missing("Home folder"))?,
     };
     let listed = tokio::task::spawn_blocking(move || {

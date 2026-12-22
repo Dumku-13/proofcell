@@ -17,14 +17,5 @@ try {
 } finally { Pop-Location }
 cargo build --release -p pc-server
 if ($LASTEXITCODE) { throw 'The server build failed' }
-if (-not $NoBrowser) {
-    # Opens once the server answers, without holding it up.
-    Start-Job -ArgumentList $Port {
-        param($Port)
-        foreach ($i in 1..60) {
-            try { Invoke-RestMethod "http://127.0.0.1:$Port/api/health" | Out-Null; Start-Process "http://127.0.0.1:$Port"; break }
-            catch { Start-Sleep -Milliseconds 500 }
-        }
-    } | Out-Null
-}
-& .\target\release\pc-server.exe --port $Port
+$open = if ($NoBrowser) { @() } else { @('--open') }
+& .\target\release\pc-server.exe --port $Port @open

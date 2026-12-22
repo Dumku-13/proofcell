@@ -15,7 +15,8 @@ Needs Windows with [Docker Desktop](https://docs.docker.com/desktop/) running,
 powershell -ExecutionPolicy Bypass -File start.ps1
 ```
 
-This builds the UI and the server and opens <http://127.0.0.1:7878>. To try it, import
+This builds the UI and the server and opens the start link in your browser. The link holds a session
+token; the server refuses requests without it. To try it, import
 `fixtures/vuln-express`, an intentionally vulnerable app, and compare it with
 `fixtures/fixed-express`.
 

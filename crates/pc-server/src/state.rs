@@ -24,6 +24,8 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub audit_path: PathBuf,
     pub port: u16,
+    /// Proves that a request comes from the user's own browser or script.
+    pub token: String,
     pub run_timeout: Duration,
     /// One sandbox at a time: they are heavy, and results stay comparable.
     pub slots: Semaphore,
@@ -48,6 +50,15 @@ impl AppState {
             guard.engage_kill_switch();
         }
         store.fail_interrupted().await?;
+        // Kept across restarts, so an open tab and its cookie keep working.
+        let token = match store.get("token").await? {
+            Some(token) => token,
+            None => {
+                let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+                store.set("token", &token).await?;
+                token
+            }
+        };
         Ok(Arc::new(Self {
             store,
             engine,
@@ -55,6 +66,7 @@ impl AppState {
             data_dir,
             audit_path,
             port,
+            token,
             run_timeout: Duration::from_secs(15 * 60),
             slots: Semaphore::new(1),
             runs: Mutex::default(),

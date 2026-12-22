@@ -19,6 +19,9 @@ struct Args {
     /// Folder with the built UI.
     #[arg(long, env = "PROOFCELL_UI", default_value = "ui/dist")]
     ui: PathBuf,
+    /// Open the UI in the default browser.
+    #[arg(long)]
+    open: bool,
 }
 
 #[tokio::main]
@@ -41,6 +44,7 @@ async fn main() -> Result<()> {
             )
         })?;
 
+    let open = args.open;
     let data = std::path::absolute(&args.data)?;
     let state = AppState::new(data, args.port, Arc::new(RealEngine)).await?;
     let sweep = state.clone();
@@ -59,7 +63,16 @@ async fn main() -> Result<()> {
     if ui.is_none() {
         tracing::warn!("No built UI found. Run `pnpm build` in ui/, or use the API only.");
     }
-    tracing::info!("Proofcell is ready at http://127.0.0.1:{}", args.port);
+    println!(
+        "\nProofcell is ready. Open this link:\n\n  http://127.0.0.1:{}/?token={}\n",
+        args.port, state.token
+    );
+    if open {
+        open_browser(&format!(
+            "http://127.0.0.1:{}/?token={}",
+            args.port, state.token
+        ));
+    }
     let app = api::router(state.clone(), ui);
     tokio::select! {
         served = axum::serve(listener, app) => served?,
@@ -75,4 +88,21 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn open_browser(url: &str) {
+    let (program, first): (_, &[&str]) = if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    if let Err(e) = std::process::Command::new(program)
+        .args(first)
+        .arg(url)
+        .spawn()
+    {
+        tracing::warn!("could not open the browser: {e}");
+    }
 }

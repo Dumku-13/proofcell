@@ -27,6 +27,7 @@ struct Fake {
     panic: AtomicBool,
     destroy_fails: AtomicBool,
     clean: AtomicBool,
+    replay_panics: AtomicBool,
     started: Mutex<Vec<String>>,
     destroyed: Mutex<Vec<String>>,
     sweeps: AtomicUsize,
@@ -115,6 +116,7 @@ impl Engine for Fake {
         Ok(vec![])
     }
     fn reproduces(&self, _: &Finding, _: &HttpResponse) -> Option<bool> {
+        assert!(!self.replay_panics.load(SeqCst), "replay bug");
         Some(true)
     }
     async fn docker_version(&self) -> Option<String> {
@@ -213,7 +215,8 @@ impl App {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
-            .header("host", "127.0.0.1:7878");
+            .header("host", "127.0.0.1:7878")
+            .header("authorization", format!("Bearer {}", self.state.token));
         if body.is_some() {
             request = request.header("content-type", "application/json");
         }
@@ -496,7 +499,10 @@ async fn other_sites_and_other_files_stay_out() {
         ("origin", "https://evil.test"),
         ("sec-fetch-site", "cross-site"),
     ] {
-        let mut request = Request::builder().method("POST").uri("/api/kill");
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/kill")
+            .header("authorization", format!("Bearer {}", app.state.token));
         if name != "host" {
             request = request.header("host", "127.0.0.1:7878");
         }
@@ -533,4 +539,74 @@ async fn other_sites_and_other_files_stay_out() {
         )
         .await;
     assert_eq!(ok["content"], "/x");
+}
+
+#[tokio::test]
+async fn the_api_needs_the_token_and_the_start_link_sets_it() {
+    let app = App::new().await;
+    let get = |uri: String, cookie: Option<String>| {
+        let mut r = Request::builder().uri(uri).header("host", "127.0.0.1:7878");
+        if let Some(c) = cookie {
+            r = r.header("cookie", c);
+        }
+        app.router.clone().oneshot(r.body(Body::empty()).unwrap())
+    };
+    let api = "/api/projects".to_owned();
+    assert_eq!(
+        get(api.clone(), None).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let wrong = Some("proofcell_7878=nope".to_owned());
+    assert_eq!(
+        get(api.clone(), wrong).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // The token in an API address is not enough: addresses end up in logs.
+    let in_url = format!("{api}?token={}", app.state.token);
+    assert_eq!(
+        get(in_url, None).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let response = get(format!("//evil.test/?token={}", app.state.token), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["location"],
+        "/evil.test/",
+        "never leaves this server"
+    );
+    let response = get(format!("/?token={}", app.state.token), None)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()["location"], "/");
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    assert_eq!(
+        get(api, Some(cookie)).await.unwrap().status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_crashing_replay_cleans_up() {
+    let app = App::new().await;
+    let project = app.import().await;
+    let id = app.run(&project).await;
+    app.finish(&id).await;
+    let found = app.json("GET", "/api/findings", None).await;
+    let f = found[0]["id"].as_str().unwrap();
+    app.fake.replay_panics.store(true, SeqCst);
+    let (status, _) = app
+        .call("POST", &format!("/api/findings/{f}/replay"), None)
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!app.state.has_runs(None));
+    assert_eq!(app.fake.started.lock().unwrap().len(), 2);
+    app.assert_cleaned();
 }
