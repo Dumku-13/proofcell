@@ -4,18 +4,20 @@ Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `
 
 ## Done
 - Contracts, shared types, guard, JS parsing crate (`pc-core`, `pc-js`).
-- `pc-store`, `pc-server` as a library: API, run lifecycle, reports, import, kill switch. Tested with a fake engine.
+- `pc-store`, `pc-server`: API with session token, run lifecycle, reports, import, kill switch.
+- `pc-analyzer` merged. `pc-scanners` first slice merged: white-box scan is exact on both fixtures through the API;
+  dynamic SQL injection and authorization matrix pass their own Docker tests.
+- `scripts/e2e.mjs`: full run over both fixtures (needs the sandbox).
 
 ## In progress (linked sessions, each on its own branch and worktree)
-- `claude/engine-ac21cc`: `pc-analyzer`, `pc-sandbox`
-- `claude/scanners-78d664`: `pc-scanners`, `fixtures/`
-- `claude/ui-51aae2`: `ui/`
+- `claude/engine-ac21cc`: `pc-sandbox`
+- `claude/scanners-78d664`: remaining detectors, fixture routes, Semgrep
+- `claude/ui-51aae2`: `ui/` (its mock server uses port 7879)
 
 ## Next
-- When the engine and scanner crates are merged: add `pc-server/src/main.rs` and `real.rs` (adapter to
-  the crates, exactly the interfaces in `API.md`), then run the whole flow on the fixtures.
+- When `pc-sandbox` lands: merge, replace the four refusing sandbox methods in `crates/pc-server/src/real.rs`
+  with calls to `pc_sandbox` (`docker_version`, `Sandbox::start`, `destroy`, `cleanup_orphans`), run `node scripts/e2e.mjs`.
 - Browser QA, review cycles, security review, then extras (SBOM and CVE check, FastAPI), `MORNING_REPORT.md`.
 
 ## Broken or unverified
-- Nothing runs end to end yet: there is no server binary until the engine crates are merged.
-- `start.ps1` has not been run.
+- No sandboxed run through the server yet. `start.ps1` has not been run.
