@@ -629,3 +629,46 @@ fn large_strings_cannot_be_multiplied_through_arrays() {
     )]);
     assert!(ids(&found).contains(&"GET /ok"));
 }
+
+/// Values that are copied without being evaluated again, and names and paths.
+#[test]
+fn copies_names_and_paths_are_bounded_too() {
+    let name = "n".repeat(100_000);
+    let big = (0..5_000).map(|i| format!("k{i}: 1, ")).collect::<String>();
+    let nested = "for (const i of [1,2,3,4,5,6,7,8,9,10])".repeat(5);
+    let paths = vec![format!("'/{}'", "p".repeat(400)); 900].join(",");
+    let handlers = "h, ".repeat(900);
+    let found = endpoints_of(&[
+        (
+            "server.js",
+            &format!(
+                r#"const app = require('express')();
+                app.get('/ok', {name}, requireAuth, h);
+                const big = {{ {big} }};
+                const s = '{long}';
+                {nested} {{
+                  const spread = {{ ...big, s }};
+                  const a = {{ s }}; const {{ s: b }} = a; const c = b; module.exports.d = spread;
+                  app.use({handlers} h);
+                  app.get([{paths}], h);
+                  app.route('/r').all({name}, h);
+                }}
+                app.get('/query', (req) => req.query.{name} + req.query.short);
+                "#,
+                long = "x".repeat(8_000),
+            ),
+        ),
+        (
+            "again.js",
+            "export * from './server';\n".repeat(2_000).as_str(),
+        ),
+    ]);
+    let ok = get(&found, "GET /ok");
+    assert_eq!(ok.middlewares, ["inline", "requireAuth"]);
+    assert!(found.len() <= 2_000);
+    for endpoint in &found {
+        assert!(endpoint.path.len() <= 512, "{}", endpoint.path.len());
+        assert!(endpoint.middlewares.len() <= 64);
+        assert!(endpoint.params.iter().all(|p| p.name.len() <= 200));
+    }
+}
