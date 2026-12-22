@@ -12,6 +12,4 @@
 | Kill switch is stored and survives a restart | Fails safe |
 | Session token per start, UI on `proofcell.localhost` | Docker Desktop lets containers reach the host's loopback, so an open local API is not enough. Cookies are shared between ports, so the UI gets a host name of its own |
 | Accepted: the start link is briefly visible in a process argument, and a hostile local server could steer the browser to `proofcell.localhost` on its own port | Both need a program that already runs as the user, outside our sandbox |
-- **Only packages from the public npm registry are installed.** Git, URL, file and folder dependencies can run code during
-  the install even with scripts disabled, so they are left out and shown as missing. The cost: packages from a private
-  registry or mirror are left out too, so endpoints that need them cannot be tested fully yet.
+| Only packages from the public npm registry are installed; the rest is shown as missing | Git, URL, file and folder dependencies can run code during the install even with scripts disabled. Cost: packages from a private registry or mirror are left out too |
