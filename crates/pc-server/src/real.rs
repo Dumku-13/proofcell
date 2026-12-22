@@ -13,7 +13,10 @@ use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub struct RealEngine;
+pub struct RealEngine {
+    /// Marks our sandboxes, so that several servers can share one Docker.
+    pub instance: String,
+}
 
 #[async_trait]
 impl Engine for RealEngine {
@@ -57,7 +60,9 @@ impl Engine for RealEngine {
             config,
             plan,
         } = request;
+        let instance = self.instance.clone();
         let spec = SandboxSpec {
+            instance,
             id,
             root,
             config,
@@ -71,7 +76,7 @@ impl Engine for RealEngine {
     }
 
     async fn cleanup_orphans(&self) -> Result<usize> {
-        pc_sandbox::cleanup_orphans().await
+        pc_sandbox::cleanup_orphans(&self.instance).await
     }
 
     async fn test(&self, run: DynamicRun<'_>) -> Result<()> {
