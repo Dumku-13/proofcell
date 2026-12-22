@@ -1,0 +1,244 @@
+import { describe, expect, it } from "vitest";
+import type { Endpoint, Finding, Session } from "../api/types";
+import { matchesExchange } from "../features/run/exchangeFilter";
+import { countOutcomes, sortChecks } from "./checks";
+import { filterEndpoints, filterFindings, filterSessions, severityList } from "./filters";
+import { formatAgo, formatBytes, formatDuration, plural } from "./format";
+import { layoutGraph } from "./graph";
+import { toGrid } from "./matrix";
+import { phases } from "./phases";
+import { proofNeedles, segments } from "./proof";
+import { countSeverities } from "./severity";
+import { clip, reveal, stripAnsi } from "./text";
+import { buildTree } from "./tree";
+import { requestMessage, responseMessage } from "./wire";
+
+const endpoint = (method: string, path: string, extra: Partial<Endpoint> = {}): Endpoint => ({
+  id: `${method} ${path}`,
+  method,
+  path,
+  file: "server.js",
+  line: 1,
+  handler: null,
+  middlewares: [],
+  params: [],
+  ...extra,
+});
+
+const finding = (severity: Finding["severity"], extra: Partial<Finding> = {}): Finding => ({
+  id: severity,
+  project_id: "p",
+  session_id: null,
+  source: "dynamic",
+  rule_id: "r",
+  title: severity,
+  severity,
+  confidence: "high",
+  cwe: "CWE-1",
+  file: null,
+  line: null,
+  endpoint_id: null,
+  param: null,
+  fingerprint: severity,
+  description: "",
+  evidence: { request: null, response: null, trace: [], note: null },
+  recommendation: "",
+  ...extra,
+});
+
+describe("filters", () => {
+  const endpoints = [
+    endpoint("GET", "/users/:id", { middlewares: ["requireAuth"] }),
+    endpoint("POST", "/tools/ping", { file: "routes/tools.js", params: [{ name: "host", location: "body", file: "x", line: 1 }] }),
+  ];
+
+  it("matches every word against method, path, file, middleware and inputs", () => {
+    expect(filterEndpoints(endpoints, "  ")).toHaveLength(2);
+    expect(filterEndpoints(endpoints, "get auth").map((e) => e.method)).toEqual(["GET"]);
+    expect(filterEndpoints(endpoints, "HOST tools").map((e) => e.method)).toEqual(["POST"]);
+    expect(filterEndpoints(endpoints, "get tools")).toHaveLength(0);
+  });
+
+  it("filters findings and sorts the most severe first", () => {
+    const list = [finding("low"), finding("critical", { project_id: "q" }), finding("high", { source: "static", cwe: "CWE-89" })];
+    expect(filterFindings(list, {}).map((f) => f.severity)).toEqual(["critical", "high", "low"]);
+    expect(filterFindings(list, { severity: ["low", "high"] })).toHaveLength(2);
+    expect(filterFindings(list, { source: "static" })).toHaveLength(1);
+    expect(filterFindings(list, { project: "q" })).toHaveLength(1);
+    expect(filterFindings(list, { q: "cwe-89" })).toHaveLength(1);
+  });
+
+  it("filters sessions by project, status and text", () => {
+    const session = { project_id: "p", status: "failed", endpoint_id: "GET /x", error: "boom" } as Session;
+    expect(filterSessions([session], { project: "p", status: "failed", q: "boom" })).toHaveLength(1);
+    expect(filterSessions([session], { status: "completed" })).toHaveLength(0);
+  });
+
+  it("keeps only known severities from the address bar", () => {
+    expect(severityList("high,critical,nonsense")).toEqual(["critical", "high"]);
+    expect(severityList(["low"])).toEqual(["low"]);
+    expect(severityList("")).toBeUndefined();
+    expect(severityList(5)).toBeUndefined();
+  });
+});
+
+describe("format", () => {
+  it("formats sizes, durations, ages and counts", () => {
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(536_870_912)).toBe("512 MiB");
+    expect(formatBytes(-1)).toBe("-");
+    expect(formatDuration(45)).toBe("45 ms");
+    expect(formatDuration(1500)).toBe("1.5 s");
+    expect(formatDuration(125_000)).toBe("2 m 05 s");
+    const now = Date.parse("2026-01-02T00:00:00Z");
+    expect(formatAgo("2026-01-01T23:59:50Z", now)).toBe("just now");
+    expect(formatAgo("2026-01-01T22:00:00Z", now)).toBe("2 h ago");
+    expect(plural(1, "run")).toBe("1 run");
+    expect(plural(1200, "run")).toBe("1,200 runs");
+  });
+
+  it("counts severities and outcomes", () => {
+    expect(countSeverities([finding("high"), finding("high"), finding("info")])).toMatchObject({ high: 2, info: 1, low: 0 });
+    const check = (outcome: "passed" | "failed" | "skipped") => ({ rule_id: outcome, title: outcome, suite: "injection" as const, outcome, requests: 0, note: null });
+    const checks = [check("passed"), check("skipped"), check("failed")];
+    expect(sortChecks(checks).map((c) => c.outcome)).toEqual(["failed", "skipped", "passed"]);
+    expect(countOutcomes(checks)).toEqual({ failed: 1, inconclusive: 0, skipped: 1, passed: 1 });
+  });
+});
+
+describe("hostile text", () => {
+  it("spells out characters that could hide or reorder what is read", () => {
+    expect(reveal("a\u202eb\u200bc\rd\u001be\u0000")).toBe("a\\u202eb\\u200bc\\rd\\ee\\u0000");
+    expect(reveal("line\n\ttab <script>")).toBe("line\n\ttab <script>");
+  });
+
+  it("strips terminal colours and clips long text", () => {
+    expect(stripAnsi("\u001b[31mred\u001b[0m")).toBe("red");
+    expect(clip("abcdef", 3)).toEqual({ text: "abc", clipped: true });
+    expect(clip("ab", 3)).toEqual({ text: "ab", clipped: false });
+  });
+});
+
+describe("proof marking", () => {
+  const evidence = (path: string, body: string | null = null) => ({
+    request: { method: "GET", path, headers: {}, body },
+    response: null,
+    trace: [],
+    note: null,
+  });
+
+  it("prefers what the server named", () => {
+    expect(proofNeedles({ ...evidence("/a?q=ignored"), highlights: ["canary"] } as never)).toEqual(["canary"]);
+  });
+
+  it("otherwise marks sent values that are long enough to mean something", () => {
+    expect(proofNeedles(evidence("/users/greet?name=%3Cscript%3E&x=ab"))).toEqual(["<script>"]);
+    expect(proofNeedles(evidence("/files/..%2F..%2Fsecret"))).toEqual(["../../secret"]);
+    expect(proofNeedles(evidence("/p", '{"host":"x; id","n":[{"deep":"value"}]}'))).toEqual(["x; id", "value"]);
+    expect(proofNeedles(evidence("/p", "a=formvalue"))).toEqual(["formvalue"]);
+    expect(proofNeedles({ request: null, response: null, trace: [], note: null })).toEqual([]);
+  });
+
+  it("survives a path that is not valid encoding", () => {
+    expect(() => proofNeedles(evidence("/a/%E0%A4%A"))).not.toThrow();
+  });
+
+  it("splits text into marked and unmarked parts, merging overlaps", () => {
+    expect(segments("aaXYZbbXYZ", ["XYZ", "YZb"])).toEqual([
+      { text: "aa", hit: false },
+      { text: "XYZb", hit: true },
+      { text: "b", hit: false },
+      { text: "XYZ", hit: true },
+    ]);
+    expect(segments("abc", [])).toEqual([{ text: "abc", hit: false }]);
+    expect(segments("", ["x"])).toEqual([]);
+  });
+});
+
+describe("wire", () => {
+  it("shows a repeated set-cookie header on its own lines", () => {
+    const message = responseMessage({ status: 200, headers: { "set-cookie": "a=1\nb=2" }, body: "", truncated: false, duration_ms: 1 });
+    expect(message.headers).toEqual([
+      ["set-cookie", "a=1"],
+      ["set-cookie", "b=2"],
+    ]);
+    expect(requestMessage({ method: "GET", path: "/x", headers: {}, body: null }).start).toBe("GET /x HTTP/1.1");
+  });
+});
+
+describe("phases", () => {
+  const at = (seconds: number) => new Date(seconds * 1000).toISOString();
+  const run = (...statuses: [string, number][]) => statuses.map(([status, s]) => ({ status: status as Session["status"], ts: at(s) }));
+
+  it("times finished steps and the one in progress", () => {
+    const result = phases(run(["queued", 0], ["analyzing", 1], ["building", 3]), 8000);
+    expect(result.map((p) => p.state)).toEqual(["done", "done", "active", "pending", "pending", "pending"]);
+    expect(result.map((p) => p.ms)).toEqual([1000, 2000, 5000, null, null, null]);
+  });
+
+  it("marks everything done when completed", () => {
+    const result = phases(run(["queued", 0], ["testing", 1], ["cleaning", 2], ["completed", 3]), 9000);
+    expect(result.every((p) => p.state === "done")).toBe(true);
+  });
+
+  it("blames the step that was running when a run failed, not the cleanup", () => {
+    const result = phases(run(["queued", 0], ["analyzing", 1], ["building", 2], ["cleaning", 5], ["failed", 6]), 9000);
+    expect(result.map((p) => p.state)).toEqual(["done", "done", "stopped", "pending", "pending", "done"]);
+  });
+
+  it("is all pending before the first status", () => {
+    expect(phases([], 0).every((p) => p.state === "pending")).toBe(true);
+  });
+});
+
+describe("structures", () => {
+  it("builds a tree with folders first from a flat list", () => {
+    const tree = buildTree([
+      { path: "z.js", dir: false, size: 1 },
+      { path: "routes\\users.js", dir: false, size: 2 },
+      { path: "public", dir: true, size: 0 },
+      { path: "a/b/c.js", dir: false, size: 3 },
+    ]);
+    expect(tree.map((n) => n.name)).toEqual(["a", "public", "routes", "z.js"]);
+    expect(tree[0]?.children[0]?.children[0]?.path).toBe("a/b/c.js");
+    expect(tree[2]?.children[0]?.path).toBe("routes/users.js");
+  });
+
+  it("lays out a graph top down and drops edges to unknown nodes", () => {
+    const node = (id: string) => ({ id, kind: "file" as const, label: id, status: "real" as const, file: null, note: null });
+    const { nodes, edges } = layoutGraph({
+      nodes: [node("a"), node("b")],
+      edges: [
+        { from: "a", to: "b", kind: "imports" },
+        { from: "a", to: "ghost", kind: "imports" },
+      ],
+    });
+    expect(edges).toHaveLength(1);
+    const [first, second] = nodes;
+    expect(second?.y).toBeGreaterThan(first?.y ?? Infinity);
+  });
+
+  it("arranges the access matrix by who asked and whose resource", () => {
+    const cell = (identity: "user" | "anonymous", resource_owner: "user" | "other", violation = false) => ({
+      identity,
+      resource_owner,
+      expected: "deny" as const,
+      actual: "allow" as const,
+      status: 200,
+      violation,
+    });
+    const grid = toGrid({ endpoint_id: "x", basis: "guess", cells: [cell("user", "other", true), cell("anonymous", "user")] });
+    expect(grid.owners).toEqual(["user", "other"]);
+    expect(grid.rows.map((r) => r.identity)).toEqual(["anonymous", "user"]);
+    expect(grid.rows[0]?.cells[1]).toBeNull();
+    expect(grid.violations).toBe(1);
+  });
+
+  it("filters the request stream by suite and response class", () => {
+    const exchange = { suite: "injection", response: { status: 503 } } as never;
+    expect(matchesExchange(exchange, "", "5xx")).toBe(true);
+    expect(matchesExchange(exchange, "canary", "all")).toBe(false);
+    expect(matchesExchange(exchange, "injection", "none")).toBe(false);
+    expect(matchesExchange({ suite: "injection", response: null } as never, "", "none")).toBe(true);
+  });
+});
