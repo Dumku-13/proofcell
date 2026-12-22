@@ -122,8 +122,8 @@ export function ImportScreen() {
                         type="button"
                         className="row-link flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left"
                         onClick={() => setBrowsing(dir.path)}
-                        aria-label={`Open ${dir.name}`}
                       >
+                        <span className="sr-only">Open </span>
                         {dir.is_project ? (
                           <PackageIcon aria-hidden className="size-4 shrink-0 text-ink" />
                         ) : (

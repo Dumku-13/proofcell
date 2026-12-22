@@ -115,7 +115,6 @@ export function DependencyMap({
           deleteKeyCode={null}
           preventScrolling={false}
           zoomOnScroll={false}
-          proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} color="#252c37" />
           <Controls showInteractive={false} />

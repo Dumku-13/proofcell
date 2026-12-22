@@ -1,0 +1,111 @@
+import { expect, finishedRun, firstProject, FIXTURE, reset, startRun, test } from "./support";
+
+test("import, choose an endpoint, run it and read the result", async ({ page }) => {
+  await reset(page, { empty: true });
+  await page.goto("/");
+  await expect(page.getByText("Mock data.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Import a project to start" })).toBeVisible();
+
+  await page.getByRole("link", { name: /Import/ }).first().click();
+  await page.getByLabel("Folder path").fill(FIXTURE);
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "vuln-express" })).toBeVisible();
+
+  // Keyboard only: filter the list, move to the match, open it.
+  await expect(page.getByText("7 endpoints")).toBeVisible();
+  await page.keyboard.press("/");
+  await page.keyboard.type("search");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "GET /users/search" })).toBeVisible();
+  await expect(page.getByText("Mocked").first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Start test" }).click();
+  await expect(page).toHaveURL(/\/runs\/[^/]+$/);
+  await page.getByRole("link", { name: "View result" }).click();
+
+  await expect(page.getByRole("tab", { name: /Findings/ })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: /Checks/ }).click();
+  for (const outcome of ["Failed", "Passed", "Inconclusive", "Skipped"]) {
+    await expect(page.getByText(outcome, { exact: true }).first()).toBeVisible();
+  }
+  await page.getByRole("tab", { name: /Access/ }).click();
+  await expect(page.getByRole("table")).toBeVisible();
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("group", { name: "Export report" }).getByRole("link", { name: "Markdown" }).click();
+  expect((await download).suggestedFilename()).toMatch(/\.md$/);
+});
+
+test("a live run survives a reload", async ({ page }) => {
+  const id = await startRun(page, "GET /users/search");
+  await page.goto(`/runs/${id}`);
+  await expect(page.getByRole("listbox").getByRole("option").first()).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("link", { name: "View result" })).toBeVisible();
+  // Replayed and live events together, each request once.
+  const numbers = await page.getByRole("listbox").getByRole("option").evaluateAll((rows) => rows.map((row) => row.id));
+  expect(new Set(numbers).size).toBe(numbers.length);
+  await page.getByRole("listbox").getByRole("option").first().click();
+  await expect(page.getByRole("heading", { name: /^Request \d+$/ })).toBeVisible();
+});
+
+test("thousands of requests stay virtualized", async ({ page }) => {
+  await reset(page, { flood: 4000 });
+  const id = await startRun(page, "GET /users/search");
+  await page.goto(`/runs/${id}`);
+  await expect(page.getByRole("link", { name: "View result" })).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole("heading", { name: /^Requests 4,0\d\d$/ })).toBeVisible();
+  expect(await page.getByRole("listbox").getByRole("option").count()).toBeLessThan(80);
+  const list = page.getByRole("listbox");
+  await list.focus();
+  await page.keyboard.press("Home");
+  await expect(page.getByRole("heading", { name: "Request 1" })).toBeVisible();
+});
+
+test("the kill switch is shown everywhere and blocks new runs", async ({ page }) => {
+  const project = await firstProject(page);
+  await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /users/search")}`);
+  await page.getByRole("button", { name: "Kill switch" }).click();
+  await page.getByRole("button", { name: "Engage kill switch" }).click();
+  await expect(page.getByText("Kill switch engaged.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start test" })).toBeDisabled();
+  await page.getByRole("button", { name: "Kill switch engaged" }).click();
+  await page.getByRole("button", { name: "Release kill switch" }).click();
+  await expect(page.getByRole("button", { name: "Start test" })).toBeEnabled();
+});
+
+test("text from the tested app is shown as text, never run or linked", async ({ page }) => {
+  const id = await finishedRun(page, "GET /users/search");
+  const hostile = '<img src=x onerror="window.pwned=1"><a href="https://evil.example/">open</a> javascript:alert(1)';
+  await page.route(`**/api/sessions/${id}/result`, async (route) => {
+    const response = await route.fetch();
+    const result = (await response.json()) as { findings: { id: string; evidence: { response?: { body: string } | null } }[] };
+    for (const finding of result.findings) if (finding.evidence.response) finding.evidence.response.body = hostile;
+    await route.fulfill({ response, json: result });
+  });
+  await page.goto(`/runs/${id}/result`);
+  await expect(page.getByText("onerror=").first()).toBeVisible();
+  await expect(page.locator('img[src="x"], a[href*="evil.example"], a[href^="javascript:"]')).toHaveCount(0);
+  expect(await page.evaluate(() => "pwned" in window)).toBe(false);
+});
+
+/** By path: a glob would also catch the dev server's own `src/api/` modules. */
+const isApi = (url: URL) => url.pathname.startsWith("/api/");
+
+test("says when Docker is off, the server is gone or the window is signed out", async ({ page }) => {
+  await reset(page, { docker: false });
+  const project = await firstProject(page);
+  await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /users/search")}`);
+  await expect(page.getByText("Docker is not running.")).toBeVisible();
+  await expect(page.getByText("Only source analysis can run without Docker.")).toBeVisible();
+
+  await page.route(isApi, (route) => route.abort());
+  await page.goto("/history");
+  await expect(page.getByText("Server offline")).toBeVisible();
+
+  await page.unroute(isApi);
+  await page.route(isApi, (route) => route.fulfill({ status: 401, json: { error: "unauthorized" } }));
+  await page.goto("/findings");
+  await expect(page.getByRole("heading", { name: "Open Proofcell with the link it printed when it started." })).toBeVisible();
+});

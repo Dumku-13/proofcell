@@ -25,9 +25,9 @@ const count = (findings) =>
   findings.reduce((c, f) => ((c[f.severity] += 1), c), zero());
 
 let db;
-function reset({ empty = false, docker = true } = {}) {
+function reset({ empty = false, docker = true, flood = FLOOD } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
-  db = { docker, kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  db = { docker, flood, kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
 }
 
@@ -490,7 +490,7 @@ async function simulate(run, project, endpoint) {
         for (const value of payloads) {
           await exchange(suite, "injection.probe", "anonymous", probe(value), res(200, "[]", "application/json", 3 + Math.floor(Math.random() * 30)), 70);
         }
-        for (let i = 0; i < FLOOD; i += 1) {
+        for (let i = 0; i < db.flood; i += 1) {
           n += 1;
           run.requestCount = n;
           emit(run, "request", { n, suite, rule_id: "injection.fuzz", identity: "anonymous", request: probe(`fuzz-${i}`) });
