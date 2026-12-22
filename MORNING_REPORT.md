@@ -36,6 +36,7 @@ powershell -ExecutionPolicy Bypass -File start.ps1
 - Live detectors still missing: SSRF, template injection, open redirect, header injection, NoSQL, input validation. Source analysis covers several of these.
 - Replay sends the request again but cannot say whether the problem is still there. Comparing two runs does work.
 - Source findings are attributed by file, so an endpoint can show a flaw of another route in the same file.
+- Packages from a private npm registry or mirror are left out, on purpose for now. Endpoints that need them cannot be tested fully.
 - Five smaller findings of the security review are open: database containers can fill the Docker disk, old images are never removed, large lockfiles, the sandbox network's own gateway address is not covered by the isolation test, and cancelling during a slow install is untested.
 
 ## Not verified
