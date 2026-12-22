@@ -57,16 +57,52 @@ pub(crate) struct Selection {
 
 /// Never copied into a sandbox, whatever refers to them.
 pub(crate) fn is_secret(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let path = path.to_lowercase();
+    if path
+        .split('/')
+        .any(|p| matches!(p, ".ssh" | ".aws" | ".gnupg"))
+    {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let squashed: String = name.chars().filter(|c| !matches!(c, '-' | '_')).collect();
+    let is_data = matches!(
+        extension,
+        "json" | "yaml" | "yml" | "toml" | "ini" | "txt" | "conf" | "properties" | ""
+    );
     name.starts_with(".env")
+        || extension == "env"
         || name.starts_with("id_rsa")
         || name.starts_with("id_ed25519")
-        || matches!(name.as_str(), ".npmrc" | ".netrc" | ".git-credentials")
-        || (name.contains("credentials") && name.ends_with(".json"))
-        || (name.contains("serviceaccount") && name.ends_with(".json"))
-        || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
-            .iter()
-            .any(|e| name.ends_with(e))
+        || name.starts_with("id_ecdsa")
+        || matches!(
+            name,
+            ".npmrc" | ".netrc" | ".git-credentials" | ".htpasswd" | "kubeconfig"
+        )
+        || (is_data
+            && (matches!(stem, "secret" | "secrets")
+                || [
+                    "credential",
+                    "serviceaccount",
+                    "adminsdk",
+                    "clientsecret",
+                    "privatekey",
+                ]
+                .iter()
+                .any(|w| squashed.contains(w))))
+        || matches!(
+            extension,
+            "pem" | "key" | "p12" | "pfx" | "keystore" | "jks" | "p8" | "ppk" | "asc" | "gpg"
+        )
+}
+
+/// A key file under an innocent name.
+fn holds_a_private_key(root: &Path, path: &str) -> bool {
+    std::fs::read(root.join(path)).is_ok_and(|bytes| {
+        let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        has(b"PRIVATE KEY-----") || has(b"\"private_key\"")
+    })
 }
 
 fn all_files(root: &Path) -> Vec<(String, u64)> {
@@ -172,7 +208,7 @@ impl Selection {
         let mut sources = BTreeSet::new();
         let mut assets = BTreeSet::new();
         for path in &reached {
-            if analysis.id_of(path).is_some() {
+            if analysis.id_of(path).is_some() && !is_secret(path) {
                 sources.insert(path.clone());
             } else if known.contains(path.as_str()) && !is_secret(path) {
                 assets.insert(path.clone());
@@ -184,6 +220,7 @@ impl Selection {
             .flat_map(|f| f.strings.iter().map(String::as_str))
             .collect();
         add_assets(&files, &strings, &mut sources, &mut assets);
+        assets.retain(|path| !holds_a_private_key(root, path));
 
         let (packages, undeclared) =
             packages(analysis, &reached, &strings, !stubbed.is_empty(), opaque);

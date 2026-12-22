@@ -72,6 +72,14 @@ pub(crate) fn package_json(root: &Path) -> Result<PackageJson> {
     })
 }
 
+/// Is this a real file inside the project once links are followed?
+pub(crate) fn is_inside(root: &Path, relative: &str) -> bool {
+    match (root.canonicalize(), root.join(relative).canonicalize()) {
+        (Ok(root), Ok(file)) => file.is_file() && file.starts_with(root),
+        _ => false,
+    }
+}
+
 /// A relative path that stays inside the project, with forward slashes.
 pub(crate) fn clean_relative(path: &str) -> Option<String> {
     let mut parts = Vec::new();
@@ -97,7 +105,7 @@ pub fn load_config(root: &Path) -> Result<ProjectConfig> {
     match &config.entry {
         Some(entry) => {
             let clean = clean_relative(entry)
-                .filter(|e| root.join(e).is_file())
+                .filter(|e| is_inside(root, e))
                 .with_context(|| {
                     format!("invalid {CONFIG_FILE}: `entry` {entry:?} is not a file in the project")
                 })?;
@@ -105,11 +113,14 @@ pub fn load_config(root: &Path) -> Result<ProjectConfig> {
         }
         None => config.entry = detect_entry(root, &package_json(root)?),
     }
-    for service in &config.services {
-        if let Some(seed) = &service.seed
-            && !clean_relative(seed).is_some_and(|s| root.join(s).is_file())
-        {
-            bail!("invalid {CONFIG_FILE}: seed {seed:?} is not a file in the project");
+    for service in &mut config.services {
+        if let Some(seed) = &service.seed {
+            let Some(clean) =
+                clean_relative(seed).filter(|s| is_inside(root, s) && !crate::select::is_secret(s))
+            else {
+                bail!("invalid {CONFIG_FILE}: seed {seed:?} is not a usable file in the project");
+            };
+            service.seed = Some(clean);
         }
     }
     Ok(config)

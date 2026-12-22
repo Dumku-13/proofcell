@@ -158,9 +158,13 @@ fn is_local_host(host: &str) -> bool {
 }
 
 fn is_process_env(file: &SourceFile, node: Node<'_>) -> bool {
-    let node = unwrap_expr(node);
-    if node.kind() == "binary_expression" {
-        return field(node, "left").is_some_and(|l| is_process_env(file, l));
+    let mut node = unwrap_expr(node);
+    // `process.env || {}`
+    while node.kind() == "binary_expression" {
+        let Some(left) = field(node, "left") else {
+            return false;
+        };
+        node = unwrap_expr(left);
     }
     node.kind() == "member_expression" && file.text(node) == "process.env"
 }

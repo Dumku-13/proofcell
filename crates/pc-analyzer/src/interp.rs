@@ -13,6 +13,13 @@ pub(crate) type ObjId = usize;
 
 const MAX_DEPTH: u32 = 24;
 const MAX_CALLS: u32 = 20_000;
+// Budgets so that hostile or generated code cannot exhaust memory or the stack.
+const MAX_STEPS: u32 = 1_000_000;
+const MAX_NESTING: u32 = 64;
+const MAX_STRING: usize = 8 * 1024;
+const MAX_ARRAY: usize = 1_000;
+const MAX_OBJECTS: usize = 100_000;
+const MAX_LAYERS: u32 = 5_000;
 pub(crate) const METHODS: [&str; 7] = ["get", "post", "put", "patch", "delete", "head", "options"];
 const ALL_EXPANDS_TO: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
@@ -105,6 +112,10 @@ pub(crate) struct Interp<'a> {
     invoked: HashSet<(FileId, usize)>,
     depth: u32,
     calls: u32,
+    steps: u32,
+    /// Nested blocks and module loads, both of which recurse.
+    nesting: u32,
+    layers: u32,
 }
 
 fn key_of(f: &Func<'_>) -> (FileId, usize) {
@@ -190,6 +201,9 @@ impl<'a> Interp<'a> {
             invoked: HashSet::new(),
             depth: 0,
             calls: 0,
+            steps: 0,
+            nesting: 0,
+            layers: 0,
         }
     }
 
@@ -269,6 +283,12 @@ impl<'a> Interp<'a> {
         if let Some(id) = self.modules.get(&file) {
             return *id;
         }
+        // Too deep a chain of requires: the caller sees an empty module, and the
+        // module still runs later from the top.
+        if self.nesting >= MAX_NESTING {
+            return self.add(Object::Plain(BTreeMap::new()));
+        }
+        self.nesting += 1;
         let exports = self.add(Object::Plain(BTreeMap::new()));
         let module = self.add(Object::Plain(BTreeMap::from([(
             "exports".to_owned(),
@@ -299,6 +319,7 @@ impl<'a> Interp<'a> {
                 self.export_clause(file, *node, scope);
             }
         }
+        self.nesting -= 1;
         module
     }
 
@@ -514,8 +535,29 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Counts one unit of work; false once the analysis has done enough.
+    fn step(&mut self) -> bool {
+        self.steps += 1;
+        self.steps < MAX_STEPS && self.objects.len() < MAX_OBJECTS
+    }
+
     /// Executes one statement. `ret` receives the first returned value.
     fn exec(&mut self, file: FileId, node: Node<'a>, scope: ScopeId, ret: &mut Option<Value<'a>>) {
+        if self.nesting >= MAX_NESTING || !self.step() {
+            return;
+        }
+        self.nesting += 1;
+        self.exec_inner(file, node, scope, ret);
+        self.nesting -= 1;
+    }
+
+    fn exec_inner(
+        &mut self,
+        file: FileId,
+        node: Node<'a>,
+        scope: ScopeId,
+        ret: &mut Option<Value<'a>>,
+    ) {
         match node.kind() {
             "expression_statement" => {
                 for expr in named(node) {
@@ -652,6 +694,11 @@ impl<'a> Interp<'a> {
 
     /// How an argument is called in the source: `auth.required`, `requireRole`.
     pub fn name_of(&self, file: FileId, node: Node<'a>) -> Option<String> {
+        self.name_within(file, node, 8)
+    }
+
+    fn name_within(&self, file: FileId, node: Node<'a>, depth: u32) -> Option<String> {
+        let depth = depth.checked_sub(1)?;
         let node = unwrap_expr(node);
         match node.kind() {
             "identifier" | "member_expression" => {
@@ -661,7 +708,7 @@ impl<'a> Interp<'a> {
             }
             "call_expression" | "new_expression" => {
                 let callee = field(node, "function").or_else(|| field(node, "constructor"))?;
-                let name = self.name_of(file, callee)?;
+                let name = self.name_within(file, callee, depth)?;
                 let args = field(node, "arguments").map(named).unwrap_or_default();
                 // `fn.bind(x)` is still `fn`.
                 if let Some(bound) = name.strip_suffix(".bind") {
@@ -672,7 +719,7 @@ impl<'a> Interp<'a> {
                     && matches!(only.kind(), "identifier" | "member_expression")
                     && name.to_lowercase().contains("async")
                 {
-                    return self.name_of(file, *only);
+                    return self.name_within(file, *only, depth);
                 }
                 Some(name)
             }
@@ -691,7 +738,7 @@ impl<'a> Interp<'a> {
                 if let Some(inner) = named(*arg).first()
                     && let Value::Array(items) = self.eval(file, *inner, scope)
                 {
-                    out.extend(items);
+                    out.extend(items.into_iter().take(MAX_ARRAY));
                 }
                 continue;
             }
@@ -715,13 +762,17 @@ impl<'a> Interp<'a> {
     /// Static evaluation of one syntax node into a `Value`. Nothing from the analyzed
     /// project is ever executed.
     pub fn eval(&mut self, file: FileId, node: Node<'a>, scope: ScopeId) -> Value<'a> {
-        if self.depth >= MAX_DEPTH * 4 {
+        if self.depth >= MAX_DEPTH * 4 || !self.step() {
             return Value::Unknown;
         }
         self.depth += 1;
         let value = self.eval_inner(file, node, scope);
         self.depth -= 1;
-        value
+        match value {
+            Value::Str(s) if s.len() > MAX_STRING => Value::Unknown,
+            Value::Array(items) if items.len() > MAX_ARRAY => Value::Unknown,
+            value => value,
+        }
     }
 
     fn eval_inner(&mut self, file: FileId, node: Node<'a>, scope: ScopeId) -> Value<'a> {
@@ -1234,7 +1285,10 @@ impl<'a> Interp<'a> {
     }
 
     fn push_layer(&mut self, router: ObjId, layer: Layer<'a>) {
-        if let Object::Router(r) = &mut self.objects[router] {
+        self.layers += 1;
+        if self.layers <= MAX_LAYERS
+            && let Object::Router(r) = &mut self.objects[router]
+        {
             r.layers.push(layer);
         }
     }
