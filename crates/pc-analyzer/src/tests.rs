@@ -793,3 +793,28 @@ fn a_tsconfig_cannot_pull_a_secret_file_into_the_sandbox() {
     assert!(plan.files.iter().any(|f| f == "tsconfig.json"), "{plan:?}");
     assert!(!plan.files.iter().any(|f| f == "secrets.json"), "{plan:?}");
 }
+
+#[test]
+fn a_dependency_from_outside_the_registry_is_shown_as_missing() {
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","helper":"git+https://me:hunter2@x.invalid/h.git"}}"#,
+        ),
+        (
+            "server.js",
+            "const express = require('express');\nconst helper = require('helper');\nconst app = express();\napp.get('/', (q, s) => helper(s));\napp.listen(3000);\n",
+        ),
+    ]);
+    let endpoint = list_endpoints(dir.path()).unwrap().remove(0);
+    let plan = plan(dir.path(), &endpoint).unwrap();
+    assert_eq!(plan.packages, ["express"]);
+    let graph = crate::trace(dir.path(), &endpoint).unwrap();
+    let node = graph.nodes.iter().find(|n| n.label == "helper").unwrap();
+    assert_eq!(node.status, pc_core::NodeStatus::Missing);
+    let note = node.note.as_deref().unwrap();
+    assert!(
+        note.starts_with("not installed: ") && !note.contains("hunter2"),
+        "{note}"
+    );
+}

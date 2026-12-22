@@ -175,10 +175,13 @@ pub(crate) fn build(
         }
         for name in &facts.packages {
             let missing = selection.undeclared.contains(name);
-            if !missing && !selection.packages.contains(name) {
+            let refused = selection.refused.get(name);
+            if !missing && refused.is_none() && !selection.packages.contains(name) {
                 continue;
             }
-            let (status, note) = if missing {
+            let (status, note) = if let Some(reason) = refused {
+                (NodeStatus::Missing, format!("not installed: {reason}"))
+            } else if missing {
                 (
                     NodeStatus::Missing,
                     "imported but not declared in package.json, so not installed".to_owned(),

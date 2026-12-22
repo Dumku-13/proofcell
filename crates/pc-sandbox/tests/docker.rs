@@ -1199,3 +1199,33 @@ async fn an_app_missing_its_queue_and_payment_provider_still_runs() {
     // The name cannot even be looked up: there is no way out of the sandbox.
     assert!(logs.contains("payment failed: EAI_AGAIN"), "{logs}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn refused_dependencies_do_not_stop_the_build() {
+    let _shared = EVERYONE.read().await;
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5.1.0","gitdep":"git+https://x.invalid/a.git",
+                "urldep":"https://x.invalid/a.tgz","filedep":"file:../elsewhere"},
+                "overrides":{"qs":"github:nobody/qs"}}"#,
+        ),
+        (
+            "server.js",
+            "const express = require('express');\nconst app = express();\n\
+             const have = (name) => { try { require(name); return true; } catch { return false; } };\n\
+             app.get('/have', (req, res) => res.json(['gitdep', 'urldep', 'filedep'].filter(have)));\n\
+             app.listen(3000);\n",
+        ),
+    ]);
+    let run = start(dir.path(), "GET /have").await;
+    assert_eq!(get(&run.sandbox, "/have").await.body, "[]");
+    let log = format!("{:?}", run.sink.events());
+    for name in ["gitdep", "urldep", "filedep"] {
+        assert!(
+            log.contains(&format!("refused {name}, which is not installed")),
+            "{log}"
+        );
+    }
+}
