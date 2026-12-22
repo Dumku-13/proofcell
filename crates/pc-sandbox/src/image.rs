@@ -19,6 +19,11 @@ const TSX_VERSION: &str = "4.23.16";
 /// dependencies of dependencies, which the check of this project's files cannot see.
 const NPM_INSTALL: &str = "npm install --ignore-scripts --no-audit --no-fund --no-update-notifier \
     --allow-git=none --allow-remote=none --allow-file=none --allow-directory=none";
+/// An npm that does not know a flag above only warns about it and installs anyway. The
+/// base image's tag moves and an old copy may be cached, so ask before installing.
+const NPM_CAN_REFUSE: &str = "RUN known=$(npm config ls -l); for kind in git remote file directory; do \
+    echo \"$known\" | grep -q \"^allow-$kind = \" || \
+    { echo \"this npm cannot refuse $kind dependencies: update the node:24-slim image\"; exit 1; }; done";
 const MAX_CONTEXT_BYTES: usize = 200 * 1024 * 1024;
 const MAX_REFUSALS_LOGGED: usize = 30;
 /// Parts of `package.json` that change how modules load.
@@ -156,6 +161,9 @@ fn warn_about_scripts(lock: &[u8], packages: &[String], sink: &dyn EventSink) {
 
 fn dockerfile(typescript: bool, has_dependencies: bool) -> String {
     let mut lines = vec![format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
+    if typescript || has_dependencies {
+        lines.push(NPM_CAN_REFUSE.to_owned());
+    }
     if typescript {
         lines.push("WORKDIR /pc-tools".to_owned());
         lines.push(format!("RUN {NPM_INSTALL} tsx@{TSX_VERSION}"));
@@ -238,10 +246,8 @@ pub(crate) fn context(
     entries.insert("deps/package.json".to_owned(), text);
 
     let mut locked = false;
-    for name in npm::LOCKFILES {
-        if !root.join(name).is_file() {
-            continue;
-        }
+    // Only the one npm would go by.
+    if let Some(name) = npm::LOCKFILES.iter().find(|n| root.join(n).is_file()) {
         // Refuses a lockfile that is a link to somewhere else.
         let lock = read_inside(root, &canonical_root, name)?;
         let cleaned = npm::clean_lockfile(name, &lock);
@@ -251,18 +257,25 @@ pub(crate) fn context(
                 &format!("refused {} in {name}: {}", r.package, r.reason),
             );
         }
-        let Some(lock) = cleaned.bytes else {
-            sink.log(
+        if let Some(package) = cleaned.confusable {
+            bail!(
+                "{name} takes {package} from outside registry.npmjs.org and other packages need it; \
+                 npm would install whatever the public registry has under that name"
+            );
+        }
+        match cleaned.bytes {
+            Some(lock) => {
+                if *name != "yarn.lock" {
+                    warn_about_scripts(&lock, &wanted, sink);
+                }
+                entries.insert(format!("deps/{name}"), lock);
+                locked = true;
+            }
+            None => sink.log(
                 "build",
                 &format!("warning: {name} cannot be read, so it is not used"),
-            );
-            continue;
-        };
-        if name != "yarn.lock" {
-            warn_about_scripts(&lock, &wanted, sink);
+            ),
         }
-        entries.insert(format!("deps/{name}"), lock);
-        locked = true;
     }
     if has_dependencies && !locked {
         sink.log(
@@ -459,6 +472,12 @@ mod tests {
             }
         }
         assert!(files["deps/package.json"].contains("2.1.3"));
+        // Checked before anything is installed.
+        let dockerfile = &files["Dockerfile"];
+        assert!(
+            dockerfile.find("cannot refuse") < dockerfile.find("npm install"),
+            "{dockerfile}"
+        );
         for flag in ["git", "remote", "file", "directory"] {
             assert!(files["Dockerfile"].contains(&format!("--allow-{flag}=none")));
         }
