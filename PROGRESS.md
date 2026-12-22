@@ -17,7 +17,7 @@ Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `
 - All 14 fixture endpoints complete in real sandboxes; nothing above info on the fixed twin.
 
 ## Open branches (linked sessions)
-- `claude/engine-ac21cc`: security fixes first (git dependencies can run code at build time, bridge gateway address,
+- `claude/engine-ac21cc`: remaining security fixes (bridge gateway address,
   read-only service containers, cancel during a build, image clean-up), then more app shapes
 - `claude/scanners-78d664`: remaining dynamic detectors, `reproduces()`, route attribution, neutral check titles, Semgrep
 - `claude/ui-51aae2`: second visual pass, accessibility, Playwright tests
@@ -29,7 +29,9 @@ Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `
 4. Keep `MORNING_REPORT.md` current after every merge; every line in it must have been run.
 
 ## Broken or unverified
-- OPEN SECURITY ISSUE: a hostile project with a git dependency may run code during the image build, which has network access.
-- `GET /debug` of the vulnerable fixture leaks its environment and nothing reports it yet (canary suite missing).
-- `POST /tools/ping` is wrongly also reported as SQL injection.
-- Replay cannot judge yet (`reproduces()` is a stub that says "unknown").
+- Replay cannot judge yet (`reproduces()` is a stub that says "unknown"): the 2 failing checks of `node scripts/controls.mjs`.
+- 5 smaller security review findings are open with the engine session. The git dependency issue is fixed (170e204).
+- Missing detectors: SSRF, template injection, open redirect, header injection, NoSQL, input validation.
+
+## Acceptance
+- `node scripts/e2e.mjs` passes since 982c15f. Run it and `node scripts/controls.mjs` after every merge (`cargo build -p pc-server` first).
