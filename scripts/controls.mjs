@@ -1,0 +1,111 @@
+// The parts around a test run, against a real server and Docker, in two halves side by side:
+// - fix an app, copy it again, compare, replay the old finding, export the reports
+// - cancel a run while it builds and while it tests, then the kill switch
+//
+//   node scripts/controls.mjs
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { finished, leftovers, root, startServer } from "./server.mjs";
+
+const problems = [];
+const check = (ok, text) => { console.log(`${ok ? "ok    " : "FAILED"} ${text}`); if (!ok) problems.push(text); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const suites = ["authentication", "authorization"];
+const orders = "GET /orders/:id";
+const fails = (promise, status) => promise.then(() => false, (e) => e.message.includes(`: ${status} `));
+
+async function until(api, id, done) {
+  for (;;) {
+    const session = await api("GET", `/sessions/${id}`);
+    if (done(session) || finished(session)) return session;
+    await sleep(100);
+  }
+}
+
+async function fixAndCompare() {
+  const { api, stop, token } = await startServer(7896);
+  const app = mkdtempSync(join(tmpdir(), "proofcell-app-"));
+  try {
+    cpSync(join(root, "fixtures", "vuln-express"), app, { recursive: true, filter: (f) => !f.includes("node_modules") });
+    const project = await api("POST", "/projects", { path: app, name: "shop" });
+    const run = async () => until(api, (await api("POST", "/sessions", { project_id: project.id, endpoint_id: orders, suites })).id, () => false);
+
+    const before = await run();
+    const found = (await api("GET", `/sessions/${before.id}/result`)).findings.find((f) => f.rule_id === "authz.idor");
+    check(before.status === "completed" && !!found, "the planted flaw is found");
+    const same = await api("POST", `/findings/${found.id}/replay`);
+    check(same.response.status === 200, "replay before the fix still gets the other user's order");
+    check(same.reproduced === true, `replay before the fix says it is reproduced (says ${same.reproduced})`);
+
+    const file = join(app, "server.js");
+    const source = readFileSync(file, "utf8");
+    const fixed = source.replace("if (!order)", "if (!order || order.user_id !== req.user.id)");
+    if (fixed === source) throw new Error("the fixture changed: nothing to fix");
+    writeFileSync(file, fixed);
+    await api("POST", `/projects/${project.id}/sync`);
+    const after = await run();
+    const diff = await api("GET", `/sessions/${after.id}/diff`);
+    check(diff.before.id === before.id && diff.fixed.some((f) => f.rule_id === "authz.idor"), "after the fix the comparison says fixed");
+    check(!diff.new.some((f) => f.severity !== "info"), "the fix brings no new finding");
+    const again = await api("POST", `/findings/${found.id}/replay`);
+    check(again.response.status === 404, "replay after the fix is refused by the app");
+    check(again.reproduced === false, `replay after the fix says it is gone (says ${again.reproduced})`);
+
+    for (const [format, type, sign] of [["json", "application/json", '"authz.idor"'], ["md", "text/markdown", "# "], ["html", "text/html", "<html"]]) {
+      const response = await fetch(`http://127.0.0.1:7896/api/sessions/${before.id}/report?format=${format}`, { headers: { authorization: `Bearer ${token}` } });
+      const text = await response.text();
+      check(response.ok && response.headers.get("content-type")?.startsWith(type) && text.includes(sign) && text.includes(orders), `${format} report (${text.length} characters)`);
+    }
+    check(leftovers(before.id) + leftovers(after.id) === "", "nothing left behind");
+    await api("DELETE", `/projects/${project.id}`);
+    check((await api("GET", "/projects")).length === 0 && readFileSync(file, "utf8") === fixed, "deleting the project leaves the original folder alone");
+  } catch (e) {
+    check(false, `fix and compare: ${e.message}`);
+  } finally {
+    await stop();
+    rmSync(app, { recursive: true, force: true });
+  }
+}
+
+async function stopping() {
+  const { api, stop } = await startServer(7897);
+  try {
+    const project = await api("POST", "/projects", { path: join(root, "fixtures", "vuln-express") });
+    const start = () => api("POST", "/sessions", { project_id: project.id, endpoint_id: orders, suites: [...suites, "injection"] });
+    for (const status of ["building", "testing"]) {
+      const { id } = await start();
+      const reached = await until(api, id, (s) => s.status === status);
+      const asked = Date.now();
+      await api("POST", `/sessions/${id}/cancel`);
+      const end = await until(api, id, () => false);
+      check(reached.status === status && end.status === "cancelled", `cancel while ${status}: ${end.status} after ${Date.now() - asked} ms`);
+      check(leftovers(id) === "", `cancel while ${status}: nothing left behind`);
+    }
+
+    const { id } = await start();
+    const waiting = await start();
+    await until(api, id, (s) => s.status === "testing");
+    const asked = Date.now();
+    await api("POST", "/kill", { engaged: true });
+    const [end, queued] = [await until(api, id, () => false), await until(api, waiting.id, () => false)];
+    check(end.status === "cancelled" && queued.status === "cancelled", `kill switch stops the running and the waiting test (${end.status}, ${queued.status}) after ${Date.now() - asked} ms`);
+    check(leftovers(id) + leftovers(waiting.id) === "", "kill switch: nothing left behind");
+    const sent = async () => (await api("GET", "/audit?limit=1000")).filter((l) => l.sandbox === id && l.allowed && / \//.test(l.action)).length;
+    const count = await sent();
+    await sleep(1500);
+    check(count > 0 && (await sent()) === count, "kill switch: no request is sent afterwards");
+    check(await fails(start(), 423) || await fails(start(), 409), "kill switch: a new test is refused");
+    await api("POST", "/kill", { engaged: false });
+    const next = await until(api, (await start()).id, () => false);
+    check(next.status === "completed", "after the release tests run again");
+  } catch (e) {
+    check(false, `stopping: ${e.message}`);
+  } finally {
+    await stop();
+  }
+}
+
+await Promise.all([fixAndCompare(), stopping()]);
+console.log(problems.length ? `\nFAILED\n- ${problems.join("\n- ")}` : "\nOK");
+process.exit(problems.length ? 1 : 0);

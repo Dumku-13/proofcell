@@ -189,6 +189,7 @@ async fn authentication(
                     } else {
                         "Answered with success, repeated.".into()
                     }),
+                    highlights: Vec::new(),
                 });
             }
             Ok(_) => r.inconclusive("anonymous access succeeded once and not again"),
@@ -300,6 +301,7 @@ async fn invalid_credentials(r: &mut Runner<'_>, base: &Baseline) -> Result<(), 
                 "Status {} for a {kind} credential, repeated.",
                 reply.status()
             )),
+            highlights: Vec::new(),
         });
         break;
     }
@@ -491,6 +493,7 @@ async fn authorization(
                     name(attempt.who),
                     attempt.reply.status()
                 )),
+                highlights: Vec::new(),
             });
         }
     }

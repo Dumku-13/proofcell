@@ -1,5 +1,6 @@
 //! One pass over a project: parse, interpret, list routes, gather facts.
 
+use crate::aliases::Aliases;
 use crate::config::{self, PackageJson};
 use crate::deps::{self, Facts};
 use crate::interp::{FileId, Interp, Layer, ObjId, Object, Value};
@@ -19,6 +20,7 @@ pub(crate) struct Analysis {
     pub routes: Vec<Route>,
     /// Modules that only export one router, with the files that mount it.
     pub router_modules: BTreeMap<FileId, BTreeSet<FileId>>,
+    pub aliases: Aliases,
 }
 
 fn is_test_file(path: &str) -> bool {
@@ -46,7 +48,8 @@ impl Analysis {
             })
             .collect();
 
-        let mut interp = Interp::new(root, &files);
+        let aliases = Aliases::load(root);
+        let mut interp = Interp::new(root, &files, &aliases);
         if let Some(entry) = config.entry.as_deref()
             && let Some(id) = interp.ids.get(entry).copied()
         {
@@ -62,7 +65,10 @@ impl Analysis {
 
         let routes = routes::flatten(&interp);
         let router_modules = router_modules(&mut interp, files.len());
-        let facts = files.iter().map(|f| deps::facts(root, f)).collect();
+        let facts = files
+            .iter()
+            .map(|f| deps::facts(root, f, &aliases))
+            .collect();
         let paths = files.into_iter().map(|f| f.path).collect();
         Ok(Self {
             config,
@@ -71,6 +77,7 @@ impl Analysis {
             facts,
             routes,
             router_modules,
+            aliases,
         })
     }
 

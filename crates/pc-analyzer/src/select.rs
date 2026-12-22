@@ -1,6 +1,7 @@
 //! Which files, packages, variables and databases one endpoint needs.
 
 use crate::analysis::Analysis;
+use crate::npm;
 use crate::routes::Route;
 use anyhow::{Context, Result};
 use pc_core::{ServiceKind, ServiceSpec};
@@ -52,11 +53,13 @@ pub(crate) struct Selection {
     pub packages: BTreeSet<String>,
     /// Imported but not declared anywhere, so they cannot be installed.
     pub undeclared: BTreeSet<String>,
+    /// Declared, but from somewhere it is not safe to install from, with the reason.
+    pub refused: BTreeMap<String, &'static str>,
     pub services: Vec<ServiceSpec>,
 }
 
 /// Never copied into a sandbox, whatever refers to them.
-pub(crate) fn is_secret(path: &str) -> bool {
+pub fn is_secret(path: &str) -> bool {
     let path = path.to_lowercase();
     if path
         .split('/')
@@ -220,15 +223,37 @@ impl Selection {
             .flat_map(|f| f.strings.iter().map(String::as_str))
             .collect();
         add_assets(&files, &strings, &mut sources, &mut assets);
+        // `tsx` reads these to follow the same aliases the analyzer did.
+        if sources.iter().any(|p| {
+            [".ts", ".tsx", ".mts", ".cts"]
+                .iter()
+                .any(|e| p.ends_with(e))
+        }) {
+            let configs = analysis.aliases.files.iter();
+            assets.extend(
+                configs
+                    .filter(|p| known.contains(p.as_str()) && !is_secret(p))
+                    .cloned(),
+            );
+        }
         assets.retain(|path| !holds_a_private_key(root, path));
 
-        let (packages, undeclared) =
+        let (mut packages, undeclared) =
             packages(analysis, &reached, &strings, !stubbed.is_empty(), opaque);
+        // A config that `extends` a package cannot be read without it.
+        let declared = |name: &&String| {
+            analysis.package.dependencies.contains_key(*name)
+                || analysis.package.dev_dependencies.contains_key(*name)
+        };
+        packages.extend(analysis.aliases.packages.iter().filter(declared).cloned());
+        let refused = npm::refused_packages(root, &packages).map_err(anyhow::Error::msg)?;
         let services = if analysis.config.services.is_empty() {
             detect_services(analysis, &sources, &packages, &known)
         } else {
             analysis.config.services.clone()
         };
+
+        packages.retain(|p| !refused.contains_key(p));
 
         Ok(Self {
             entry,
@@ -238,6 +263,7 @@ impl Selection {
             total_files: files.len(),
             packages,
             undeclared,
+            refused,
             services,
         })
     }
@@ -317,7 +343,12 @@ fn add_assets(
         }
         let inside = |dir: &str| format!("/{dirs}/").contains(&format!("/{dir}/"));
         let in_named_dir = !dirs.is_empty() && names.iter().any(|n| inside(n));
-        let named = names.contains(name) || names.contains(path.as_str());
+        // `new URL('../config/x.json', ...)` names a file by the end of its path.
+        let named = names.contains(name)
+            || names.contains(path.as_str())
+            || names
+                .iter()
+                .any(|n| n.contains('/') && path.ends_with(&format!("/{n}")));
         if !(in_named_dir || named) {
             continue;
         }
@@ -554,8 +585,20 @@ fn fake_value(name: &str, port: u16, services: &[ServiceSpec]) -> String {
             name.to_lowercase()
         )
     } else if has(&["URL", "URI", "ENDPOINT"]) {
+        // Clients reject a wrong scheme before they ever try to connect.
+        let scheme = if has(&["AMQP", "RABBIT"]) {
+            "amqp"
+        } else if has(&["SMTP", "MAIL_URL"]) {
+            "smtp"
+        } else if has(&["NATS"]) {
+            "nats"
+        } else if has(&["MQTT"]) {
+            "mqtt"
+        } else {
+            "http"
+        };
         // Reserved name that never resolves: there is no internet in the sandbox anyway.
-        "http://external.invalid".to_owned()
+        format!("{scheme}://external.invalid")
     } else if has(&["PORT", "TIMEOUT", "LIMIT", "MAX", "TTL", "SIZE", "ROUNDS"]) {
         "10".to_owned()
     } else {

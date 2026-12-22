@@ -1,11 +1,13 @@
 //! Reads an Express project without running it: which endpoints it has, what one of
 //! them depends on, and what a sandbox needs to contain to serve it.
 
+mod aliases;
 mod analysis;
 mod config;
 mod deps;
 mod graph;
 mod interp;
+pub mod npm;
 mod params;
 mod routes;
 mod select;
@@ -16,6 +18,8 @@ mod testing;
 mod tests;
 
 pub use config::load_config;
+
+pub use select::is_secret;
 
 use analysis::Analysis;
 use anyhow::Result;

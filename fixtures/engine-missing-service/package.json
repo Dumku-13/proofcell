@@ -1,0 +1,8 @@
+{
+  "name": "engine-missing-service",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Test fixture for Proofcell's engine: an orders API that needs a message queue and a payment API, neither of which a sandbox has.",
+  "scripts": { "start": "node src/server.js" },
+  "dependencies": { "amqplib": "^0.10.0", "express": "^5.1.0" }
+}

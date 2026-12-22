@@ -2,6 +2,7 @@
 //! Express apps and routers, and what gets registered on them, in order. Anything it
 //! cannot work out becomes `Unknown`, and whatever depends on it is left out.
 
+use crate::aliases::Aliases;
 use pc_js::{Import, SourceFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -127,6 +128,7 @@ struct Scope<'a> {
 
 pub(crate) struct Interp<'a> {
     pub root: &'a Path,
+    aliases: &'a Aliases,
     pub files: &'a [SourceFile],
     pub ids: HashMap<&'a str, FileId>,
     pub objects: Vec<Object<'a>>,
@@ -211,9 +213,10 @@ pub(crate) fn param_patterns(node: Node<'_>) -> Vec<Node<'_>> {
 }
 
 impl<'a> Interp<'a> {
-    pub fn new(root: &'a Path, files: &'a [SourceFile]) -> Self {
+    pub fn new(root: &'a Path, files: &'a [SourceFile], aliases: &'a Aliases) -> Self {
         Self {
             root,
+            aliases,
             files,
             ids: files
                 .iter()
@@ -422,7 +425,7 @@ impl<'a> Interp<'a> {
 
     fn require(&mut self, from: FileId, specifier: &str) -> Value<'a> {
         let path = &self.files[from].path;
-        match pc_js::resolve(self.root, path, specifier) {
+        match self.aliases.resolve(self.root, path, specifier) {
             Import::File(target) => match self.ids.get(target.as_str()).copied() {
                 Some(id) => self.exports_of(id),
                 None => Value::Unknown,

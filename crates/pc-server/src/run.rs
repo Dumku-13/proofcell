@@ -393,7 +393,13 @@ async fn scan_files(
     // Informational notes are not failures.
     let (mut found, mut problems) = (0, 0);
     for mut finding in scan.findings {
-        if finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
+        // A file can hold several routes. The scanner names the one a finding belongs to
+        // when it knows.
+        let ours = finding
+            .endpoint_id
+            .as_deref()
+            .is_none_or(|e| e == endpoint_id);
+        if ours && finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
             finding.session_id = Some(session.id);
             finding
                 .endpoint_id
@@ -403,13 +409,26 @@ async fn scan_files(
             problems += u32::from(finding.severity > pc_core::Severity::Info);
         }
     }
-    let used = |f: &str| files.contains(&f);
-    let read = scan.files_read.iter().filter(|f| used(f)).count();
-    let missed: Vec<String> = scan
-        .skipped
+    let used: std::collections::BTreeSet<&str> = files.iter().copied().collect();
+    let read = scan
+        .files_read
         .iter()
-        .filter(|(f, _)| used(f))
-        .map(|(f, reason)| format!("{f} ({reason})"))
+        .filter(|f| used.contains(f.as_str()))
+        .count();
+    // Skipped, only partly read, or never in the scanned set, for example too large.
+    // JSON files hold data, not code.
+    let missed: Vec<String> = used
+        .iter()
+        .filter(|f| !f.ends_with(".json"))
+        .filter_map(|f| {
+            let skipped = scan.skipped.iter().find(|(path, _)| path == f);
+            let read = scan.files_read.iter().any(|r| r == f);
+            match skipped {
+                Some((_, reason)) => Some(format!("{f} ({reason})")),
+                None if !read => Some(format!("{f} (not among the scanned files)")),
+                None => None,
+            }
+        })
         .collect();
     let check = |rule_id: &str, title: &str, outcome, note| CheckResult {
         rule_id: rule_id.into(),

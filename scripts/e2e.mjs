@@ -3,57 +3,18 @@
 //
 //   node scripts/e2e.mjs                 every endpoint of both fixtures
 //   node scripts/e2e.mjs "GET /users/search"   only this one
-import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { finished, leftovers, root, startServer } from "./server.mjs";
 
 const only = process.argv.slice(2);
-const root = resolve(import.meta.dirname, "..");
-const exe = join(root, "target", process.env.PROFILE ?? "debug", process.platform === "win32" ? "pc-server.exe" : "pc-server");
 const suites = ["injection", "validation", "authentication", "authorization", "canary", "static"];
 const problems = [];
 const check = (ok, text) => { if (!ok) problems.push(text); return ok; };
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-// Only this run's sandbox: other Proofcell instances may be running on this machine.
-const leftovers = (id) => ["ps -aq", "network ls -q"].map((c) => docker(...c.split(" "), "--filter", `label=proofcell.sandbox=${id}`)).join("").trim();
-
-async function startServer(port) {
-  const data = mkdtempSync(join(tmpdir(), "proofcell-e2e-"));
-  const server = spawn(exe, ["--port", port, "--data", data], { cwd: root });
-  let output = "";
-  for (const stream of [server.stdout, server.stderr]) stream.on("data", (d) => (output += d));
-  const token = await new Promise((done, fail) => {
-    const timer = setInterval(() => {
-      const found = output.match(/token=(\w+)/);
-      if (found) { clearInterval(timer); done(found[1]); }
-    }, 100);
-    server.on("exit", () => { clearInterval(timer); fail(new Error(`server stopped:\n${output}`)); });
-  });
-  return {
-    async api(method, path, body) {
-      const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
-        method,
-        headers: { authorization: `Bearer ${token}`, ...(body && { "content-type": "application/json" }) },
-        body: body && JSON.stringify(body),
-      });
-      const text = await response.text();
-      if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
-      return text ? JSON.parse(text) : null;
-    },
-    async stop() {
-      server.removeAllListeners("exit");
-      server.kill();
-      await new Promise((r) => setTimeout(r, 500));
-      rmSync(data, { recursive: true, force: true });
-    },
-  };
-}
 
 async function test(api, project, endpoint) {
   const started = Date.now();
   let session = await api("POST", "/sessions", { project_id: project.id, endpoint_id: endpoint.id, suites });
-  while (!["completed", "failed", "cancelled"].includes(session.status)) {
+  while (!finished(session)) {
     await new Promise((r) => setTimeout(r, 400));
     session = await api("GET", `/sessions/${session.id}`);
   }

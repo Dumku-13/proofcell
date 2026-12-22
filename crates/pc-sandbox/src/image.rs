@@ -7,6 +7,7 @@ use bollard::Docker;
 use bollard::query_parameters::{BuildImageOptionsBuilder, InspectImageOptions};
 use bytes::Bytes;
 use futures_util::StreamExt;
+use pc_analyzer::npm;
 use pc_core::{BuildPlan, EventSink};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -14,11 +15,14 @@ use std::path::{Component, Path, PathBuf};
 
 const TSX_VERSION: &str = "4.23.16";
 /// Flags rather than `ENV`, so that nothing of the build is left in the app's environment.
-const NPM_INSTALL: &str = "npm install --ignore-scripts --no-audit --no-fund --no-update-notifier";
+/// The `allow` flags stop npm fetching anything but registry packages, also for
+/// dependencies of dependencies, which the check of this project's files cannot see.
+const NPM_INSTALL: &str = "npm install --ignore-scripts --no-audit --no-fund --no-update-notifier \
+    --allow-git=none --allow-remote=none --allow-file=none --allow-directory=none";
 const MAX_CONTEXT_BYTES: usize = 200 * 1024 * 1024;
-const LOCKFILES: [&str; 3] = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock"];
-/// Parts of `package.json` that change how modules load or what gets installed.
-const KEPT_KEYS: [&str; 5] = ["name", "version", "type", "imports", "overrides"];
+const MAX_REFUSALS_LOGGED: usize = 30;
+/// Parts of `package.json` that change how modules load.
+const KEPT_KEYS: [&str; 4] = ["name", "version", "type", "imports"];
 
 pub(crate) struct Context_ {
     pub tar: Vec<u8>,
@@ -37,12 +41,9 @@ fn checked(path: &str) -> Result<PathBuf> {
                 .all(|c| matches!(c, Component::Normal(_))),
         "refusing to copy {path:?}: not a plain relative path"
     );
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    // The analyzer's rule again, in case a plan did not come from it.
     ensure!(
-        !(name.starts_with(".env")
-            || name.ends_with(".pem")
-            || name.ends_with(".key")
-            || name == ".npmrc"),
+        !pc_analyzer::is_secret(path),
         "refusing to copy {path:?}: it looks like a secret"
     );
     Ok(path_buf)
@@ -105,10 +106,7 @@ fn reduced_manifest(
     }
     let mut dependencies = serde_json::Map::new();
     for package in packages {
-        let version = ["dependencies", "devDependencies", "optionalDependencies"]
-            .iter()
-            .find_map(|table| original.get(table)?.get(package));
-        match version {
+        match npm::declared(original, package) {
             Some(version) => {
                 dependencies.insert(package.clone(), version.clone());
             }
@@ -116,6 +114,21 @@ fn reduced_manifest(
                 "build",
                 &format!("{package} is not declared in package.json, so it is not installed"),
             ),
+        }
+    }
+    if let Some(overrides) = original.get("overrides") {
+        let kept = dependencies.keys().map(String::as_str).collect();
+        let mut refused = Vec::new();
+        if let Some(clean) = npm::clean_overrides(overrides, &kept, &mut refused) {
+            manifest.insert("overrides".to_owned(), clean);
+        }
+        for name in refused.iter().take(MAX_REFUSALS_LOGGED) {
+            sink.log(
+                "build",
+                &format!(
+                    "refused the override of {name}: it is not a version from the npm registry"
+                ),
+            );
         }
     }
     manifest.insert("private".to_owned(), true.into());
@@ -172,7 +185,7 @@ pub(crate) fn context(
     for path in &plan.files {
         // Our own manifest replaces the root one; installs never come from the project.
         if path == "package.json"
-            || LOCKFILES.contains(&path.as_str())
+            || npm::LOCKFILES.contains(&path.as_str())
             || path.split('/').any(|p| p == "node_modules")
         {
             continue;
@@ -191,11 +204,33 @@ pub(crate) fn context(
         entry.display()
     );
 
-    let original: serde_json::Value = match std::fs::read(root.join("package.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("package.json")?,
-        Err(_) => serde_json::json!({}),
-    };
-    let manifest = reduced_manifest(&original, &plan.packages, sink);
+    let original: serde_json::Value =
+        match npm::read(&root.join("package.json"), "package.json").map_err(anyhow::Error::msg)? {
+            Some(bytes) => serde_json::from_slice(&bytes).context("package.json")?,
+            None => serde_json::json!({}),
+        };
+    // Said for everything declared, so that a module missing at run time is explained.
+    let mut named: Vec<String> = plan.packages.clone();
+    for table in ["dependencies", "devDependencies", "optionalDependencies"] {
+        let declared = original.get(table).and_then(|t| t.as_object());
+        named.extend(declared.into_iter().flat_map(|t| t.keys().cloned()));
+    }
+    named.sort();
+    named.dedup();
+    let refused = npm::refused_packages(root, &named).map_err(anyhow::Error::msg)?;
+    for (name, reason) in refused.iter().take(MAX_REFUSALS_LOGGED) {
+        sink.log(
+            "build",
+            &format!("refused {name}, which is not installed: {reason}"),
+        );
+    }
+    let wanted: Vec<String> = plan
+        .packages
+        .iter()
+        .filter(|p| !refused.contains_key(*p))
+        .cloned()
+        .collect();
+    let manifest = reduced_manifest(&original, &wanted, sink);
     let has_dependencies = manifest["dependencies"]
         .as_object()
         .is_some_and(|d| !d.is_empty());
@@ -203,15 +238,31 @@ pub(crate) fn context(
     entries.insert("deps/package.json".to_owned(), text);
 
     let mut locked = false;
-    for name in LOCKFILES {
-        if root.join(name).is_file() {
-            let lock = read_inside(root, &canonical_root, name)?;
-            if name != "yarn.lock" {
-                warn_about_scripts(&lock, &plan.packages, sink);
-            }
-            entries.insert(format!("deps/{name}"), lock);
-            locked = true;
+    for name in npm::LOCKFILES {
+        if !root.join(name).is_file() {
+            continue;
         }
+        // Refuses a lockfile that is a link to somewhere else.
+        let lock = read_inside(root, &canonical_root, name)?;
+        let cleaned = npm::clean_lockfile(name, &lock);
+        for r in cleaned.refused.iter().take(MAX_REFUSALS_LOGGED) {
+            sink.log(
+                "build",
+                &format!("refused {} in {name}: {}", r.package, r.reason),
+            );
+        }
+        let Some(lock) = cleaned.bytes else {
+            sink.log(
+                "build",
+                &format!("warning: {name} cannot be read, so it is not used"),
+            );
+            continue;
+        };
+        if name != "yarn.lock" {
+            warn_about_scripts(&lock, &wanted, sink);
+        }
+        entries.insert(format!("deps/{name}"), lock);
+        locked = true;
     }
     if has_dependencies && !locked {
         sink.log(
@@ -384,9 +435,51 @@ mod tests {
     }
 
     #[test]
+    fn nothing_but_registry_versions_reaches_the_install() {
+        let dir = project();
+        for (path, text) in [
+            (
+                "package.json",
+                r#"{"dependencies":{"express":"^5","ghost":"git+https://user:hunter2@x.invalid/g.git"},
+                    "overrides":{"qs":"https://x.invalid/qs.tgz","ms":"2.1.3"}}"#,
+            ),
+            (
+                "package-lock.json",
+                r#"{"lockfileVersion":3,"packages":{"node_modules/qs":{"version":"6.0.0","resolved":"http://10.0.0.1/qs.tgz"}}}"#,
+            ),
+        ] {
+            std::fs::write(dir.path().join(path), text).unwrap();
+        }
+        let sink = MemorySink::default();
+        let built = context(dir.path(), &plan(&["server.js"]), "", &sink).unwrap();
+        let files = entries(&built.tar);
+        for (path, text) in &files {
+            for bad in ["x.invalid", "hunter2", "10.0.0.1", "ghost\": \"git"] {
+                assert!(!text.contains(bad), "{bad} in {path}: {text}");
+            }
+        }
+        assert!(files["deps/package.json"].contains("2.1.3"));
+        for flag in ["git", "remote", "file", "directory"] {
+            assert!(files["Dockerfile"].contains(&format!("--allow-{flag}=none")));
+        }
+        let log = format!("{:?}", sink.events());
+        assert!(log.contains("refused ghost"), "{log}");
+        assert!(log.contains("refused qs in package-lock.json"), "{log}");
+        assert!(log.contains("refused the override of qs"), "{log}");
+        assert!(!log.contains("hunter2"), "{log}");
+    }
+
+    #[test]
     fn refuses_secrets_and_paths_outside_the_project() {
         let dir = project();
-        for bad in [".env", "../x.js", "/etc/passwd", "server.js/../../x"] {
+        for bad in [
+            ".env",
+            "secrets.json",
+            "keys/id_rsa",
+            "../x.js",
+            "/etc/passwd",
+            "server.js/../../x",
+        ] {
             let wanted = plan(&["server.js", bad]);
             let result = context(dir.path(), &wanted, "", &pc_core::NullSink);
             assert!(result.is_err(), "{bad} was accepted");

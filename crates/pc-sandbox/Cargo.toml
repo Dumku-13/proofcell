@@ -12,6 +12,7 @@ async-trait.workspace = true
 bollard.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+pc-analyzer.workspace = true
 pc-core.workspace = true
 pc-js.workspace = true
 serde.workspace = true
@@ -23,5 +24,4 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-pc-analyzer.workspace = true
 tempfile.workspace = true
