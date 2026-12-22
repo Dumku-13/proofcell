@@ -10,9 +10,9 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectContainerOptions,
-    InspectImageOptions, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
-    LogsOptionsBuilder, RemoveContainerOptionsBuilder, RestartContainerOptionsBuilder,
-    StartContainerOptions,
+    InspectImageOptions, InspectNetworkOptions, ListContainersOptionsBuilder,
+    ListNetworksOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    RestartContainerOptionsBuilder, StartContainerOptions,
 };
 use futures_util::StreamExt;
 use pc_core::EventSink;
@@ -67,6 +67,10 @@ pub(crate) async fn ensure_image(docker: &Docker, image: &str, sink: &dyn EventS
     Ok(())
 }
 
+/// Without this the Docker host has an address on an internal network, and whatever
+/// listens there is in reach of the app.
+const ISOLATED_GATEWAY: &str = "com.docker.network.bridge.gateway_mode_ipv4";
+
 pub(crate) async fn create_network(docker: &Docker, name: &str, owner: Owner<'_>) -> Result<()> {
     docker
         .create_network(NetworkCreateRequest {
@@ -75,11 +79,32 @@ pub(crate) async fn create_network(docker: &Docker, name: &str, owner: Owner<'_>
             // No route to the internet, the LAN or the host.
             internal: Some(true),
             enable_ipv6: Some(false),
+            options: Some(HashMap::from([(
+                ISOLATED_GATEWAY.to_owned(),
+                "isolated".to_owned(),
+            )])),
             labels: Some(labels(owner)),
             ..Default::default()
         })
         .await
         .context("create the sandbox network")?;
+    // Engines before 28 take the option and ignore it.
+    let created = docker
+        .inspect_network(name, None::<InspectNetworkOptions>)
+        .await
+        .context("inspect the sandbox network")?;
+    let gateway = created
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .into_iter()
+        .flatten()
+        .find_map(|config| config.gateway.filter(|g| !g.is_empty()));
+    if let Some(gateway) = gateway {
+        bail!(
+            "Docker gave the sandbox network a host address ({gateway}); \
+             Proofcell needs Docker Engine 28 or newer"
+        );
+    }
     Ok(())
 }
 

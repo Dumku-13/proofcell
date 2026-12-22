@@ -4,11 +4,13 @@
 
 use bollard::Docker;
 use bollard::exec::{StartExecOptions, StartExecResults};
-use bollard::models::{ContainerCreateBody, ExecConfig, HostConfig};
+use bollard::models::{
+    ContainerCreateBody, ExecConfig, HostConfig, NetworkCreateRequest, PortBinding,
+};
 use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
-    ListNetworksOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
-    StartContainerOptions, WaitContainerOptions,
+    CreateContainerOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
+    ListContainersOptionsBuilder, ListNetworksOptionsBuilder, LogsOptionsBuilder,
+    RemoveContainerOptionsBuilder, StartContainerOptions, WaitContainerOptions,
 };
 use futures_util::StreamExt;
 use pc_core::{
@@ -273,24 +275,24 @@ const tcp = (host, port) => new Promise((done) => {
 })();
 "#;
 
-/// The same probe from an ordinary container, to show it can detect access at all.
-async fn probe_from_normal_container(targets: &[String]) -> Value {
+/// A container of the test's own, gone when the guard is dropped.
+async fn test_container(cmd: &[&str], host: HostConfig) -> (String, RemoveContainer) {
     let docker = docker();
-    let name = format!("pc-test-control-{}", new_id());
-    let _remove = RemoveContainer(name.clone());
-    let mut cmd = vec!["node".to_owned(), "-e".to_owned(), PROBE.to_owned()];
-    cmd.extend(targets.iter().cloned());
+    let name = format!("pc-test-{}", new_id());
+    let remove = RemoveContainer(name.clone());
+    let exposed = host
+        .port_bindings
+        .as_ref()
+        .map(|bindings| bindings.keys().cloned().collect());
     docker
         .create_container(
             Some(CreateContainerOptionsBuilder::default().name(&name).build()),
             ContainerCreateBody {
                 image: Some("node:24-slim".to_owned()),
-                cmd: Some(cmd),
-                labels: Some(HashMap::from([(
-                    "proofcell-test".to_owned(),
-                    "1".to_owned(),
-                )])),
-                host_config: Some(HostConfig::default()),
+                cmd: Some(cmd.iter().map(|c| (*c).to_owned()).collect()),
+                labels: Some(test_label()),
+                exposed_ports: exposed,
+                host_config: Some(host),
                 ..Default::default()
             },
         )
@@ -300,6 +302,23 @@ async fn probe_from_normal_container(targets: &[String]) -> Value {
         .start_container(&name, None::<StartContainerOptions>)
         .await
         .unwrap();
+    (name, remove)
+}
+
+fn test_label() -> HashMap<String, String> {
+    HashMap::from([("proofcell-test".to_owned(), "1".to_owned())])
+}
+
+/// The same probe from an ordinary container, to show it can detect access at all.
+async fn probe_from_normal_container(targets: &[String], network: Option<&str>) -> Value {
+    let mut cmd = vec!["node", "-e", PROBE];
+    cmd.extend(targets.iter().map(String::as_str));
+    let host = HostConfig {
+        network_mode: network.map(str::to_owned),
+        ..Default::default()
+    };
+    let (name, _remove) = test_container(&cmd, host).await;
+    let docker = docker();
     let mut wait = docker.wait_container(&name, None::<WaitContainerOptions>);
     let _ = wait.next().await;
     let mut logs = docker.logs(
@@ -311,6 +330,123 @@ async fn probe_from_normal_container(targets: &[String]) -> Value {
         text.push_str(&String::from_utf8_lossy(&chunk.into_bytes()));
     }
     serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("{e}: {text}"))
+}
+
+/// An internal network made the way Docker does by default, gateway address and all.
+struct PlainNetwork(String);
+
+impl PlainNetwork {
+    async fn new() -> Self {
+        let network = Self(format!("pc-test-net-{}", new_id()));
+        docker()
+            .create_network(NetworkCreateRequest {
+                name: network.0.clone(),
+                internal: Some(true),
+                labels: Some(test_label()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        network
+    }
+}
+
+impl Drop for PlainNetwork {
+    fn drop(&mut self) {
+        finish_on_drop(async {
+            let _ = docker().remove_network(&self.0).await;
+        });
+    }
+}
+
+/// The first address of a network's subnet, where Docker puts its gateway, and the
+/// gateway address Docker reports, if any.
+async fn gateway_address(network: &str) -> (String, Option<String>) {
+    let config = docker()
+        .inspect_network(network, None::<InspectNetworkOptions>)
+        .await
+        .unwrap()
+        .ipam
+        .unwrap()
+        .config
+        .unwrap()
+        .remove(0);
+    let subnet = config.subnet.unwrap();
+    let base = subnet.split_once('/').unwrap().0;
+    let first = format!("{}.1", base.rsplit_once('.').unwrap().0);
+    (first, config.gateway.filter(|g| !g.is_empty()))
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// The app must not reach the Docker host through its own network either: neither a
+/// service of the host's nor a port another container publishes.
+async fn assert_no_way_to_the_host_through_the_network(app: &str) {
+    let (service, published) = (free_port(), free_port());
+    let listen = |port: u16| {
+        format!("require('net').createServer((s) => s.end('hi')).listen({port}, '0.0.0.0')")
+    };
+    let (_, _host_service) = test_container(
+        &["timeout", "120", "node", "-e", &listen(service)],
+        HostConfig {
+            network_mode: Some("host".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, _other_container) = test_container(
+        &["timeout", "120", "node", "-e", &listen(8000)],
+        HostConfig {
+            port_bindings: Some(HashMap::from([(
+                "8000/tcp".to_owned(),
+                Some(vec![PortBinding {
+                    host_ip: Some("0.0.0.0".to_owned()),
+                    host_port: Some(published.to_string()),
+                }]),
+            )])),
+            ..Default::default()
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let targets = |address: &str| {
+        vec![
+            format!("{address}:{service}"),
+            format!("{address}:{published}"),
+        ]
+    };
+
+    let plain = PlainNetwork::new().await;
+    let (address, gateway) = gateway_address(&plain.0).await;
+    assert_eq!(gateway.as_deref(), Some(address.as_str()));
+    let before = probe_from_normal_container(&targets(&address), Some(&plain.0)).await;
+    println!("an internal network without isolation: {before}");
+    assert_eq!(
+        before[&targets(&address)[0]],
+        "CONNECTED",
+        "the listener must be reachable, or the check below shows nothing"
+    );
+
+    let settings = docker()
+        .inspect_container(app, None::<InspectContainerOptions>)
+        .await
+        .unwrap()
+        .network_settings
+        .unwrap();
+    let network = settings.networks.unwrap().into_keys().next().unwrap();
+    let (address, gateway) = gateway_address(&network).await;
+    assert_eq!(gateway, None, "the sandbox network has a host address");
+    let targets = targets(&address);
+    let mut command = vec!["node", "-e", PROBE];
+    command.extend(targets.iter().map(String::as_str));
+    let inside: Value = serde_json::from_str(exec(app, &command).await.trim()).unwrap();
+    println!("from the app: {inside}");
+    for target in &targets {
+        assert_ne!(inside[target], "CONNECTED", "{target} must be unreachable");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -335,7 +471,7 @@ async fn the_app_is_isolated_and_hardened() {
         format!("192.168.65.254:{port}"),
     ];
 
-    let control = probe_from_normal_container(&targets).await;
+    let control = probe_from_normal_container(&targets, None).await;
     println!("control (ordinary container): {control}");
     assert_eq!(control["1.1.1.1:443"], "CONNECTED", "control has internet");
     assert_eq!(
@@ -352,6 +488,7 @@ async fn the_app_is_isolated_and_hardened() {
     }
     assert!(inside["dns"].as_str().unwrap().starts_with("failed"));
     assert_eq!(inside["defaultRoutes"], 0);
+    assert_no_way_to_the_host_through_the_network(&app).await;
 
     let report = exec(
         &app,
