@@ -101,7 +101,7 @@ async fn main() -> Result<()> {
             tracing::info!("stopping, removing sandboxes");
             state.cancel_all();
             for _ in 0..60 {
-                if !state.has_runs(None) {
+                if !state.has_runs() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;

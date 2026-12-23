@@ -42,11 +42,16 @@ async function fixAndCompare() {
     const source = readFileSync(file, "utf8");
     const fixed = source.replace("if (!order)", "if (!order || order.user_id !== req.user.id)");
     if (fixed === source) throw new Error("the fixture changed: nothing to fix");
+    const other = await api("POST", "/sessions", { project_id: project.id, endpoint_id: orders, suites: ["authentication"] });
+    await until(api, other.id, () => false);
+    check((await api("GET", "/findings")).some((f) => f.rule_id === "authz.idor"), "a run that does not test for it leaves it open");
     writeFileSync(file, fixed);
     await api("POST", `/projects/${project.id}/sync`);
     const after = await run();
-    const diff = await api("GET", `/sessions/${after.id}/diff`);
-    check(diff.before.id === before.id && diff.fixed.some((f) => f.rule_id === "authz.idor"), "after the fix the comparison says fixed");
+    const diff = await api("GET", `/sessions/${after.id}/diff?before=${before.id}`);
+    check(diff.fixed.some((f) => f.rule_id === "authz.idor"), "after the fix the comparison says fixed");
+    const open = async () => (await api("GET", "/findings")).filter((f) => f.rule_id === "authz.idor").length;
+    check((await open()) === 0, "and it is no longer an open finding");
     check(!diff.new.some((f) => f.severity !== "info"), "the fix brings no new finding");
     const again = await api("POST", `/findings/${found.id}/replay`);
     check(again.response.status === 404, "replay after the fix is refused by the app");

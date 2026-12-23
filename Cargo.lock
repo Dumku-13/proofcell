@@ -1342,6 +1342,7 @@ dependencies = [
  "ignore",
  "pc-analyzer",
  "pc-core",
+ "pc-js",
  "pc-sandbox",
  "pc-scanners",
  "pc-store",

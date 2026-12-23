@@ -18,6 +18,7 @@ pc-analyzer.workspace = true
 pc-core.workspace = true
 pc-sandbox.workspace = true
 pc-scanners.workspace = true
+pc-js.workspace = true
 pc-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true

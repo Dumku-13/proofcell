@@ -28,6 +28,7 @@ struct Fake {
     destroy_fails: AtomicBool,
     clean: AtomicBool,
     replay_panics: AtomicBool,
+    unreadable_file: AtomicBool,
     started: Mutex<Vec<String>>,
     destroyed: Mutex<Vec<String>>,
     sweeps: AtomicUsize,
@@ -116,7 +117,11 @@ impl Engine for Fake {
         Ok(pc_scanners::StaticScan {
             findings: vec![],
             files_read: vec![],
-            skipped: vec![],
+            skipped: if self.unreadable_file.load(SeqCst) {
+                vec![("big.js".into(), "too deep".into())]
+            } else {
+                vec![]
+            },
         })
     }
     fn reproduces(&self, _: &Finding, _: &HttpResponse) -> Option<bool> {
@@ -251,8 +256,11 @@ impl App {
     }
 
     async fn run(&self, project: &str) -> String {
-        let body =
-            json!({ "project_id": project, "endpoint_id": "GET /x", "suites": ["injection"] });
+        self.run_suites(project, &["injection"]).await
+    }
+
+    async fn run_suites(&self, project: &str, suites: &[&str]) -> String {
+        let body = json!({ "project_id": project, "endpoint_id": "GET /x", "suites": suites });
         let s = self.json("POST", "/api/sessions", Some(body)).await;
         s["id"].as_str().unwrap().to_owned()
     }
@@ -263,7 +271,7 @@ impl App {
                 .json("GET", &format!("/api/sessions/{session}"), None)
                 .await;
             if ["completed", "failed", "cancelled"].contains(&s["status"].as_str().unwrap())
-                && !self.state.has_runs(None)
+                && !self.state.has_runs()
             {
                 return s;
             }
@@ -618,7 +626,94 @@ async fn a_crashing_replay_cleans_up() {
         .call("POST", &format!("/api/findings/{f}/replay"), None)
         .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(!app.state.has_runs(None));
+    assert!(!app.state.has_runs());
     assert_eq!(app.fake.started.lock().unwrap().len(), 2);
     app.assert_cleaned();
+}
+
+#[tokio::test]
+async fn untested_is_never_shown_as_clean() {
+    let app = App::new().await;
+    let project = app.import().await;
+    app.finish(&app.run(&project).await).await;
+    let open = async || app.json("GET", "/api/findings", None).await;
+    assert_eq!(open().await.as_array().unwrap().len(), 1);
+
+    // The fake engine has checks for one suite only.
+    app.fake.clean.store(true, SeqCst);
+    let id = app.run_suites(&project, &["injection", "validation"]).await;
+    app.finish(&id).await;
+    let result = app
+        .json("GET", &format!("/api/sessions/{id}/result"), None)
+        .await;
+    let silent = result["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["suite"] == "validation")
+        .expect("a suite without checks is reported");
+    assert_eq!(silent["outcome"], "skipped");
+    assert_eq!(open().await, json!([]), "this run did test it again");
+
+    // A file that could not be read shows up in the scan's own results.
+    app.fake.unreadable_file.store(true, SeqCst);
+    let scan = app
+        .json("POST", &format!("/api/projects/{project}/scan"), None)
+        .await;
+    assert_eq!(scan[0]["rule_id"], "static.coverage");
+    assert_eq!(
+        (&scan[0]["file"], scan.as_array().unwrap().len()),
+        (&json!("big.js"), 1)
+    );
+    app.fake.unreadable_file.store(false, SeqCst);
+    let scan = app
+        .json("POST", &format!("/api/projects/{project}/scan"), None)
+        .await;
+    assert_eq!(scan, json!([]));
+}
+
+#[tokio::test]
+async fn a_copy_in_use_is_not_replaced() {
+    let app = App::new().await;
+    let project = app.import().await;
+    let id: Uuid = project.parse().unwrap();
+    let sync = format!("/api/projects/{project}/sync");
+    let run = json!({ "project_id": project, "endpoint_id": "GET /x", "suites": ["injection"] });
+
+    let reading = app.state.use_project(id).unwrap();
+    assert_eq!(app.call("POST", &sync, None).await.0, StatusCode::CONFLICT);
+    let path = format!("/api/projects/{project}");
+    assert_eq!(
+        app.call("DELETE", &path, None).await.0,
+        StatusCode::CONFLICT
+    );
+    drop(reading);
+
+    let copying = app.state.change_project(id).unwrap();
+    for (path, body) in [
+        ("/api/sessions".to_owned(), Some(run)),
+        (format!("/api/projects/{project}/scan"), None),
+        (sync.clone(), None),
+    ] {
+        let (status, _) = app.call("POST", &path, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}");
+    }
+    drop(copying);
+    assert_eq!(app.call("POST", &sync, None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_cancelled_run_still_reports_what_was_left_behind() {
+    let app = App::new().await;
+    let project = app.import().await;
+    app.fake.hang.store(true, SeqCst);
+    app.fake.destroy_fails.store(true, SeqCst);
+    let id = app.run(&project).await;
+    app.wait_for(&id, "testing").await;
+    app.json("POST", &format!("/api/sessions/{id}/cancel"), None)
+        .await;
+    let session = app.finish(&id).await;
+    assert_eq!(session["status"], "cancelled");
+    let error = session["error"].as_str().unwrap();
+    assert!(error.contains("could not be removed"), "{error}");
 }
