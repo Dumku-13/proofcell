@@ -25,3 +25,4 @@
 | A middleware that also runs on the app's sign-in route guards nothing, whatever its name | `express-session` and the like run everywhere, so every public page was reported as missing a sign-in |
 | Headers that frame the request (`content-type`, `content-length`, ...) are never inputs | A made-up content type hid the whole body from the app: Juice Shop's login injection was missed |
 | A refusal counts as an answer only on a sign-in endpoint whose ordinary request works | There 401 is the verdict on the changed input. Anywhere else a session may have ended, and "passed" would be wrong |
+| A file is left out of an endpoint's results only if nothing the endpoint uses loads it. Loaded, but no use of it found: shown with low confidence and the reason | A review found eight ways in which following imports by name misses code that runs. A miss may rank a finding lower, but never hide it |

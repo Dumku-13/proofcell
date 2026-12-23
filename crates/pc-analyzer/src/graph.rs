@@ -62,6 +62,7 @@ impl Builder {
                 file: file.map(str::to_owned),
                 note,
                 used_by_endpoint: None,
+                use_uncertain: false,
             });
         }
         id

@@ -31,6 +31,7 @@ struct Fake {
     unreadable_file: AtomicBool,
     /// The app has a file for `/x` and one that only another route uses, both flawed.
     two_files: AtomicBool,
+    unsure_file: AtomicBool,
     started: Mutex<Vec<String>>,
     destroyed: Mutex<Vec<String>>,
     sweeps: AtomicUsize,
@@ -126,6 +127,7 @@ impl Engine for Fake {
                     file: Some(file.into()),
                     note: None,
                     used_by_endpoint: Some(used),
+                    use_uncertain: used && self.unsure_file.load(SeqCst),
                 })
                 .into();
         }
@@ -913,4 +915,33 @@ async fn settings_wait_for_a_run_and_go_with_the_project() {
     app.call("DELETE", &format!("/api/projects/{project}"), None)
         .await;
     assert!(app.state.store.get(&key).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn findings_in_files_it_may_not_use_are_shown_as_unsure() {
+    let app = App::new().await;
+    app.fake.two_files.store(true, SeqCst);
+    app.fake.unsure_file.store(true, SeqCst);
+    let project = app.import().await;
+    let id = app.run_suites(&project, &["static"]).await;
+    app.finish(&id).await;
+    let at = format!("/api/sessions/{id}/result");
+    let result = app.json("GET", &at, None).await;
+    let finding = &result["findings"][0];
+    assert_eq!(
+        (&finding["file"], &finding["confidence"]),
+        (&json!("own.js"), &json!("low"))
+    );
+    assert!(
+        finding["evidence"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("other routes")
+    );
+    let check = &result["checks"][0];
+    assert_eq!(check["outcome"], "inconclusive");
+    assert!(
+        check["note"].as_str().unwrap().contains("1 of them"),
+        "{check}"
+    );
 }
