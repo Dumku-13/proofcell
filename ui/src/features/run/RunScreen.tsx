@@ -135,7 +135,7 @@ function Run({ session }: { session: Session }) {
             <Logs logs={state.logs} dropped={state.logsDropped} />
           </div>
         </div>
-        <div className="min-w-0 border-line max-lg:border-t lg:min-h-0 lg:overflow-auto lg:border-l">
+        <div role="region" aria-label="Sandbox and findings" tabIndex={0} className="min-w-0 border-line focus-visible:-outline-offset-2 max-lg:border-t lg:min-h-0 lg:overflow-auto lg:border-l">
           <SandboxCell sandbox={state.sandbox} metrics={state.metrics} />
           <Panel title={`Findings (${findings.length})`} className="border-t border-line">
             {!findings.length ? (

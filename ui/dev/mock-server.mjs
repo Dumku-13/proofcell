@@ -238,6 +238,10 @@ function graph(endpoint) {
     for (const n of nodes) n.used_by_endpoint = true;
     nodes[0].note = "everything the app loads is counted as used by this endpoint: its handler could not be followed";
   }
+  if (db.map === "maybe") {
+    add(from, "imports", node("f:lib/audit.js", "file", "lib/audit.js", "real", "lib/audit.js", "Loaded by the handler's file; no use of it was found."));
+    Object.assign(nodes[nodes.length - 1], { use_uncertain: true });
+  }
   return db.map === "large" ? largeGraph(endpoint) : { nodes, edges };
 }
 
