@@ -27,3 +27,4 @@
 | A refusal counts as an answer only on a sign-in endpoint whose ordinary request works | There 401 is the verdict on the changed input. Anywhere else a session may have ended, and "passed" would be wrong |
 | A file is left out of an endpoint's results only if nothing the endpoint uses loads it. Loaded, but no use of it found: shown with low confidence and the reason | A review found eight ways in which following imports by name misses code that runs. A miss may rank a finding lower, but never hide it |
 | A source finding in code that routes share is reported once for each route whose input gets there | One finding for the helper blamed routes that call it safely. Cost: such findings got a new identity once |
+| A redirect check must also refuse backslashes | Express 5.3 sends `/\host` as it is and browsers go to `host`. The source scan and the fixed sample app used to accept a check for `//` alone |

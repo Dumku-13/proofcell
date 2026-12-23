@@ -951,26 +951,28 @@ impl<'t> Engine<'t> {
         frame: &mut Frame<'t>,
     ) {
         let facts = self.facts(condition, truth, env, frame);
-        let local_path: Vec<&Node<'t>> = facts
-            .iter()
-            .filter_map(|f| match f {
-                Fact::StartsWithSlash(n) => Some(n),
-                _ => None,
-            })
-            .filter(|n| {
-                let key = self.file(frame.file).text(**n);
-                facts.iter().any(|f| {
-                    matches!(f, Fact::NotProtocolRelative(m) if self.file(frame.file).text(*m) == key)
-                })
-            })
-            .collect();
-        let mut changes: Vec<(Node<'t>, u16)> = local_path
-            .into_iter()
-            .map(|n| (*n, class::REDIRECT | class::SSRF))
-            .collect();
+        let file = self.file(frame.file);
+        let mut changes: Vec<(Node<'t>, u16)> = Vec::new();
         for fact in &facts {
-            if let Fact::Clean(node, bits) = fact {
-                changes.push((*node, *bits));
+            match fact {
+                Fact::Clean(node, bits) => changes.push((*node, *bits)),
+                // A path on this site. For browsers `/\host` is `//host`, another site.
+                Fact::StartsWithSlash(n) => {
+                    let same = |m: &Node<'t>| file.text(*m) == file.text(*n);
+                    if facts
+                        .iter()
+                        .any(|f| matches!(f, Fact::NotProtocolRelative(m) if same(m)))
+                    {
+                        changes.push((*n, class::SSRF));
+                        if facts
+                            .iter()
+                            .any(|f| matches!(f, Fact::NoBackslash(m) if same(m)))
+                        {
+                            changes.push((*n, class::REDIRECT));
+                        }
+                    }
+                }
+                Fact::NotProtocolRelative(_) | Fact::NoBackslash(_) => {}
             }
         }
         for (node, bits) in changes {
@@ -1024,6 +1026,9 @@ impl<'t> Engine<'t> {
             }
             "binary_expression" => self.binary_facts(condition, truth, env, frame),
             "call_expression" => self.call_facts(condition, truth, env, frame),
+            "identifier" => stored_check(file, condition)
+                .map(|check| self.facts(check, truth, env, frame))
+                .unwrap_or_default(),
             _ => Vec::new(),
         }
     }
@@ -1129,6 +1134,8 @@ impl<'t> Engine<'t> {
                 match (prefix.text(), truth) {
                     ("/", true) => vec![Fact::StartsWithSlash(subject)],
                     ("//", false) => vec![Fact::NotProtocolRelative(subject)],
+                    // As written in the source: one backslash is two characters.
+                    (r"/\\", false) => vec![Fact::NoBackslash(subject)],
                     // A resolved path that stays under a fixed base.
                     _ if truth && resolved => vec![Fact::Clean(subject, class::PATH)],
                     (text, true) if text.contains("://") && text.matches('/').count() >= 3 => {
@@ -1141,6 +1148,11 @@ impl<'t> Engine<'t> {
                 if !truth && self.eval(first, env, frame).text() == ".." =>
             {
                 vec![Fact::Clean(subject, class::PATH)]
+            }
+            (Some(subject), "includes")
+                if !truth && self.eval(first, env, frame).text() == r"\\" =>
+            {
+                vec![Fact::NoBackslash(subject)]
             }
             // `ALLOWED.includes(x)`, `allowed.has(x)`: an allow-list.
             (Some(list), "includes" | "has" | "hasOwnProperty")
@@ -1174,6 +1186,62 @@ impl<'t> Engine<'t> {
     }
 }
 
+/// The expression behind `const ok = ...` for a condition `ok` in the same function, as long as
+/// nothing it looked at was given another value in between.
+fn stored_check<'t>(file: &pc_js::SourceFile, name: Node<'t>) -> Option<Node<'t>> {
+    let mut at = name;
+    let check = loop {
+        let parent = at.parent()?;
+        if is_function(parent) {
+            return None;
+        }
+        let declared = parent
+            .named_children(&mut parent.walk())
+            .take_while(|n| n.end_byte() <= at.start_byte())
+            .filter(|n| matches!(n.kind(), "lexical_declaration" | "variable_declaration"))
+            .flat_map(|n| n.named_children(&mut n.walk()).collect::<Vec<_>>())
+            .find(|d| {
+                d.child_by_field_name("name")
+                    .is_some_and(|n| file.text(n) == file.text(name))
+            });
+        if let Some(declared) = declared {
+            let constant = declared.parent()?.child_by_field_name("kind")?;
+            if file.text(constant) != "const" {
+                return None;
+            }
+            break declared.child_by_field_name("value")?;
+        }
+        at = parent;
+    };
+    let mut read = Vec::new();
+    pc_js::walk(check, &mut |n| {
+        if n.kind() == "identifier" {
+            read.push(file.text(n));
+        }
+    });
+    let mut changed = false;
+    pc_js::walk(at.parent()?, &mut |n| {
+        let target = match n.kind() {
+            "assignment_expression" | "augmented_assignment_expression" => "left",
+            "update_expression" => "argument",
+            "variable_declarator" => "name",
+            _ => return,
+        };
+        if n.start_byte() < check.end_byte() || n.start_byte() >= name.start_byte() {
+            return;
+        }
+        if let Some(target) = n.child_by_field_name(target) {
+            pc_js::walk(target, &mut |part| {
+                changed |= matches!(
+                    part.kind(),
+                    "identifier" | "shorthand_property_identifier_pattern"
+                ) && read.contains(&file.text(part));
+            });
+        }
+    });
+    (!changed).then_some(check)
+}
+
 /// Whether a function body looks like an allow-list check.
 fn validates(body: &str) -> bool {
     static ALLOW: LazyLock<Regex> =
@@ -1199,6 +1267,7 @@ enum Fact<'t> {
     Clean(Node<'t>, u16),
     StartsWithSlash(Node<'t>),
     NotProtocolRelative(Node<'t>),
+    NoBackslash(Node<'t>),
 }
 
 impl<'t> Fact<'t> {
@@ -1206,7 +1275,8 @@ impl<'t> Fact<'t> {
         match (self, other) {
             (Fact::Clean(a, x), Fact::Clean(b, y)) => x == y && text(*a) == text(*b),
             (Fact::StartsWithSlash(a), Fact::StartsWithSlash(b))
-            | (Fact::NotProtocolRelative(a), Fact::NotProtocolRelative(b)) => text(*a) == text(*b),
+            | (Fact::NotProtocolRelative(a), Fact::NotProtocolRelative(b))
+            | (Fact::NoBackslash(a), Fact::NoBackslash(b)) => text(*a) == text(*b),
             _ => false,
         }
     }

@@ -170,8 +170,15 @@ fn redirects_requests_and_headers() {
         "static.open-redirect",
     );
     quiet(r#"res.redirect("/users/" + req.params.id);"#);
-    quiet(
+    for backslash in [r#"t.includes("\\")"#, r#"t.startsWith("/\\")"#] {
+        quiet(&format!(
+            r#"const t = String(req.query.to); if (!t.startsWith("/") || t.startsWith("//") || {backslash}) return res.redirect("/"); res.redirect(t);"#
+        ));
+    }
+    // `/\host` passes this check, and browsers take it for `//host`.
+    found(
         r#"const t = String(req.query.to); if (!t.startsWith("/") || t.startsWith("//")) return res.redirect("/"); res.redirect(t);"#,
+        "static.open-redirect",
     );
     found(r#"await fetch(req.body.url);"#, "static.ssrf");
     quiet(r#"await fetch(`https://api.internal/v1/users/${req.params.id}`);"#);
@@ -781,4 +788,29 @@ app.get("/v2/a", (req, res) => {
     let at = |route| ("static.sqli", route, Some(3));
     assert_eq!(routes, [at("GET /v1/a"), at("GET /v1/b")]);
     assert_ne!(found[0].fingerprint, found[1].fingerprint);
+}
+
+#[test]
+fn a_check_kept_in_a_constant_counts() {
+    const CHECK: &str = r#"to.startsWith("/") && !to.startsWith("//") && !to.includes("\\")"#;
+    let redirect = "static.open-redirect";
+    let code = |rest: &str| format!("let to = String(req.query.to); {rest}");
+    quiet(&code(&format!(
+        r#"const ok = {CHECK}; res.redirect(ok ? to : "/");"#
+    )));
+    quiet(&code(&format!(
+        r#"const ok = {CHECK}; if (!ok) {{ return res.sendStatus(400); }} res.redirect(to);"#
+    )));
+    for wrong in [
+        // The other way round, half a check, not a constant, and another value after the check.
+        format!(r#"const ok = {CHECK}; res.redirect(ok ? "/" : to);"#),
+        r#"const ok = to.startsWith("/"); res.redirect(ok ? to : "/");"#.into(),
+        format!(r#"let ok = {CHECK}; ok = true; res.redirect(ok ? to : "/");"#),
+        format!(r#"const ok = {CHECK}; to = req.query.next; res.redirect(ok ? to : "/");"#),
+        format!(
+            r#"const ok = {CHECK}; {{ const {{ to }} = req.query; res.redirect(ok ? to : "/"); }}"#
+        ),
+    ] {
+        found(&code(&wrong), redirect);
+    }
 }
