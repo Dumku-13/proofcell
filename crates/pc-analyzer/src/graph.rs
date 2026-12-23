@@ -130,6 +130,19 @@ pub(crate) fn build(
         );
     }
     b.edge(&root, &file_id(&endpoint.file), "handles");
+    for path in &selection.placeholders {
+        let note = format!("{}, as proofcell.json asks", crate::PLACEHOLDER);
+        let id = b.node(
+            NodeKind::File,
+            "file",
+            path,
+            NodeStatus::Mocked,
+            None,
+            Some(note),
+        );
+        b.edge(&file_id(&selection.entry), &id, "reads");
+        b.unsaid.insert(id);
+    }
 
     // Imported assets one by one, the rest grouped by folder.
     let imported: BTreeSet<&String> = selection

@@ -35,4 +35,9 @@ samples: { [key in string]: Sample },
 /**
  * Databases to run next to the app. Detected from the code when empty.
  */
-services: Array<ServiceSpec>, };
+services: Array<ServiceSpec>, 
+/**
+ * Files the app checks for but that a project without a build does not have. Each is
+ * created empty in the sandbox, unless the project has the real one: then that is copied.
+ */
+placeholders: Array<string>, };

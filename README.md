@@ -43,6 +43,10 @@ An optional `proofcell.json` in the project root makes tests sharper: identities
 authorization matrix, which role may reach what, and example requests. See
 [fixtures/vuln-express/proofcell.json](fixtures/vuln-express/proofcell.json). Use fake values only.
 
+An app that checks at start for files only a build makes, such as `dist/index.html`, can be tested
+without building it: list them under `"placeholders"`. Each is created empty in the sandbox and shown
+as mocked. A listed file the project does have is copied as it is.
+
 ## Development
 
 | | |

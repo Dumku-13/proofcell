@@ -1028,6 +1028,31 @@ fn an_app_that_reads_its_manifest_gets_all_it_lists() {
 }
 
 #[test]
+fn a_listed_file_is_copied_if_it_is_there_and_made_up_if_not() {
+    let server = "const app = require('express')(); app.get('/x', (req, res) => res.send('1')); app.listen(3000);";
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
+        ("server.js", server),
+        ("build/real.js", "1"),
+        (
+            "proofcell.json",
+            r#"{"placeholders":["build/real.js","build/made-up.js","server.js"]}"#,
+        ),
+    ]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let endpoint = get(&endpoints, "GET /x");
+    let plan = crate::plan(dir.path(), endpoint).unwrap();
+    assert_eq!(plan.placeholders, ["build/made-up.js"]);
+    assert!(plan.files.iter().any(|f| f == "build/real.js"));
+    let graph = trace(dir.path(), endpoint).unwrap();
+    let node = |label: &str| graph.nodes.iter().find(|n| n.label == label).unwrap();
+    let made_up = node("build/made-up.js");
+    assert_eq!(made_up.status, NodeStatus::Mocked);
+    assert!(made_up.note.as_ref().unwrap().contains("an empty file"));
+    assert_eq!(node("server.js").status, NodeStatus::Real);
+}
+
+#[test]
 fn built_files_the_code_names_are_copied() {
     let server = "const path = require('path'); const express = require('express'); const app = express();
          app.use(express.static(path.resolve('web/dist/app')));

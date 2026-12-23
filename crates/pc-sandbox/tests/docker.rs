@@ -1581,3 +1581,45 @@ async fn a_package_that_needs_an_install_script_is_named() {
     );
     assert!(!message.contains("    at "), "{message}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn an_app_that_was_never_built_starts_with_placeholders() {
+    let _shared = EVERYONE.read().await;
+    let server = "const fs = require('node:fs'); const { join } = require('node:path');
+        fs.accessSync(join(__dirname, 'dist', 'index.html'));
+        const app = require('express')();
+        app.get('/size', (req, res) => res.send(String(fs.statSync('dist/index.html').size))); app.listen(3000);";
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
+        ("server.js", server),
+    ]);
+    let id = new_id();
+    let _cleanup = Cleanup(id.clone());
+    let started = Sandbox::start(
+        spec(&id, dir.path(), "GET /size"),
+        guard(),
+        Arc::new(MemorySink::default()),
+    )
+    .await;
+    let message = format!("{:#}", started.err().expect("it cannot start"));
+    for expected in ["not in the sandbox: dist/index.html.", "\"placeholders\""] {
+        assert!(message.contains(expected), "{message}");
+    }
+
+    let settings = r#"{"placeholders":["dist/index.html"]}"#;
+    std::fs::write(dir.path().join("proofcell.json"), settings).unwrap();
+    let run = start(dir.path(), "GET /size").await;
+    assert_eq!(get(&run.sandbox, "/size").await.body, "0");
+    let events = run.sink.events();
+    let (_, ready) = events
+        .iter()
+        .rfind(|(kind, _)| *kind == EventKind::Sandbox)
+        .unwrap();
+    let mocked = ready["mocked"].to_string();
+    assert!(
+        mocked.contains("dist/index.html: an empty file"),
+        "{mocked}"
+    );
+    assert!(!dir.path().join("dist").exists(), "the project was changed");
+}

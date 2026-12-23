@@ -334,10 +334,13 @@ async fn launch(
     let context = image::context(&spec.root, &spec.plan, &preload, images, sink.as_ref())?;
     let (tag, typescript) = (context.tag.clone(), context.typescript);
     let scripted = context.scripted.clone();
+    let placeholders = context.placeholders.iter();
+    let placeholders = placeholders.map(|path| format!("{path}: {}", pc_analyzer::PLACEHOLDER));
     info.mocked = pc_analyzer::STAND_INS
         .iter()
         .filter(|(name, _)| context.stand_ins.contains(name))
         .map(|(name, why)| format!("{name}: {why}"))
+        .chain(placeholders)
         .collect();
     image::build(&docker, context, images, guard, sink.as_ref()).await?;
     for service in &spec.plan.services {
@@ -513,7 +516,10 @@ async fn launch(
                  during the install), so its native part is missing, and there is no stand-in \
                  for it. The app's own output is in the log."
             ),
-            None => error,
+            None => match image::missing_files(&said) {
+                missing if missing.is_empty() => error,
+                missing => anyhow!("{error:#}\n\n{}", about_missing(&missing)),
+            },
         });
     }
     docker::write_file(&docker, &app, FILE_CANARY_PATH, &file_canary).await?;
@@ -577,6 +583,22 @@ async fn launch(
             },
         ],
     })
+}
+
+/// What to do about files the app did not find when it started.
+fn about_missing(files: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let more = match files.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!(
+        "The app looks for files that are not in the sandbox: {}{more}. Built files are often \
+         missing from a source folder. Name them under \"placeholders\" in proofcell.json, with \
+         the path from the project's folder: one the project has is copied, any other is \
+         created empty, which is enough if the app only checks that it is there.",
+        files[..files.len().min(SHOWN)].join(", ")
+    )
 }
 
 fn container(name: &str, role: &str, image: &str) -> SandboxContainer {

@@ -48,6 +48,8 @@ pub(crate) struct Selection {
     /// Non-source files copied: imported JSON, views, static files.
     pub assets: BTreeSet<String>,
     pub stubbed: BTreeSet<String>,
+    /// Asked for in `proofcell.json` and not in the project: created empty.
+    pub placeholders: Vec<String>,
     pub total_files: usize,
     /// Packages to install.
     pub packages: BTreeSet<String>,
@@ -240,6 +242,17 @@ impl Selection {
                     .cloned(),
             );
         }
+        // A listed file that the project does have is copied, never replaced.
+        let mut placeholders = Vec::new();
+        for path in &analysis.config.placeholders {
+            if known.contains(path.as_str()) {
+                if !sources.contains(path) && !stubbed.contains(path) {
+                    assets.insert(path.clone());
+                }
+            } else if !root.join(path).exists() {
+                placeholders.push(path.clone());
+            }
+        }
         assets.retain(|path| !holds_a_private_key(root, path));
 
         let (mut packages, undeclared) =
@@ -269,6 +282,7 @@ impl Selection {
             sources,
             assets,
             stubbed,
+            placeholders,
             total_files: files.len(),
             packages,
             undeclared,

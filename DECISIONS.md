@@ -13,3 +13,10 @@
 | Session token per start, UI on `proofcell.localhost` | Docker Desktop lets containers reach the host's loopback, so an open local API is not enough. Cookies are shared between ports, so the UI gets a host name of its own |
 | Accepted: the start link is briefly visible in a process argument, and a hostile local server could steer the browser to `proofcell.localhost` on its own port | Both need a program that already runs as the user, outside our sandbox |
 | Only packages from the public npm registry are installed; the rest is shown as missing | Git, URL, file and folder dependencies can run code during the install even with scripts disabled. Cost: packages from a private registry or mirror are left out too |
+| Findings in one file merge only if they share rule and name, and keep that identity | A merged identity made of its members or their lines changed with any edit, so a comparison said "fixed" with secrets still there |
+| `placeholders` in `proofcell.json` creates empty files, never in place of a real one | Unbuilt projects stop at their own start-up checks. Every made-up file is labelled as mocked, so it cannot pass for the app's own |
+| A lockfile entry without an address counts as public unless the project's registry settings say otherwise | npm can leave addresses out, and 1,037 of Juice Shop's 1,107 packages could not be checked before |
+| Of `.npmrc`, only registry addresses are copied | Without them private packages would pass for public ones; the rest can hold tokens |
+| `sqlite3` is replaced by a stand-in on `node:sqlite`, shown as mocked | Its native part needs an install script, and those are never run. Queries still run on real SQLite |
+| `/app` is a copy in memory, filled at every start | Apps write next to their code; the image and the rest of the file system stay read-only |
+| Only the config files of the environment the app runs as are copied | Production settings are where real passwords are usually written |

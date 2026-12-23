@@ -12,9 +12,11 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use pc_analyzer::npm;
 use pc_core::{BuildPlan, EventSink, Guard, GuardError};
+use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 const TSX_VERSION: &str = "4.23.16";
@@ -76,6 +78,8 @@ pub(crate) struct Context_ {
     pub stand_ins: Vec<&'static str>,
     /// Packages whose install script is not run and which have no stand-in.
     pub scripted: Vec<String>,
+    /// Files created empty.
+    pub placeholders: Vec<String>,
 }
 
 /// A path from the plan that is safe to copy: relative and inside the project.
@@ -268,6 +272,38 @@ pub(crate) fn blocked_script<'a>(output: &str, scripted: &'a [String]) -> Option
         .map(String::as_str)
 }
 
+/// Files that the app's output says it did not find, as it names them. Only what looks like
+/// a file of the project: neither a module, a package nor a path elsewhere in the container.
+pub(crate) fn missing_files(output: &str) -> Vec<String> {
+    static COLOUR: LazyLock<Regex> = LazyLock::new(|| rx(r"\x1b\[[0-9;]*m"));
+    static SAID: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        vec![
+            rx(r"ENOENT: no such file or directory, \w+ '/app/([^']+)'"),
+            rx(
+                r"(?i)\bfile:? ['\x22`]?([\w@./-]+\.\w+)['\x22`]? (?:is missing|is not present|was not found|not found|does not exist)",
+            ),
+        ]
+    });
+    let output = COLOUR.replace_all(output, "");
+    let mut found = Vec::new();
+    for said in SAID.iter() {
+        for captures in said.captures_iter(&output) {
+            let file = captures[1].trim_start_matches("/app/").to_owned();
+            let ours = checked(&file).is_ok() && !file.split('/').any(|p| p == "node_modules");
+            if ours && !found.contains(&file) {
+                found.push(file);
+            }
+        }
+    }
+    found
+}
+
+fn rx(pattern: &str) -> Regex {
+    // Constant patterns, all built by the tests.
+    #[allow(clippy::unwrap_used)]
+    Regex::new(pattern).unwrap()
+}
+
 /// Packages that would need an install script, which we do not run.
 fn warn_about_scripts(lock: &[u8], packages: &[String], sink: &dyn EventSink) {
     let Ok(lock) = serde_json::from_slice::<serde_json::Value>(lock) else {
@@ -351,6 +387,21 @@ pub(crate) fn context(
     for path in &plan.stub_modules {
         checked(path)?;
         entries.insert(format!("app/{path}"), stub_for(root, path)?.into_bytes());
+    }
+    let mut placeholders = Vec::new();
+    for path in &plan.placeholders {
+        let clean = checked(path)?;
+        ensure!(
+            !clean.components().any(|c| c.as_os_str() == "node_modules"),
+            "refusing to create {path:?}: only the install fills node_modules"
+        );
+        // Never in place of a file that is there.
+        if entries.contains_key(&format!("app/{path}")) || root.join(clean).exists() {
+            continue;
+        }
+        sink.log("build", &format!("{path} is {}", pc_analyzer::PLACEHOLDER));
+        entries.insert(format!("app/{path}"), Vec::new());
+        placeholders.push(path.clone());
     }
     let entry = checked(&plan.entry)?;
     ensure!(
@@ -497,6 +548,7 @@ pub(crate) fn context(
         typescript,
         stand_ins,
         scripted,
+        placeholders,
     })
 }
 
@@ -830,6 +882,46 @@ mod tests {
         assert_eq!(blocked_script(elsewhere, &scripted), None);
     }
 
+    #[test]
+    fn placeholders_are_created_empty_and_never_replace_a_file() {
+        let dir = project();
+        let mut wanted = plan(&["server.js"]);
+        wanted.placeholders = vec![
+            "dist/index.html".into(),
+            "server.js".into(),
+            // In the project, but not in the plan: still not made up.
+            "cjs.js".into(),
+        ];
+        let sink = MemorySink::default();
+        let built = context(dir.path(), &wanted, "", OWNER, &sink).unwrap();
+        assert_eq!(built.placeholders, ["dist/index.html"]);
+        let files = entries(&built.tar);
+        assert_eq!(files["app/dist/index.html"], "");
+        assert_eq!(files["app/server.js"], "require('express')");
+        assert!(!files.contains_key("app/cjs.js"));
+        let log = format!("{:?}", sink.events());
+        assert!(log.contains("dist/index.html is an empty file"), "{log}");
+        for bad in ["../x.js", ".env", "node_modules/x/index.js", "/etc/x"] {
+            wanted.placeholders = vec![bad.into()];
+            let result = context(dir.path(), &wanted, "", OWNER, &sink);
+            assert!(result.is_err(), "{bad} was accepted");
+        }
+    }
+
+    #[test]
+    fn files_the_app_did_not_find_are_named() {
+        let output = "warn: Required file \x1b[1mserver.js\x1b[22m is missing (\x1b[31mERROR\x1b[39m)\n\
+            Error: ENOENT: no such file or directory, open '/app/dist/index.html'\n\
+            Error: ENOENT: no such file or directory, open '/app/dist/index.html'\n\
+            Error: ENOENT: no such file or directory, open '/etc/app.conf'\n\
+            Error: ENOENT: no such file or directory, open '/app/.env'\n\
+            Error: ENOENT: no such file or directory, open '/app/node_modules/a/b.node'\n\
+            Error: Cannot find module './x.js'\n\
+            the profile is missing";
+        assert_eq!(missing_files(output), ["dist/index.html", "server.js"]);
+        assert!(missing_files("everything is fine").is_empty());
+    }
+
     /// A build of one step, labelled so that the test can find what it leaves.
     fn one_step(mark: &str, run: &str) -> Context_ {
         let dockerfile =
@@ -846,6 +938,7 @@ mod tests {
             typescript: false,
             stand_ins: Vec::new(),
             scripted: Vec::new(),
+            placeholders: Vec::new(),
         }
     }
 

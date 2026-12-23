@@ -19,6 +19,7 @@ files_included: number, files_excluded: number,
  */
 stubbed: Array<string>, 
 /**
- * Packages replaced by a stand-in, each with why. They are not the originals.
+ * Packages replaced by a stand-in and files created empty, each with why. They are not
+ * the originals.
  */
 mocked?: Array<string>, };

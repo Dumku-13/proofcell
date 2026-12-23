@@ -1479,6 +1479,7 @@ dependencies = [
  "pc-analyzer",
  "pc-core",
  "pc-js",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

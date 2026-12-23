@@ -31,6 +31,9 @@ pub const STAND_INS: [(&str, &str); 1] = [(
      install script and install scripts are never run. Queries still run on real SQLite",
 )];
 
+/// What a file made for `ProjectConfig::placeholders` is, for display.
+pub const PLACEHOLDER: &str = "an empty file: the project does not have the real one";
+
 use analysis::Analysis;
 use anyhow::Result;
 use pc_core::{BuildPlan, DependencyGraph, Endpoint};
@@ -67,6 +70,7 @@ pub fn plan(root: &Path, endpoint: &Endpoint) -> Result<BuildPlan> {
         files,
         excluded,
         stub_modules: selection.stubbed.into_iter().collect(),
+        placeholders: selection.placeholders,
         packages: selection.packages.into_iter().collect(),
         env,
         services: selection.services,

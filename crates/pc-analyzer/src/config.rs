@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 const CONFIG_FILE: &str = "proofcell.json";
-const KNOWN_KEYS: [&str; 8] = [
+const KNOWN_KEYS: [&str; 9] = [
     "$schema",
     "entry",
     "port",
@@ -15,7 +15,9 @@ const KNOWN_KEYS: [&str; 8] = [
     "access",
     "samples",
     "services",
+    "placeholders",
 ];
+const MAX_PLACEHOLDERS: usize = 50;
 const USUAL_ENTRIES: [&str; 18] = [
     "server.js",
     "app.js",
@@ -127,7 +129,63 @@ pub fn load_config(root: &Path) -> Result<ProjectConfig> {
             service.seed = Some(clean);
         }
     }
+    config.placeholders = placeholders(root, &config.placeholders)
+        .with_context(|| format!("invalid {CONFIG_FILE}: `placeholders`"))?;
     Ok(config)
+}
+
+/// The listed files as clean paths, or what is wrong with one of them.
+fn placeholders(root: &Path, listed: &[String]) -> Result<Vec<String>> {
+    if listed.len() > MAX_PLACEHOLDERS {
+        bail!(
+            "lists {} files, more than the {MAX_PLACEHOLDERS} allowed",
+            listed.len()
+        );
+    }
+    let mut clean: Vec<String> = Vec::new();
+    for path in listed {
+        // As written: `a/../b` and the like have no place in a list of files.
+        let plain = !path.contains(['\\', '*', '?', ':']) && !path.contains(char::is_control);
+        let Some(file) = clean_relative(path).filter(|c| plain && c == path) else {
+            bail!("{path:?} is not a plain path of one file, relative to the project");
+        };
+        if file
+            .split('/')
+            .any(|p| p.eq_ignore_ascii_case("node_modules"))
+        {
+            bail!("{path:?} is inside node_modules, which only the install fills");
+        }
+        if crate::select::is_secret(&file) {
+            bail!("{path:?} looks like a secret file, and those never get into a sandbox");
+        }
+        if file == "package.json" || file == CONFIG_FILE || crate::npm::LOCKFILES.contains(&&*file)
+        {
+            bail!("{path:?} describes the project and cannot be made up");
+        }
+        if root.join(&file).is_dir() {
+            bail!("{path:?} is a folder in the project; name the file");
+        }
+        if let Some(parent) = Path::new(&file)
+            .ancestors()
+            .skip(1)
+            .find(|a| root.join(a).is_file())
+        {
+            bail!("{path:?} cannot be created: {} is a file", parent.display());
+        }
+        if !clean.contains(&file) {
+            clean.push(file);
+        }
+    }
+    let inside = |file: &str, other: &str| {
+        file.strip_prefix(other)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    for file in &clean {
+        if let Some(other) = clean.iter().find(|other| inside(file, other)) {
+            bail!("{other:?} cannot be both a file and the folder of {file:?}");
+        }
+    }
+    Ok(clean)
 }
 
 fn parse_config(text: &str) -> Result<ProjectConfig> {
@@ -243,6 +301,47 @@ mod tests {
             load_config(dir.path()).unwrap().entry.as_deref(),
             Some("src/index.ts")
         );
+    }
+
+    #[test]
+    fn placeholders_are_plain_files_inside_the_project() {
+        let load = |listed: &str| {
+            let dir = project(&[
+                ("server.js", ""),
+                ("lib/real.js", ""),
+                ("proofcell.json", &format!(r#"{{"placeholders":{listed}}}"#)),
+            ]);
+            load_config(dir.path())
+                .map(|c| c.placeholders)
+                .map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(
+            load(r#"["dist/index.html","dist/index.html","lib/real.js"]"#).unwrap(),
+            ["dist/index.html", "lib/real.js"]
+        );
+        for (listed, expected) in [
+            (r#"["../x.js"]"#, "not a plain path"),
+            (r#"["/etc/x.js"]"#, "not a plain path"),
+            (r#"["C:/x.js"]"#, "not a plain path"),
+            (r#"["a/../x.js"]"#, "not a plain path"),
+            (r#"["dist/*.js"]"#, "not a plain path"),
+            (r#"[""]"#, "not a plain path"),
+            (r#"["node_modules/x/index.js"]"#, "inside node_modules"),
+            (r#"["a/Node_Modules/x.js"]"#, "inside node_modules"),
+            (r#"[".env"]"#, "looks like a secret"),
+            (r#"["keys/jwt.pem"]"#, "looks like a secret"),
+            (r#"["package.json"]"#, "describes the project"),
+            (r#"["lib"]"#, "is a folder"),
+            (r#"["server.js/x.js"]"#, "server.js is a file"),
+            (r#"["a/b","a/b/c.js"]"#, "both a file and the folder"),
+            (r#""dist/index.html""#, "field `placeholders`"),
+        ] {
+            let error = load(listed).unwrap_err();
+            assert!(error.contains(expected), "{listed}: {error}");
+        }
+        let many: Vec<String> = (0..51).map(|n| format!("f{n}.js")).collect();
+        let error = load(&serde_json::to_string(&many).unwrap()).unwrap_err();
+        assert!(error.contains("more than the 50"), "{error}");
     }
 
     #[test]

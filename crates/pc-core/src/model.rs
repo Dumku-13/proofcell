@@ -139,6 +139,9 @@ pub struct ProjectConfig {
     pub samples: BTreeMap<String, Sample>,
     /// Databases to run next to the app. Detected from the code when empty.
     pub services: Vec<ServiceSpec>,
+    /// Files the app checks for but that a project without a build does not have. Each is
+    /// created empty in the sandbox, unless the project has the real one: then that is copied.
+    pub placeholders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -285,6 +288,9 @@ pub struct BuildPlan {
     pub excluded: u32,
     /// Sibling route modules to replace with an empty router.
     pub stub_modules: Vec<String>,
+    /// Files to create empty, because the project has none and `proofcell.json` asks for them.
+    #[serde(default)]
+    pub placeholders: Vec<String>,
     /// npm packages the kept files need.
     pub packages: Vec<String>,
     /// Fake values for every variable the kept files read.
@@ -313,7 +319,8 @@ pub struct SandboxInfo {
     pub files_excluded: u32,
     /// Sibling route modules replaced by an empty router.
     pub stubbed: Vec<String>,
-    /// Packages replaced by a stand-in, each with why. They are not the originals.
+    /// Packages replaced by a stand-in and files created empty, each with why. They are not
+    /// the originals.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mocked: Vec<String>,
 }
