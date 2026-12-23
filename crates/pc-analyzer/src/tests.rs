@@ -702,6 +702,32 @@ fn a_workspace_reads_a_changed_file_again_before_shipping_it() {
 }
 
 #[test]
+fn the_packages_of_a_pnpm_project_are_listed_from_its_lockfile() {
+    let root = fixture("engine-pnpm");
+    let found = crate::npm::inventory_from(&root, &root).unwrap();
+    assert_eq!(found.lockfile.as_deref(), Some("pnpm-lock.yaml"));
+    assert_eq!(found.unreadable, None);
+    assert_eq!(found.unlisted, []);
+    let of = |name: &str| {
+        let mut all = found.packages.iter();
+        all.find(|p| p.dependency.name == name).map(|p| {
+            (
+                p.dependency.version.as_str(),
+                p.dependency.direct,
+                p.unknown_source,
+            )
+        })
+    };
+    assert_eq!(of("express"), Some(("4.18.2", true, None)));
+    // An alias is listed under the name it is published under.
+    assert_eq!(
+        of("ms").map(|(version, ..)| version.is_empty()),
+        Some(false)
+    );
+    assert!(found.packages.len() > 50);
+}
+
+#[test]
 fn secret_files_never_reach_a_plan() {
     use crate::select::is_secret;
     for path in [

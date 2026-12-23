@@ -6,6 +6,7 @@
 //! everything else. No refused address is repeated in a message: it may hold a password.
 
 mod inventory;
+mod pnpm;
 mod registries;
 
 pub use inventory::{Installed, Inventory, inventory, inventory_from};
@@ -17,8 +18,40 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
-/// Most preferred first, as npm picks them.
-pub const LOCKFILES: [&str; 3] = ["npm-shrinkwrap.json", "package-lock.json", "yarn.lock"];
+/// Most preferred first: the ones npm reads, in the order it picks them, then pnpm's.
+pub const LOCKFILES: [&str; 4] = [
+    "npm-shrinkwrap.json",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+];
+
+/// A lockfile as npm can read it.
+pub struct Readable {
+    /// The name npm has to find it under.
+    pub name: &'static str,
+    pub bytes: Vec<u8>,
+    /// What npm will not do as the tool that wrote it would.
+    pub notes: Vec<&'static str>,
+}
+
+/// `name`, one of `LOCKFILES`, with contents `bytes`, in a form npm reads: its own stay as they
+/// are, pnpm's is written again as `package-lock.json`.
+pub fn readable(name: &'static str, bytes: Vec<u8>) -> Result<Readable, &'static str> {
+    if name != "pnpm-lock.yaml" {
+        return Ok(Readable {
+            name,
+            bytes,
+            notes: Vec::new(),
+        });
+    }
+    let converted = pnpm::to_package_lock(&String::from_utf8_lossy(&bytes))?;
+    Ok(Readable {
+        name: "package-lock.json",
+        bytes: converted.lock,
+        notes: converted.notes,
+    })
+}
 const REGISTRY: &str = "https://registry.npmjs.org/";
 /// Other addresses of the same registry, which lockfiles hold.
 const SAME_REGISTRY: [&str; 3] = [
@@ -168,8 +201,11 @@ pub fn refused_packages<'a>(
     let mut addressed = BTreeSet::new();
     for name in LOCKFILES {
         if let Some(bytes) = read(&root.join(name), name)? {
-            locked = clean_lockfile_with(name, &bytes, &registries).refused;
-            addressed = public_addresses(name, &bytes);
+            // One that cannot be read is not installed from either.
+            if let Ok(lock) = readable(name, bytes) {
+                locked = clean_lockfile_with(lock.name, &lock.bytes, &registries).refused;
+                addressed = public_addresses(lock.name, &lock.bytes);
+            }
             break;
         }
     }

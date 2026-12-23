@@ -523,12 +523,37 @@ pub(crate) fn context(
             &format!("refused {name}, which is not installed: {reason}"),
         );
     }
-    let lockfile = npm::LOCKFILES.iter().find(|n| root.join(n).is_file());
-    // Refuses a lockfile that is a link to somewhere else.
-    let lock = lockfile
-        .map(|name| read_inside(root, &canonical_root, name))
-        .transpose()?;
-    let locked_names = lock.as_deref().map(locked_packages).unwrap_or_default();
+    let lockfile = npm::LOCKFILES.into_iter().find(|n| root.join(n).is_file());
+    let mut lock = None;
+    if let Some(name) = lockfile {
+        // Refuses a lockfile that is a link to somewhere else.
+        let bytes = read_inside(root, &canonical_root, name)?;
+        match npm::readable(name, bytes) {
+            Ok(found) => {
+                if found.name != name {
+                    sink.log(
+                        "build",
+                        &format!(
+                            "installing the versions in {name} with npm, which arranges \
+                             node_modules its own way"
+                        ),
+                    );
+                }
+                for note in &found.notes {
+                    sink.log("build", &format!("warning: {note}"));
+                }
+                lock = Some((name, found));
+            }
+            Err(why) => sink.log(
+                "build",
+                &format!("warning: {name} is not used, because {why}"),
+            ),
+        }
+    }
+    let locked_names = lock
+        .as_ref()
+        .map(|(_, l)| locked_packages(&l.bytes))
+        .unwrap_or_default();
     let stand_ins: Vec<&'static str> = pc_analyzer::STAND_INS
         .iter()
         .map(|(name, _)| *name)
@@ -585,8 +610,8 @@ pub(crate) fn context(
 
     let mut locked = false;
     // Only the one npm would go by.
-    if let (Some(name), Some(lock)) = (lockfile, lock) {
-        let cleaned = npm::clean_project_lockfile(root, name, &lock);
+    if let Some((name, lock)) = lock {
+        let cleaned = npm::clean_project_lockfile(root, lock.name, &lock.bytes);
         for r in cleaned.refused.iter().take(MAX_REFUSALS_LOGGED) {
             sink.log(
                 "build",
@@ -600,18 +625,15 @@ pub(crate) fn context(
             );
         }
         match cleaned.bytes {
-            Some(lock) => {
+            Some(bytes) => {
                 locked = true;
-                if *name != "yarn.lock" {
-                    warn_about_scripts(&lock, &wanted, sink);
+                let yarn = name == "yarn.lock";
+                if !yarn {
+                    warn_about_scripts(&bytes, &wanted, sink);
                 }
                 if has_dependencies {
-                    let lock = if *name == "yarn.lock" {
-                        lock
-                    } else {
-                        anonymous(lock)
-                    };
-                    installed.insert(format!("deps/{name}"), lock);
+                    let bytes = if yarn { bytes } else { anonymous(bytes) };
+                    installed.insert(format!("deps/{}", lock.name), bytes);
                 }
             }
             None => sink.log(
@@ -623,7 +645,7 @@ pub(crate) fn context(
     if has_dependencies && !locked {
         sink.log(
             "build",
-            "warning: no npm or yarn lockfile, so versions come from the ranges in package.json",
+            "warning: no lockfile that can be used, so versions come from the ranges in package.json",
         );
     }
 
