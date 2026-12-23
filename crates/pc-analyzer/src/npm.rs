@@ -6,8 +6,10 @@
 //! everything else. No refused address is repeated in a message: it may hold a password.
 
 mod inventory;
+mod registries;
 
-pub use inventory::{Installed, Inventory, inventory};
+pub use inventory::{Installed, Inventory, inventory, inventory_from};
+use registries::Registries;
 
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +32,7 @@ const MAX_LOCKFILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_SPEC: usize = 512;
 const BAD_SPEC: &str = "it is not a version from the npm registry (a git, URL or file dependency can run code while it is installed)";
 const BAD_SOURCE: &str = "the lockfile takes it from somewhere other than registry.npmjs.org";
+const ELSEWHERE: &str = "the project takes it from another registry";
 
 /// A lockfile entry that is not used.
 #[derive(Debug, PartialEq, Eq)]
@@ -76,7 +79,7 @@ fn name_and_spec(key: &str) -> (&str, Option<&str>) {
 
 /// The contents of a manifest or lockfile, if there is one and it is of a sane size.
 pub fn read(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
-    let limit = if name == "package.json" {
+    let limit = if matches!(name, "package.json" | ".npmrc") {
         MAX_MANIFEST_BYTES
     } else {
         MAX_LOCKFILE_BYTES
@@ -158,10 +161,11 @@ pub fn refused_packages<'a>(
     let manifest: Value = read(&root.join("package.json"), "package.json")?
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    let registries = Registries::read(root, &manifest);
     let mut locked = Vec::new();
     for name in LOCKFILES {
         if let Some(bytes) = read(&root.join(name), name)? {
-            locked = clean_lockfile(name, &bytes).refused;
+            locked = clean_lockfile_with(name, &bytes, &registries).refused;
             break;
         }
     }
@@ -218,6 +222,21 @@ pub fn clean_overrides(
 }
 
 pub fn clean_lockfile(name: &str, bytes: &[u8]) -> Lockfile {
+    clean_lockfile_with(name, bytes, &Registries::default())
+}
+
+/// The lockfile of the project at `root`, cleared also of what npm would take from another
+/// registry that the project sets up: an entry without an address does not say so itself.
+pub fn clean_project_lockfile(root: &Path, name: &str, bytes: &[u8]) -> Lockfile {
+    let manifest: Value = read(&root.join("package.json"), "package.json")
+        .ok()
+        .flatten()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    clean_lockfile_with(name, bytes, &Registries::read(root, &manifest))
+}
+
+fn clean_lockfile_with(name: &str, bytes: &[u8], registries: &Registries) -> Lockfile {
     let mut refused = Vec::new();
     let mut confusable = None;
     let bytes = if name == "yarn.lock" {
@@ -232,10 +251,18 @@ pub fn clean_lockfile(name: &str, bytes: &[u8]) -> Lockfile {
             .ok()
             .and_then(|mut lock| {
                 if let Some(packages) = lock.get_mut("packages").and_then(Value::as_object_mut) {
-                    clean_packages(packages, &mut refused, &mut confusable);
+                    clean_packages(packages, registries, &mut refused, &mut confusable);
                 }
                 if let Some(lock) = lock.as_object_mut() {
-                    clean_tree(lock, true, &mut refused, &mut confusable, &mut Vec::new());
+                    let mut scopes = Vec::new();
+                    clean_tree(
+                        lock,
+                        true,
+                        registries,
+                        &mut refused,
+                        &mut confusable,
+                        &mut scopes,
+                    );
                 }
                 // Written again, so that npm reads exactly what was checked.
                 serde_json::to_vec_pretty(&lock).ok()
@@ -321,6 +348,7 @@ fn installed_at(paths: &BTreeSet<String>, mut from: &str, name: &str) -> Option<
 /// `packages` of lockfile version 2 and 3.
 fn clean_packages(
     packages: &mut Map<String, Value>,
+    registries: &Registries,
     refused: &mut Vec<Refusal>,
     confusable: &mut Option<String>,
 ) {
@@ -337,7 +365,8 @@ fn clean_packages(
                 .all(|part| valid_name(part.trim_end_matches('/')));
         let problem = if named {
             to_usual_address(entry);
-            entry_problem(entry)
+            let key = path.rsplit_once("node_modules/").map_or("", |(_, n)| n);
+            entry_problem(entry).or_else(|| registries.problem(entry, key))
         } else {
             Some(BAD_SOURCE)
         };
@@ -382,6 +411,7 @@ fn clean_packages(
 fn clean_tree(
     node: &mut Map<String, Value>,
     direct: bool,
+    registries: &Registries,
     refused: &mut Vec<Refusal>,
     confusable: &mut Option<String>,
     scopes: &mut Vec<BTreeMap<String, Option<&'static str>>>,
@@ -392,7 +422,7 @@ fn clean_tree(
         tree.retain(|name, entry| {
             let problem = if valid_name(name) {
                 to_usual_address(entry);
-                entry_problem(entry)
+                entry_problem(entry).or_else(|| registries.problem(entry, name))
             } else {
                 Some(BAD_SOURCE)
             };
@@ -414,7 +444,7 @@ fn clean_tree(
         scopes.push(level);
         own_level = true;
         for entry in tree.values_mut().filter_map(Value::as_object_mut) {
-            clean_tree(entry, false, refused, confusable, scopes);
+            clean_tree(entry, false, registries, refused, confusable, scopes);
         }
     }
     if let Some(needs) = node.get_mut("requires").and_then(Value::as_object_mut) {
