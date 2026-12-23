@@ -135,7 +135,8 @@ export function SourceLink({ projectId, file, line }: { projectId: string; file:
 
 const VERDICT: Record<string, { text: string; className: string }> = {
   true: { text: "Still reproduces. The problem is there.", className: "border-high bg-high/10 text-high" },
-  false: { text: "Did not reproduce this time.", className: "border-pass/70 text-pass" },
+  // Not the colour of a passed check: one request cannot show that a problem is gone.
+  false: { text: "Did not reproduce this time. That alone does not show it is fixed; run the endpoint again.", className: "border-edge text-ink" },
   null: { text: "Could not judge from this response. Read it below.", className: "hatch border-dashed border-medium text-medium" },
 };
 
