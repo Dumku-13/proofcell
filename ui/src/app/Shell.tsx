@@ -61,7 +61,7 @@ export function Shell() {
       <header className="sticky top-0 z-30 border-b border-line bg-bg">
         {health.data?.kill_switch && <div aria-hidden className="hazard h-1.5" />}
         <div className="flex h-12 items-center gap-2 px-3 sm:gap-3 sm:px-4">
-          <Link to="/" className="flex items-center gap-2 font-semibold tracking-tight">
+          <Link to="/" className="flex min-h-8 items-center gap-2 font-semibold tracking-tight">
             <span aria-hidden className="grid size-5 place-items-center rounded-sm border-2 border-ink">
               <span className="size-1.5 bg-ink" />
             </span>

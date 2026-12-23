@@ -59,7 +59,7 @@ function Run({ session }: { session: Session }) {
 
   return (
     <Page wide>
-      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link text-sm">
+      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link link-target text-sm">
         {project.data?.name ?? "Project"}
       </Link>
       <div className="mt-1" />

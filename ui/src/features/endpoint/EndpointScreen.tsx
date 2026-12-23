@@ -67,7 +67,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
 
   return (
     <Page wide>
-      <Link to="/projects/$projectId" params={{ projectId }} className="link text-sm">
+      <Link to="/projects/$projectId" params={{ projectId }} className="link link-target text-sm">
         {project.data?.name ?? "Project"}
       </Link>
       <div className="mt-1" />

@@ -56,4 +56,25 @@ export async function expectNoViolations(page: Page) {
   expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
 }
 
+/**
+ * WCAG 2.5.8: links and buttons are at least 24 px to hit. A link inside a
+ * sentence is exempt, and so are third-party widgets (the editor, the map credit).
+ */
+export async function smallTargets(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("a[href], button")]
+      .filter((el) => {
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height || box.bottom < 0 || box.right < 0) return false;
+        if (el.closest(".monaco-editor, .react-flow__attribution")) return false;
+        const sentence = [...(el.parentElement?.childNodes ?? [])].some(
+          (node) => node.nodeType === Node.TEXT_NODE && !!node.textContent?.trim().replace(/^[.,]+$/, ""),
+        );
+        if (sentence && getComputedStyle(el).display === "inline") return false;
+        return box.height < 23.5 || box.width < 23.5;
+      })
+      .map((el) => `${el.tagName.toLowerCase()} "${el.textContent.trim().slice(0, 30)}" ${Math.round(el.getBoundingClientRect().height)}px`),
+  );
+}
+
 export { expect };
