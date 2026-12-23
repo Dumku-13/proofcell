@@ -1446,3 +1446,136 @@ async fn assert_services_cannot_fill_the_disk(run: &str, roles: &[&str]) {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn sqlite3_and_sequelize_run_on_the_stand_in() {
+    let _shared = EVERYONE.read().await;
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","sequelize":"^6","sqlite3":"^5"}}"#,
+        ),
+        (
+            "server.js",
+            r#"
+            const express = require('express');
+            const { Sequelize, DataTypes } = require('sequelize');
+            const sqlite3 = require('sqlite3').verbose();
+            const db = new Sequelize({ dialect: 'sqlite', storage: '/tmp/shop.sqlite', logging: false,
+              transactionType: 'IMMEDIATE' });
+            const User = db.define('User', {
+              email: { type: DataTypes.STRING, unique: true },
+              admin: DataTypes.BOOLEAN,
+            });
+            const app = express();
+            app.get('/check', async (req, res) => {
+              try {
+                const made = await User.create({ email: 'a@x', admin: true });
+                let duplicate = 'none';
+                try { await User.create({ email: 'a@x' }); } catch (e) { duplicate = e.name; }
+                await db.transaction(async (t) => {
+                  await User.create({ email: 'b@x' }, { transaction: t });
+                  await User.update({ admin: false }, { where: { email: 'b@x' }, transaction: t });
+                });
+                const found = await User.findAll({ order: [['id', 'ASC']] });
+                const [rows] = await db.query('SELECT email FROM Users WHERE id = $id', { bind: { id: made.id } });
+                res.json({ id: made.id, duplicate, rows, users: found.map((u) => [u.id, u.email, u.admin]) });
+              } catch (e) { res.status(500).send(String(e.stack)); }
+            });
+            app.get('/search', async (req, res) => {
+              try {
+                const [rows] = await db.query(`SELECT email FROM Users WHERE email LIKE '%${req.query.q}%'`);
+                res.json(rows);
+              } catch (e) { res.status(500).json({ name: e.name, message: e.message, code: e.parent.code }); }
+            });
+            app.get('/version', (req, res) => new sqlite3.Database(':memory:')
+              .get('SELECT 1 AS one', (error, row) => res.json({ row, version: require('sqlite3/package.json').version })));
+            db.sync({ force: true }).then(() => app.listen(3000));
+            "#,
+        ),
+    ]);
+    let run = start(dir.path(), "GET /check").await;
+    let sandbox = &run.sandbox;
+    let checked = get(sandbox, "/check").await;
+    assert_eq!(checked.status, 200, "{}", checked.body);
+    let body: Value = serde_json::from_str(&checked.body).unwrap();
+    assert_eq!(
+        body["duplicate"], "SequelizeUniqueConstraintError",
+        "{body}"
+    );
+    assert_eq!(body["rows"][0]["email"], "a@x", "{body}");
+    assert_eq!(body["users"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(body["users"][0][2], true, "{body}");
+
+    let broken = get(sandbox, "/search?q=%27").await;
+    assert_eq!(broken.status, 500, "{}", broken.body);
+    assert!(
+        broken.body.contains("SequelizeDatabaseError"),
+        "{}",
+        broken.body
+    );
+    assert!(
+        broken.body.contains("SQLITE_ERROR: unrecognized token"),
+        "{}",
+        broken.body
+    );
+    // Real SQL: the condition is taken apart by what was typed in.
+    let every = get(sandbox, "/search?q=nothing%27%20OR%201%3D1--").await;
+    assert_eq!(every.body.matches("@x").count(), 2, "{}", every.body);
+
+    let version = get(sandbox, "/version").await;
+    assert!(
+        version.body.contains("proofcell-standin"),
+        "{}",
+        version.body
+    );
+    let events = run.sink.events();
+    let ready = events
+        .iter()
+        .rev()
+        .find(|(kind, _)| *kind == EventKind::Sandbox)
+        .map(|(_, data)| data["mocked"].to_string())
+        .unwrap_or_default();
+    assert!(ready.contains("sqlite3: not the real package"), "{ready}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_package_that_needs_an_install_script_is_named() {
+    let _shared = EVERYONE.read().await;
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","bcrypt":"5.1.1"}}"#,
+        ),
+        (
+            "package-lock.json",
+            r#"{"lockfileVersion":3,"requires":true,"packages":{
+                "":{"dependencies":{"express":"^5","bcrypt":"5.1.1"}},
+                "node_modules/bcrypt":{"version":"5.1.1",
+                  "resolved":"https://registry.npmjs.org/bcrypt/-/bcrypt-5.1.1.tgz",
+                  "hasInstallScript":true,
+                  "dependencies":{"@mapbox/node-pre-gyp":"^1.0.11","node-addon-api":"^5.0.0"}}}}"#,
+        ),
+        (
+            "server.js",
+            "const bcrypt = require('bcrypt'); const app = require('express')();
+             app.get('/h', (req, res) => res.send(bcrypt.hashSync('a', 4))); app.listen(3000);",
+        ),
+    ]);
+    let id = new_id();
+    let _cleanup = Cleanup(id.clone());
+    let started = Sandbox::start(
+        spec(&id, dir.path(), "GET /h"),
+        guard(),
+        Arc::new(MemorySink::default()),
+    )
+    .await;
+    let message = format!("{:#}", started.err().expect("it cannot start"));
+    assert!(
+        message.contains("without bcrypt, which needs an install script"),
+        "{message}"
+    );
+    assert!(!message.contains("    at "), "{message}");
+}

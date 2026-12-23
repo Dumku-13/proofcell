@@ -11,7 +11,7 @@ mod image;
 mod services;
 mod watch;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use app::App;
 use async_trait::async_trait;
 use bollard::Docker;
@@ -181,6 +181,7 @@ impl Sandbox {
             files_included: spec.plan.files.len() as u32,
             files_excluded: spec.plan.excluded,
             stubbed: spec.plan.stub_modules.clone(),
+            mocked: Vec::new(),
         };
         publish(&id, &sink, &info);
 
@@ -322,6 +323,12 @@ async fn launch(
     };
     let context = image::context(&spec.root, &spec.plan, &preload, images, sink.as_ref())?;
     let (tag, typescript) = (context.tag.clone(), context.typescript);
+    let scripted = context.scripted.clone();
+    info.mocked = pc_analyzer::STAND_INS
+        .iter()
+        .filter(|(name, _)| context.stand_ins.contains(name))
+        .map(|(name, why)| format!("{name}: {why}"))
+        .collect();
     image::build(&docker, context, images, guard, sink.as_ref()).await?;
     for service in &spec.plan.services {
         let image = services::definition(service.kind).image;
@@ -476,7 +483,19 @@ async fn launch(
     docker::start(&docker, &app).await?;
     let born = Instant::now();
     let watch = Watch::start(docker.clone(), app.clone(), sink.clone());
-    wait_for(&docker, &gateway, &app, ("app", port), limits.startup).await?;
+    if let Err(error) = wait_for(&docker, &gateway, &app, ("app", port), limits.startup).await {
+        let said = docker::last_log_lines(&docker, &app, 200).await;
+        let said = format!("{said}\n{error:#}");
+        return Err(match image::blocked_script(&said, &scripted) {
+            Some(name) => anyhow!(
+                "the app cannot start without {name}, which needs an install script. Install \
+                 scripts are never run (one would run the package's code with network access \
+                 during the install), so its native part is missing, and there is no stand-in \
+                 for it. The app's own output is in the log."
+            ),
+            None => error,
+        });
+    }
     docker::write_file(&docker, &app, FILE_CANARY_PATH, &file_canary).await?;
     containers.push(container(&app, "app", &tag));
 

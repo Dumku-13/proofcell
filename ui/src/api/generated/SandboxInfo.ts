@@ -17,4 +17,8 @@ files_included: number, files_excluded: number,
 /**
  * Sibling route modules replaced by an empty router.
  */
-stubbed: Array<string>, };
+stubbed: Array<string>, 
+/**
+ * Packages replaced by a stand-in, each with why. They are not the originals.
+ */
+mocked?: Array<string>, };

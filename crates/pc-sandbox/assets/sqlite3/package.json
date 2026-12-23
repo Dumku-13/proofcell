@@ -1,0 +1,6 @@
+{
+  "name": "sqlite3",
+  "version": "5.1.7-proofcell-standin",
+  "description": "Proofcell's stand-in for sqlite3, on Node's built-in node:sqlite. Not the sqlite3 package.",
+  "main": "index.js"
+}
