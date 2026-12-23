@@ -15,7 +15,7 @@ import "@xyflow/react/dist/base.css";
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { DependencyGraph, GraphNode, NodeStatus } from "../../api/types";
 import { cx, NODE_STATUS, NodeStatusTag, Prose } from "../../components/ui";
-import { byStatus, layoutGraph, NODE_HEIGHT, NODE_WIDTH, PER_ROW, perRowFor, type Point } from "../../lib/graph";
+import { byStatus, fitLayout, MAP_MARGIN, MIN_ZOOM, NODE_HEIGHT, NODE_WIDTH, type Point } from "../../lib/graph";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 
 type MapNode = Node<{ node: GraphNode }, "dependency">;
@@ -54,7 +54,7 @@ function RoutedEdge({ id, data, markerEnd }: EdgeProps<Edge<{ points: Point[] },
 }
 
 /** Room around the drawing, so no box sits against the panel edge. */
-const FIT = { padding: "40px", minZoom: 0.7, maxZoom: 1 } as const;
+const FIT = { padding: `${MAP_MARGIN}px`, minZoom: MIN_ZOOM, maxZoom: 1 } as const;
 
 const nodeTypes = { dependency: DependencyNode };
 const edgeTypes = { routed: RoutedEdge };
@@ -68,19 +68,19 @@ export function DependencyMap({
   selected: string | null;
   onSelect: (node: GraphNode) => void;
 }) {
-  const [perRow, setPerRow] = useState(PER_ROW);
+  const [panel, setPanel] = useState(0);
   const refit = useRef<() => void>(undefined);
   const measure = useCallback((box: HTMLDivElement | null) => {
     if (!box) return;
     const observer = new ResizeObserver(() => {
-      setPerRow(perRowFor(box.clientWidth));
+      setPanel(box.clientWidth);
       // After the canvas has taken the new size (a scrollbar appearing is enough to change it).
       requestAnimationFrame(() => refit.current?.());
     });
     observer.observe(box);
     return () => observer.disconnect();
   }, []);
-  const { nodes, edges, height } = useMemo(() => layoutGraph(graph, perRow), [graph, perRow]);
+  const { nodes, edges, height, perRow } = useMemo(() => fitLayout(graph, panel), [graph, panel]);
   // On a phone the drawing is unreadable; the table below says the same.
   const wide = useMediaQuery("(min-width: 700px)");
   const flowNodes: MapNode[] = nodes.map(({ node, x, y }) => ({
