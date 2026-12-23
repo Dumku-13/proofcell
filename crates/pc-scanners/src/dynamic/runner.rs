@@ -92,7 +92,7 @@ pub(crate) struct Draft {
     pub highlights: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Channel {
     Response,
     Logs,
@@ -125,11 +125,19 @@ pub(crate) struct Runner<'a> {
     total: u32,
     current: Option<Current>,
     findings: Vec<Finding>,
-    /// Canary values a more specific check already explained (path traversal
-    /// reading the planted file, say). The canary suite only reports a leak
-    /// no other finding already accounts for, so the same root cause is not
-    /// reported twice under two different rule ids.
-    accounted_canaries: std::collections::HashSet<String>,
+    /// (Canary value, channel) a more specific check already explained (path
+    /// traversal reading the planted file out of the *response*, say). The
+    /// canary suite only reports a leak no other finding already accounts
+    /// for on that same channel, so the same root cause is not reported
+    /// twice under two different rule ids -- while a leak of that same
+    /// value through a channel the other check never looked at (the
+    /// application log, a callback) is still new information and still gets
+    /// reported.
+    accounted_canaries: std::collections::HashSet<(String, Channel)>,
+    /// Whether any request in the whole session got past authentication and
+    /// rate limiting to a real answer. A check with nothing to observe
+    /// because every request was turned away must not read as exercised.
+    answered_any: bool,
 }
 
 impl<'a> Runner<'a> {
@@ -150,18 +158,26 @@ impl<'a> Runner<'a> {
             current: None,
             findings: Vec::new(),
             accounted_canaries: std::collections::HashSet::new(),
+            answered_any: false,
         }
     }
 
     /// Call when a check's own finding already explains a canary showing up
-    /// (path traversal reading the planted file, say), so the canary suite
-    /// does not also report it as an unexplained leak.
-    pub fn account_for_canary(&mut self, value: &str) {
-        self.accounted_canaries.insert(value.to_owned());
+    /// on a specific channel (path traversal reading the planted file out of
+    /// the response, say), so the canary suite does not also report it as an
+    /// unexplained leak there -- a leak of that value through a different
+    /// channel is still new information.
+    pub fn account_for_canary(&mut self, value: &str, channel: Channel) {
+        self.accounted_canaries.insert((value.to_owned(), channel));
     }
 
-    pub fn canary_is_accounted_for(&self, value: &str) -> bool {
-        self.accounted_canaries.contains(value)
+    pub fn canary_is_accounted_for(&self, value: &str, channel: Channel) -> bool {
+        self.accounted_canaries
+            .contains(&(value.to_owned(), channel))
+    }
+
+    pub fn answered_any(&self) -> bool {
+        self.answered_any
     }
 
     pub fn wants(&self, suite: Suite) -> bool {
@@ -336,10 +352,13 @@ impl<'a> Runner<'a> {
                 (None, true)
             }
         };
-        if let (Some(c), Some(r)) = (&mut self.current, &response)
+        if let Some(r) = &response
             && !matches!(r.status, 401 | 403 | 429)
         {
-            c.exercised += 1;
+            self.answered_any = true;
+            if let Some(c) = &mut self.current {
+                c.exercised += 1;
+            }
         }
         let logs = self.ctx.target.drain_logs().await;
         let callbacks = self.ctx.target.drain_callbacks().await;

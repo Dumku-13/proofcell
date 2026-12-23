@@ -21,11 +21,13 @@ fn rx(pattern: &str) -> Regex {
 
 static SQL_ERROR: LazyLock<Regex> = LazyLock::new(|| {
     rx(
-        // "unterminated quoted string" and "unclosed quotation mark" used to
-        // be in this list; both are generic enough that a shell's own syntax
-        // error for a lone quote (from a command-injection probe, say) can
-        // say the same thing, so they are not safe evidence of a database.
-        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|syntax error at or near|SQLSTATE\[|ORA-0\d{4}|PSQLException|SequelizeDatabaseError"#,
+        // Bare "unterminated quoted string" and "unclosed quotation mark"
+        // used to be in this list; both are generic enough that a shell's
+        // own syntax error for a lone quote (from a command-injection
+        // probe, say) can say the same thing. The longer, database-specific
+        // phrasings below (with "at or near", or naming the character
+        // string) are not things a shell says, so they stay.
+        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|syntax error at or near|unterminated quoted string at or near|unclosed quotation mark (after|before) the character string|SQLSTATE\[|ORA-0\d{4}|PSQLException|SequelizeDatabaseError"#,
     )
 });
 
@@ -94,6 +96,9 @@ mod tests {
         assert!(sql_error("Your search had no results").is_none());
         // A shell's own complaint about a lone quote, not a database's.
         assert!(sql_error("/bin/sh: 1: Syntax error: Unterminated quoted string").is_none());
+        // The database-specific forms of the same complaint still match.
+        assert!(sql_error("error: unterminated quoted string at or near \"'foo\"").is_some());
+        assert!(sql_error("Unclosed quotation mark after the character string ''.").is_some());
     }
 
     #[test]
