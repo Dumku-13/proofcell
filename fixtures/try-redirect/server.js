@@ -11,6 +11,14 @@ app.get("/v2/go", (req, res) => {
   res.redirect(local ? to : "/");
 });
 
+// Flaw: refuses anything not starting with "/" or starting with "//", but forgets backslashes.
+// Browsers treat "/\host" as "//host", so this still leaves the site.
+app.get("/v1/local", (req, res) => {
+  const to = String(req.query.to ?? "/");
+  if (!to.startsWith("/") || to.startsWith("//")) return res.redirect("/");
+  res.redirect(to);
+});
+
 app.get("/", (req, res) => res.send("home"));
 
 app.listen(process.env.PORT || 3000, () => console.log("try-redirect listening"));
