@@ -55,7 +55,7 @@ function Result({ result }: { result: SessionResult }) {
 
   return (
     <Page wide>
-      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link text-sm">
+      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link link-target text-sm">
         {result.project_name}
       </Link>
       <div className="mt-1" />

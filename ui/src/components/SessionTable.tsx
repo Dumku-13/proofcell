@@ -34,7 +34,7 @@ export function SessionTable({ sessions, projects, showProject = true }: { sessi
           {sessions.map((session) => (
             <tr key={session.id}>
               <td>
-                <SessionLink session={session} className="link font-mono [overflow-wrap:anywhere]">
+                <SessionLink session={session} className="link link-target font-mono [overflow-wrap:anywhere]">
                   {session.endpoint_id}
                 </SessionLink>
                 {session.error && (
