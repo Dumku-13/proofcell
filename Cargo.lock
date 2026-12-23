@@ -1495,16 +1495,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "pc-analyzer",
  "pc-core",
  "pc-js",
  "percent-encoding",
  "regex",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
- "tracing",
  "tree-sitter",
  "uuid",
 ]

@@ -169,18 +169,48 @@ fn flow_finding(project_id: Uuid, hit: &Hit, nth: usize) -> Finding {
     out
 }
 
-fn read_other(root: &Path) -> Vec<(String, String)> {
+/// `skipped` gets a `(path, reason)` for every config-like file this could
+/// not read, the same honesty the source files get: a secret in a file
+/// this never actually looked at must never read as one it checked and
+/// found clean.
+fn read_other(root: &Path, skipped: &mut Vec<(String, String)>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                if let Some(rel) = pc_js::relative(root, &dir) {
+                    skipped.push((rel, format!("could not list this folder: {e}")));
+                }
                 continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    skipped.push((
+                        pc_js::relative(root, &dir).unwrap_or_default(),
+                        format!("could not read an entry in this folder: {e}"),
+                    ));
+                    continue;
+                }
             };
             let path = entry.path();
+            let rel = pc_js::relative(root, &path);
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(e) => {
+                    if let Some(rel) = rel {
+                        skipped.push((
+                            rel,
+                            format!("could not tell what kind of entry this is: {e}"),
+                        ));
+                    }
+                    continue;
+                }
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             if kind.is_dir() {
                 if !pc_js::SKIP_DIRS.contains(&name.as_str()) {
@@ -195,15 +225,19 @@ fn read_other(root: &Path) -> Vec<(String, String)> {
             let skip = name.ends_with("-lock.json")
                 || name.ends_with("-lock.yaml")
                 || name == "proofcell.json";
-            let small = entry.metadata().is_ok_and(|m| m.len() <= 512 * 1024);
-            if kind.is_file()
-                && config
-                && !skip
-                && small
-                && let Ok(text) = std::fs::read_to_string(&path)
-                && let Some(rel) = pc_js::relative(root, &path)
-            {
-                out.push((rel, text));
+            if !kind.is_file() || !config || skip {
+                continue;
+            }
+            let Some(rel) = rel else { continue };
+            match entry.metadata() {
+                Ok(m) if m.len() > 512 * 1024 => {
+                    skipped.push((rel, "it is over 512 KiB".into()));
+                }
+                Ok(_) => match std::fs::read(&path) {
+                    Ok(bytes) => out.push((rel, String::from_utf8_lossy(&bytes).into_owned())),
+                    Err(e) => skipped.push((rel, format!("could not read it: {e}"))),
+                },
+                Err(e) => skipped.push((rel, format!("could not read its size: {e}"))),
             }
         }
     }
@@ -251,6 +285,47 @@ pub struct StaticScan {
     pub files_read: Vec<String>,
     /// File, and why it could not be analyzed (or not fully).
     pub skipped: Vec<(String, String)>,
+}
+
+/// Sets `Finding.endpoint_id` where this analysis can actually tell which
+/// route a finding's handler belongs to: the nearest route registration at
+/// or before the finding's own line, in the same file. A file with no
+/// route registered at all (a shared helper such as `db.js`) leaves every
+/// finding in it with no endpoint, as does a route-analysis failure --
+/// `endpoint_id` stays `None` whenever this is not sure, rather than
+/// guessing. The server already drops a finding that names a different
+/// endpoint than the one being tested, so a wrong guess here would hide a
+/// real finding, not merely mislabel it.
+fn attribute_routes(root: &Path, findings: &mut [Finding]) {
+    let Ok(endpoints) = pc_analyzer::list_endpoints(root) else {
+        return;
+    };
+    // Per file, route registration lines in descending order, so the first
+    // one at or before a finding's line is its nearest enclosing route.
+    let mut by_file: HashMap<&str, Vec<(u32, &str)>> = HashMap::new();
+    for endpoint in &endpoints {
+        by_file
+            .entry(endpoint.file.as_str())
+            .or_default()
+            .push((endpoint.line, endpoint.id.as_str()));
+    }
+    for lines in by_file.values_mut() {
+        lines.sort_by_key(|(line, _)| std::cmp::Reverse(*line));
+    }
+    for found in findings.iter_mut() {
+        if found.endpoint_id.is_some() {
+            continue;
+        }
+        let (Some(file), Some(line)) = (found.file.as_deref(), found.line) else {
+            continue;
+        };
+        let Some(routes) = by_file.get(file) else {
+            continue;
+        };
+        if let Some((_, id)) = routes.iter().find(|(route_line, _)| *route_line <= line) {
+            found.endpoint_id = Some((*id).to_owned());
+        }
+    }
 }
 
 /// Reads a source file as text even when it is not valid UTF-8, instead of
@@ -380,7 +455,7 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
             out.push(found);
         }
     }
-    for (path, text) in read_other(root) {
+    for (path, text) in read_other(root, &mut skipped) {
         secret_findings(project_id, &path, &text, &mut out);
     }
     if let Some((index, line)) = config::missing_headers(&files) {
@@ -406,6 +481,8 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
         }];
         out.push(found);
     }
+
+    attribute_routes(root, &mut out);
 
     out.sort_by(|a, b| {
         b.severity
