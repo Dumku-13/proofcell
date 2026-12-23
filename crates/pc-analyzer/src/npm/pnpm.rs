@@ -12,6 +12,12 @@ const TANGLED: &str = "it is too large or too tangled to read";
 const MAX_DEPTH: usize = 12;
 const MAX_PLACED: usize = 30_000;
 const MAX_NESTING: usize = 40;
+/// Every dependency of every placed copy waits its turn, so many aliases of a package with
+/// many dependencies multiply: these bound how many, and what their names add up to.
+const MAX_QUEUED: usize = 200_000;
+const MAX_QUEUED_BYTES: usize = 32 * 1024 * 1024;
+/// npm's own limit on a package name.
+const MAX_NAME: usize = 214;
 
 pub(super) struct Converted {
     pub lock: Vec<u8>,
@@ -385,8 +391,13 @@ pub(super) fn to_package_lock(text: &str) -> Result<Converted, &'static str> {
         }
     }
     let direct = queue.clone();
+    let (mut queued, mut queued_bytes) = (0, 0);
     while let Some((from, asked_as, reference, optional)) = queue.pop_front() {
         let found = lock.find(&asked_as, &reference);
+        // Both are copied for every package that asks.
+        if found.name.len() > MAX_NAME || found.version.len() > super::MAX_SPEC {
+            return Err(TANGLED);
+        }
         let identity = format!("{}@{}", found.name, found.version);
         let seen = visible(&placed, &from, &asked_as);
         let path = match &seen {
@@ -416,6 +427,11 @@ pub(super) fn to_package_lock(text: &str) -> Result<Converted, &'static str> {
         let needs = lock.needs(&found.key);
         for (table, optional) in [("dependencies", false), ("optionalDependencies", true)] {
             for (name, reference) in Lock::listed(needs, table) {
+                queued += 1;
+                queued_bytes += path.len() + name.len() + reference.len();
+                if queued > MAX_QUEUED || queued_bytes > MAX_QUEUED_BYTES {
+                    return Err(TANGLED);
+                }
                 let next = (
                     path.clone(),
                     name.to_owned(),
@@ -605,6 +621,37 @@ snapshots:
         );
         let resolved = &self::packages(&git)["node_modules/express"]["resolved"];
         assert_eq!(resolved, "git+ssh://git@example.com/x.git");
+    }
+
+    /// A lockfile in which `aliases` names all stand for one package with `needs` of its own.
+    fn fan(aliases: usize, needs: usize, name: &str) -> String {
+        let mut text = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n".to_owned();
+        for i in 0..aliases {
+            text +=
+                &format!("      a{i}:\n        specifier: npm:hub@1\n        version: hub@1.0.0\n");
+        }
+        text += "snapshots:\n  hub@1.0.0:\n    dependencies:\n";
+        for i in 0..needs {
+            text += &format!("      {name}{i}: 1.0.0\n");
+        }
+        text
+    }
+
+    #[test]
+    fn a_lockfile_that_multiplies_is_refused_before_it_fills_the_memory() {
+        let started = std::time::Instant::now();
+        // A million to queue from 70 KB, and then names that no registry would take.
+        let many = fan(1000, 1000, "dep");
+        assert!(many.len() < 100_000);
+        assert_eq!(to_package_lock(&many).err(), Some(TANGLED));
+        let long = "n".repeat(5000);
+        assert_eq!(to_package_lock(&fan(10, 10, &long)).err(), Some(TANGLED));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        // Many aliases are fine while what they need stays in proportion.
+        let lock = packages(&fan(200, 20, "dep"));
+        for path in ["node_modules/a0", "node_modules/a199", "node_modules/dep19"] {
+            assert!(lock.get(path).is_some(), "{path}");
+        }
     }
 
     #[test]

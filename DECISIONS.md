@@ -34,3 +34,4 @@
 | A check that provokes server errors stays inconclusive when the ordinary request already ends in one | Any change to a failing request "fails" too, so it blamed inputs that had nothing to do with it (seen on Juice Shop, where a built file is missing) |
 | A source finding inside a handler belongs to the endpoint of that handler, wherever the handler is written | Endpoints that only load the same file were blamed for it. A handler that serves two endpoints names neither |
 | No check passes on an endpoint whose ordinary request never succeeded, unless one of its own requests did | On Juice Shop `/redirect` answered 406 to everything, and "open redirect: passed" stood next to a real open redirect |
+| A lockfile that no longer matches `package.json` stops the build | npm would quietly install other versions, and the run would test something the project does not run. What cannot be judged for certain, such as tags and prereleases, is left to npm |

@@ -49,6 +49,15 @@ fn labels(owner: Owner<'_>) -> HashMap<String, String> {
     ])
 }
 
+/// Which image a tag names now.
+pub(crate) async fn image_id(docker: &Docker, image: &str) -> Result<String> {
+    let found = docker
+        .inspect_image(image, None::<InspectImageOptions>)
+        .await;
+    let found = found.with_context(|| format!("inspect image {image}"))?;
+    found.id.with_context(|| format!("image {image} has no id"))
+}
+
 pub(crate) async fn ensure_image(docker: &Docker, image: &str, sink: &dyn EventSink) -> Result<()> {
     if docker
         .inspect_image(image, None::<InspectImageOptions>)

@@ -52,6 +52,20 @@ An app that checks at start for files only a build makes, such as `dist/index.ht
 without building it: list them under `"placeholders"`. Each is created empty in the sandbox and shown
 as mocked. A listed file the project does have is copied as it is.
 
+Lockfiles of npm (`package-lock.json`) and pnpm (`pnpm-lock.yaml`, versions 6 and 9) decide which package versions
+are installed. If a lockfile no longer matches `package.json`, the run stops and names the packages and the command that
+brings it up to date. Installed packages are kept as Docker images for the next run, at most 3 GB, also after a project is
+removed from Proofcell.
+
+An app gets 90 seconds to start. If it does not, the run says what it was doing: listening on another port, still
+working, or waiting for something the sandbox does not have.
+
+## Reading a result
+
+"Passed" means that requests reached the code and showed nothing. "Inconclusive" means that nothing was proven, and
+says why; most often the ordinary request was refused, and one that works is needed under `samples`. "Skipped" means the
+check does not apply. A run with inconclusive checks is not a clean result.
+
 ## Development
 
 | | |
