@@ -662,6 +662,45 @@ fn a_seed_that_is_really_a_secret_is_refused() {
     assert!(error.contains("not a usable file"), "{error}");
 }
 
+fn json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+#[test]
+fn a_workspace_answers_like_reading_the_project_again() {
+    let root = fixture("vuln-express");
+    let workspace = crate::Workspace::open(&root).unwrap();
+    let endpoints = workspace.endpoints();
+    assert_eq!(endpoints.len(), list_endpoints(&root).unwrap().len());
+    for endpoint in &endpoints {
+        let kept = workspace.trace(endpoint).unwrap();
+        assert_eq!(json(&kept), json(&crate::trace(&root, endpoint).unwrap()));
+        let kept = workspace.plan(endpoint).unwrap();
+        assert_eq!(json(&kept), json(&plan(&root, endpoint).unwrap()));
+    }
+}
+
+#[test]
+fn a_workspace_reads_a_changed_file_again_before_shipping_it() {
+    let dir = project(&[
+        (
+            "server.js",
+            "const app = require('express')(); app.use(require('express').static('public')); app.get('/', h);",
+        ),
+        ("public/note.txt", "nothing secret here"),
+    ]);
+    let workspace = crate::Workspace::open(dir.path()).unwrap();
+    let endpoints = workspace.endpoints();
+    let files = || workspace.plan(get(&endpoints, "GET /")).unwrap().files;
+    assert_eq!(files(), ["public/note.txt", "server.js"]);
+    std::fs::write(
+        dir.path().join("public/note.txt"),
+        "-----BEGIN PRIVATE KEY-----",
+    )
+    .unwrap();
+    assert_eq!(files(), ["server.js"]);
+}
+
 #[test]
 fn secret_files_never_reach_a_plan() {
     use crate::select::is_secret;
