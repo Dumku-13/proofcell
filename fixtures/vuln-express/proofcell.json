@@ -78,6 +78,11 @@
         "name": "alice",
         "pin": "wrong-pin"
       }
+    },
+    "GET /tools/render": {
+      "query": {
+        "name": "alice"
+      }
     }
   }
 }

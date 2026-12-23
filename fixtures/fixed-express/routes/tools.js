@@ -65,4 +65,13 @@ router.get("/go", (req, res) => {
   res.redirect(to);
 });
 
+// The template is a fixed literal; name is only ever the renderer's *data*,
+// never part of the template text, so a caller's own {{ }} is never
+// re-parsed -- it just renders as the literal characters it is.
+const { render } = require("../templates");
+router.get("/render", (req, res) => {
+  const name = String(req.query.name || "there").slice(0, 50);
+  res.type("text/plain").send(render("Hello {{name}}!", { name }));
+});
+
 module.exports = router;

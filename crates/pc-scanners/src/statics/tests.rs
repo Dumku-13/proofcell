@@ -114,6 +114,15 @@ fn code_and_require() {
     );
     quiet(r#"const r = new RegExp(req.query.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));"#);
     quiet(r#"JSON.parse(req.body.text);"#);
+    // Object.keys() returns property *names*, which come from the object's
+    // own literal structure here, not from its (tainted) values: passing
+    // them as parameter names to `new Function` is not what makes that
+    // call dangerous, and must not be reported as though it were.
+    quiet(
+        r#"const data = { name: req.query.name };
+        const fn = new Function(...Object.keys(data), "return 1;");
+        fn(...Object.values(data));"#,
+    );
 }
 
 #[test]

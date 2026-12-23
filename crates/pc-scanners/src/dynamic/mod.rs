@@ -9,6 +9,7 @@ mod nosql;
 mod request;
 mod response;
 mod runner;
+mod ssti;
 mod validation;
 
 use pc_core::{Endpoint, EventSink, Finding, ProjectConfig, Suite, Target};
@@ -46,6 +47,7 @@ async fn run_suites(r: &mut Runner<'_>) -> Result<(), Stop> {
         injection::run(r, &baseline).await?;
         extras::run(r, &baseline).await?;
         nosql::run(r, &baseline).await?;
+        ssti::run(r, &baseline).await?;
     }
     if r.wants(Suite::Validation) {
         validation::run(r, &baseline).await?;
