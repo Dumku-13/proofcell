@@ -122,11 +122,11 @@ impl Registries {
             .unwrap_or(self.default_elsewhere)
     }
 
-    /// Whether the scope of `name` is given another registry of its own. A private scope
-    /// is where the public registry may hold somebody else's package of the same name.
-    pub fn private_scope(&self, name: &str) -> bool {
+    /// Whether the public registry may hold somebody else's package of this name: its
+    /// scope has a registry of its own, or the settings cannot be read to tell.
+    pub fn unsafe_to_guess(&self, name: &str) -> bool {
         let scope = name.split_once('/').map(|(scope, _)| scope);
-        scope.is_some_and(|s| self.scopes.get(s) == Some(&true))
+        self.unknown || scope.is_some_and(|s| self.scopes.get(s) == Some(&true))
     }
 
     /// Why an entry filed under `key` cannot be taken from the public registry.

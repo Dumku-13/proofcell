@@ -754,6 +754,12 @@ mod tests {
             super::super::clean_project_lockfile(dir.path(), "yarn.lock", yarn.as_bytes());
         assert_eq!(cleaned.refused[0].reason, ELSEWHERE);
 
+        // A transitive alias into the private scope.
+        let yarn = "\"alias@npm:@corp/x@^1\":\n  version \"1.0.0\"\n";
+        let cleaned =
+            super::super::clean_project_lockfile(dir.path(), "yarn.lock", yarn.as_bytes());
+        assert_eq!(cleaned.refused[0].reason, ELSEWHERE);
+
         // A folder where the settings should be: they are there and cannot be read.
         let broken = project(&[(".npmrc/keep", "")]);
         let found = inventory_from(dir.path(), broken.path()).unwrap();
@@ -761,6 +767,10 @@ mod tests {
             listed(&found),
             ["@corp/locked@1.0.0 direct", "express@5.1.0 direct unknown"]
         );
+        // Nor is any name without an address installed then, scoped or not.
+        let unreadable = project(&[("package.json", &manifest.to_string()), (".npmrc/keep", "")]);
+        let refused = super::super::refused_packages(unreadable.path(), &names).unwrap();
+        assert_eq!(refused.len(), names.len(), "{refused:?}");
 
         assert_eq!(
             super::super::registry_settings(
