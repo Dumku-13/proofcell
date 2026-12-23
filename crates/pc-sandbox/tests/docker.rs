@@ -1494,6 +1494,8 @@ async fn an_app_that_is_slow_to_start_is_waited_for() {
     assert_eq!(get(&run.sandbox, "/v1/item/7").await.status, 200);
     let log = format!("{:?}", run.sink.events());
     assert!(log.contains("waiting up to 90 s"), "{log}");
+    // Said four seconds in, so it may not claim what only the end can tell.
+    assert!(log.contains("has not listened yet"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

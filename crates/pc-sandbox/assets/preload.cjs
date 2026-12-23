@@ -40,7 +40,9 @@ const fallback = setTimeout(async () => {
       (c) => typeof c === "function" && typeof c.listen === "function" && typeof c.use === "function",
     );
     if (app && !listening) app.listen(port);
-    else if (!listening) console.error("proofcell: the app never listened and exports no Express app");
+    else if (!listening) {
+      console.error("proofcell: the app has not listened yet and exports no Express app to start; waiting for it");
+    }
   } catch (error) {
     console.error(error);
     process.exit(1);
