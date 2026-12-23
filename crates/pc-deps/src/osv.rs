@@ -194,12 +194,10 @@ impl Osv {
             .build()
             .context("set up the connection")?;
         let found = self.matches(&client, packages).await?;
-        let client = &client;
-        let details: BTreeMap<&String, Value> = stream::iter(found.keys())
-            .map(|id| async move {
-                let detail = self.detail(client, id).await?;
-                anyhow::Ok((id, detail))
-            })
+        // Owned values only: borrowed ones would keep this future off other threads.
+        let ids: Vec<String> = found.keys().cloned().collect();
+        let details: BTreeMap<String, Value> = stream::iter(ids)
+            .map(|id| detail(client.clone(), format!("{}/v1/vulns/{id}", self.base), id))
             .buffer_unordered(PARALLEL)
             .try_collect()
             .await?;
@@ -283,25 +281,27 @@ impl Osv {
         }
         bail!("the list of vulnerabilities does not end")
     }
+}
 
-    async fn detail(&self, client: &Client, id: &str) -> Result<Value> {
-        let response = client
-            .get(format!("{}/v1/vulns/{id}", self.base))
-            .send()
-            .await
-            .context("ask the vulnerability service")?;
-        // Listed but gone: still reported, with what little is known.
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(Value::Null);
-        }
-        ensure!(
-            response.status() == StatusCode::OK,
-            "the vulnerability service answered {}",
-            response.status()
-        );
-        serde_json::from_slice(&body(response, MAX_ADVISORY_BYTES).await?)
-            .context("an advisory of the vulnerability service")
+/// One advisory in full, with the id it was asked for.
+async fn detail(client: Client, url: String, id: String) -> Result<(String, Value)> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .context("ask the vulnerability service")?;
+    // Listed but gone: still reported, with what little is known.
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok((id, Value::Null));
     }
+    ensure!(
+        response.status() == StatusCode::OK,
+        "the vulnerability service answered {}",
+        response.status()
+    );
+    let detail = serde_json::from_slice(&body(response, MAX_ADVISORY_BYTES).await?)
+        .context("an advisory of the vulnerability service")?;
+    Ok((id, detail))
 }
 
 #[cfg(test)]

@@ -1523,6 +1523,7 @@ dependencies = [
  "ignore",
  "pc-analyzer",
  "pc-core",
+ "pc-deps",
  "pc-js",
  "pc-sandbox",
  "pc-scanners",
