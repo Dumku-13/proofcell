@@ -661,3 +661,99 @@ fn is_test_file_matches_every_named_pattern() {
         assert!(!is_test_file(path), "{path} should not be a test file");
     }
 }
+
+#[test]
+fn collapsed_findings_of_different_secret_kinds_stay_apart() {
+    // Both static.secret.token, but one AWS key and one GitHub token --
+    // merging them under one title would hide that there are two
+    // different kinds of credential here, not one repeated twice.
+    let findings = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "config.yml",
+            "aws: AKIAABCDEFGHIJKLMNOP\ngh: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+        ),
+    ]);
+    let matches: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule_id == "static.secret.token" && f.file.as_deref() == Some("config.yml"))
+        .collect();
+    assert_eq!(
+        matches.len(),
+        2,
+        "an AWS key and a GitHub token must not merge into one finding: {matches:?}"
+    );
+    assert_ne!(matches[0].title, matches[1].title);
+}
+
+#[test]
+fn a_collapsed_fingerprint_changes_when_its_members_do() {
+    let before = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "config.yml",
+            "password: \"aB3!xZ9pLk\"\ntoken: \"qR7#mN2wTy\"\n",
+        ),
+    ]);
+    let after = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "config.yml",
+            "password: \"aB3!xZ9pLk\"\nsecret: \"different!9Val\"\n",
+        ),
+    ]);
+    let fp = |findings: &[Finding]| {
+        findings
+            .iter()
+            .find(|f| {
+                f.rule_id == "static.secret.assignment" && f.file.as_deref() == Some("config.yml")
+            })
+            .expect("expected a collapsed finding")
+            .fingerprint
+            .clone()
+    };
+    assert_ne!(
+        fp(&before),
+        fp(&after),
+        "swapping one secret for a different one should change the merged fingerprint, \
+         or a scan-to-scan comparison would read this as unchanged"
+    );
+}
+
+#[test]
+fn a_collapsed_fingerprint_changes_when_a_same_named_entry_is_added_or_removed() {
+    // The realistic case: many "password:" lines (same key name every
+    // time, as a users.yml full of records would have), where each
+    // individual secret's own fingerprint (rule, file, name) is identical
+    // to every other one's. Line number is what still lets the merged
+    // fingerprint tell "one more entry appeared" from "nothing changed".
+    let two = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "users.yml",
+            "password: \"aB3!xZ9pLk\"\npassword: \"qR7#mN2wTy\"\n",
+        ),
+    ]);
+    let three = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "users.yml",
+            "password: \"aB3!xZ9pLk\"\npassword: \"qR7#mN2wTy\"\npassword: \"zX5@vC8uHb\"\n",
+        ),
+    ]);
+    let fp = |findings: &[Finding]| {
+        findings
+            .iter()
+            .find(|f| {
+                f.rule_id == "static.secret.assignment" && f.file.as_deref() == Some("users.yml")
+            })
+            .expect("expected a collapsed finding")
+            .fingerprint
+            .clone()
+    };
+    assert_ne!(
+        fp(&two),
+        fp(&three),
+        "a third same-named entry appearing should change the merged fingerprint"
+    );
+}
