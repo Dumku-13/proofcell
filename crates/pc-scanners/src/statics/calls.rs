@@ -75,7 +75,9 @@ pub(crate) fn is_prisma_file(source: &str) -> bool {
 /// trusted in a file that imports Prisma, which also uses this convention
 /// but, unlike Sequelize and TypeORM, can itself target MongoDB.
 fn has_where_key(val: &Val) -> bool {
-    matches!(&val.kind, Kind::Object(map) if map.contains_key("where")
+    // `include: [Model]`, a join, is their convention too.
+    let joins = |v: &Val| matches!(v.kind, Kind::Array);
+    matches!(&val.kind, Kind::Object(map) if (map.contains_key("where") || map.get("include").is_some_and(joins))
         && !map.keys().any(|k| k.starts_with('$')))
 }
 
@@ -1145,7 +1147,8 @@ impl<'t> Engine<'t> {
                 }
             }
             (Some(subject), "includes")
-                if !truth && self.eval(first, env, frame).text() == ".." =>
+                // Without a separator a name cannot lead out of its folder.
+                if !truth && matches!(self.eval(first, env, frame).text(), ".." | "/") =>
             {
                 vec![Fact::Clean(subject, class::PATH)]
             }
@@ -1169,19 +1172,18 @@ impl<'t> Engine<'t> {
             {
                 vec![Fact::Clean(first, class::ALL)]
             }
-            (None, _) => {
+            _ => {
                 // A project helper that checks an allow-list.
                 let Kind::Func(f, function) = self.eval(callee, env, frame).kind else {
                     return Vec::new();
                 };
                 let source = self.file(f);
-                if truth && validates(source.text(function)) {
-                    vec![Fact::Clean(first, class::ALL)]
-                } else {
-                    Vec::new()
+                match validates(source, function) {
+                    0 => Vec::new(),
+                    _ if !truth => Vec::new(),
+                    bits => vec![Fact::Clean(first, bits)],
                 }
             }
-            _ => Vec::new(),
         }
     }
 }
@@ -1242,11 +1244,38 @@ fn stored_check<'t>(file: &pc_js::SourceFile, name: Node<'t>) -> Option<Node<'t>
     (!changed).then_some(check)
 }
 
-/// Whether a function body looks like an allow-list check.
-fn validates(body: &str) -> bool {
-    static ALLOW: LazyLock<Regex> =
-        LazyLock::new(|| rx(r"/\^[^/\n]+\$/[a-z]*\.test\(|\.(includes|has)\("));
-    ALLOW.is_match(body)
+/// What a function vouches for if its body looks like an allow-list check.
+fn validates(file: &pc_js::SourceFile, function: Node<'_>) -> u16 {
+    static PATTERN: LazyLock<Regex> = LazyLock::new(|| rx(r"/\^[^/\n]+\$/[a-z]*\.test\("));
+    let body = file.text(function);
+    if PATTERN.is_match(body) {
+        return class::ALL;
+    }
+    let parameters: Vec<&str> = super::taint::parameters(function)
+        .into_iter()
+        .map(|p| file.text(p))
+        .collect();
+    let mut bits = 0;
+    pc_js::walk(function, &mut |node| {
+        let method = node.child_by_field_name("property").map(|p| file.text(p));
+        if node.kind() != "member_expression" || !matches!(method, Some("includes" | "has")) {
+            return;
+        }
+        let mut subject = node;
+        while let Some(inner) = subject
+            .child_by_field_name("object")
+            .or_else(|| subject.child_by_field_name("function"))
+        {
+            subject = inner;
+        }
+        // `url.includes('https://ours')` also holds for `https://theirs/?https://ours`.
+        bits |= if parameters.contains(&file.text(subject)) && !body.contains(".startsWith(") {
+            class::ALL & !(class::REDIRECT | class::SSRF)
+        } else {
+            class::ALL
+        };
+    });
+    bits
 }
 
 /// Checking `url.hostname` against a list vouches for where `url` points.

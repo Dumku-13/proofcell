@@ -1,7 +1,7 @@
 //! Builds requests for the endpoint and finds one that works: the baseline every
 //! detector compares against.
 
-use super::response::shape;
+use super::response::{missing_file, shape};
 use super::runner::{Meta, Reply, Runner, Stop};
 use pc_core::{Endpoint, HttpRequest, Identity, ParamLocation, ProjectConfig, Role, Sample, Suite};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -612,7 +612,19 @@ pub(crate) struct Baseline {
 }
 
 /// What the user can do about an endpoint that refuses the ordinary request.
-fn refused(status: u16, no_identities: bool) -> String {
+fn refused(reply: Option<&Reply>, no_identities: bool) -> String {
+    let status = reply.map_or(0, Reply::status);
+    let missing = reply.filter(|_| status >= 500).and_then(|reply| {
+        let logs = reply.logs.join("\n");
+        missing_file(reply.body())
+            .or_else(|| missing_file(&logs))
+            .map(str::to_owned)
+    });
+    if let Some(file) = missing {
+        return format!(
+            "the app failed (status {status}) because `{file}` is not in the sandbox. If the project makes it when it is built, build the project and copy it again. If the app only needs it to be there, name it under `placeholders` in the project settings"
+        );
+    }
     match status {
         0 => "the endpoint did not answer the ordinary request".into(),
         401 | 403 if no_identities => format!(
@@ -620,6 +632,9 @@ fn refused(status: u16, no_identities: bool) -> String {
         ),
         401 | 403 => format!(
             "every identity was refused (status {status}). Check their headers in the project settings"
+        ),
+        500.. => format!(
+            "the ordinary request ended in an error inside the app (status {status}); the application log shows it. If it was a value in the request, add one that works under `samples` in the project settings"
         ),
         _ => format!(
             "the ordinary request was not accepted (status {status}). Add a request that works under `samples` in the project settings"
@@ -761,8 +776,8 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         }
     }
     if !ok {
-        let status = chosen.as_ref().map_or(0, |(_, _, reply)| reply.status());
-        r.inconclusive(refused(status, config.identities.is_empty()));
+        let reply = chosen.as_ref().map(|(_, _, reply)| reply);
+        r.inconclusive(refused(reply, config.identities.is_empty()));
     }
     r.finish(result)?;
     r.refusal_is_answer = ok && is_sign_in(endpoint);
@@ -946,9 +961,27 @@ mod tests {
 
     #[test]
     fn a_refused_baseline_says_what_to_add() {
-        assert!(refused(401, true).contains("`identities`"));
-        assert!(refused(403, false).starts_with("every identity"));
-        assert!(refused(406, true).contains("`samples`"));
+        let reply = |status, body: &str| Reply {
+            request: HttpRequest::default(),
+            response: Some(pc_core::HttpResponse {
+                status,
+                body: body.into(),
+                ..Default::default()
+            }),
+            callbacks: Vec::new(),
+            logs: Vec::new(),
+        };
+        assert!(refused(Some(&reply(401, "")), true).contains("`identities`"));
+        assert!(refused(Some(&reply(403, "")), false).starts_with("every identity"));
+        assert!(refused(Some(&reply(406, "")), true).contains("`samples`"));
+        assert!(refused(None, true).contains("did not answer"));
+        let missing = "Error: ENOENT: no such file or directory, open &#39;dist/en.json&#39;";
+        let said = refused(Some(&reply(500, missing)), true);
+        assert!(
+            said.contains("`dist/en.json` is not in the sandbox"),
+            "{said}"
+        );
+        assert!(refused(Some(&reply(500, "boom")), true).contains("application log"));
     }
 
     #[test]

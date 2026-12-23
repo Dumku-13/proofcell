@@ -27,6 +27,7 @@ import {
   MIN_ZOOM,
   NODE_HEIGHT,
   NODE_WIDTH,
+  shortPath,
   startupOnly,
   THROUGH,
   topView,
@@ -49,7 +50,11 @@ const KIND: Record<GraphNode["kind"], string> = {
   service: "service",
 };
 
+/** How many characters of a label fit a box, with and without the folder sign. */
+const FITS = { folder: 16, other: 18 };
+
 const counted = (folder: Folder) => {
+  if (folder.of === "folder") return `${plural(folder.members.length, "folder")} read`;
   const mocked = folder.members.filter((n) => n.status === "mocked").length;
   const maybe = folder.members.filter((n) => n.use_uncertain).length;
   return `${plural(folder.members.length, "file")}${mocked ? `, ${mocked} mocked` : ""}${maybe ? `, ${maybe} may be used` : ""}`;
@@ -60,6 +65,7 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
   const style = NODE_STATUS[node.status];
   return (
     <div
+      title={node.label}
       style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
       className={cx(
         "flex flex-col justify-center rounded-sm bg-surface px-2",
@@ -73,14 +79,15 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
       <Handle type="target" position={Position.Top} className="opacity-0" />
       <span className="flex items-center gap-1 font-mono text-sm font-medium text-ink">
         {folder && <FolderSimpleIcon aria-hidden weight="fill" className="size-3.5 shrink-0 text-ink-3" />}
-        <span className="truncate">{node.label}</span>
+        <span className="truncate">{shortPath(node.label, folder ? FITS.folder : FITS.other)}</span>
       </span>
       <span className="truncate text-xs leading-4 text-ink-3">
         {folder ? (
           counted(folder)
         ) : node.use_uncertain ? (
           <>
-            <span className={style.text}>{style.label.toLowerCase()}</span> {KIND[node.kind]}, may be used
+            {/* Room for one of the two only: what it is, or that it is not as in your source. */}
+            {node.status === "real" ? (node.kind === "package" ? "package" : KIND[node.kind]) : <span className={style.text}>{style.label.toLowerCase()}</span>}, may be used
           </>
         ) : node.used_by_endpoint === false ? (
           // Shorter wording, so that it fits the box.
@@ -251,7 +258,8 @@ function DependencyMap({
       )}
       {wide && (
       <div ref={canvas}>
-      <div ref={measure} className="border-b border-line" style={{ height: Math.min(Math.max(height + 80, 240), 680) }}>
+      {/* No taller than what is in view below the header, so the top levels need no scrolling. */}
+      <div ref={measure} className="border-b border-line" style={{ height: `min(${Math.max(height + 80, 240)}px, 680px, max(24rem, 100dvh - 18rem))` }}>
         <ReactFlow
           key={`${perRow}:${graph.nodes.map((n) => n.id).join("|")}`}
           nodes={flowNodes}
@@ -364,7 +372,9 @@ function DependencyTable({
                       <Caret aria-hidden className="size-3.5 shrink-0" />
                       {folder.label}
                     </button>
-                    <span className="block text-xs text-ink-3">folder, {plural(folder.members.length, "file")}</span>
+                    <span className="block text-xs text-ink-3">
+                      {folder.of === "folder" ? `${plural(folder.members.length, "folder")} read at run time` : `folder, ${plural(folder.members.length, "file")}`}
+                    </span>
                   </td>
                   <td>
                     {(["missing", "mocked", "real"] as const).map((status) => {

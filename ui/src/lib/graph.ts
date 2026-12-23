@@ -108,7 +108,7 @@ const COLUMN = NODE_WIDTH + 20;
 const ROW = NODE_HEIGHT + 32;
 const EDGE = 16;
 /** A grid takes as many columns as stay legible, without zooming out further than this. */
-const GRID_ZOOM = 0.85;
+const GRID_ZOOM = 0.75;
 
 /**
  * Rows of equal columns, one group of rows for each step away from the endpoint. Lines
@@ -173,20 +173,19 @@ export function gridLayout(graph: DependencyGraph, columns: number): { nodes: Pl
   };
 }
 
-/** The fullest rows that still fit a panel this wide, else the narrowest drawing there is. */
+/**
+ * A tree with the fullest rows that still fit a panel this wide. A graph too large for
+ * one, or with a level no tree of it can fold into the panel, is drawn as a grid.
+ */
 export function fitLayout(graph: DependencyGraph, width: number) {
-  if (graph.nodes.length > LARGE) {
-    const columns = Math.min(6, Math.max(2, Math.floor((width - 2 * MAP_MARGIN) / (COLUMN * GRID_ZOOM))));
-    return { ...gridLayout(graph, columns), perRow: columns };
+  if (graph.nodes.length <= LARGE) {
+    for (let perRow = perRowFor(width); perRow >= 2; perRow -= 1) {
+      const layout = layoutGraph(graph, perRow);
+      if (layout.width * MIN_ZOOM + 2 * MAP_MARGIN <= width) return { ...layout, perRow };
+    }
   }
-  const most = perRowFor(width);
-  let narrowest = { ...layoutGraph(graph, most), perRow: most };
-  for (let perRow = most; perRow >= 2; perRow -= 1) {
-    const layout = { ...layoutGraph(graph, perRow), perRow };
-    if (layout.width * MIN_ZOOM + 2 * MAP_MARGIN <= width) return layout;
-    if (layout.width < narrowest.width) narrowest = layout;
-  }
-  return narrowest;
+  const columns = Math.min(6, Math.max(2, Math.floor((width - 2 * MAP_MARGIN) / (COLUMN * GRID_ZOOM))));
+  return { ...gridLayout(graph, columns), perRow: columns };
 }
 
 /**
@@ -250,9 +249,46 @@ export function withoutStartup(graph: DependencyGraph): DependencyGraph {
   return { nodes, edges };
 }
 
-export type Folder = { id: string; dir: string; label: string; status: GraphNode["status"]; members: GraphNode[] };
+export type Folder = {
+  id: string;
+  dir: string;
+  label: string;
+  status: GraphNode["status"];
+  members: GraphNode[];
+  /** What the members are: files of one folder, or folders that are read as a whole. */
+  of: "file" | "folder";
+};
 
-/** Folders with too many files to draw one by one. The handler's own file always stays out. */
+/** A folder the code reads at run time. The server draws it as a file node with no path of its own. */
+const readFolder = (node: GraphNode) => node.kind === "file" && node.file === null && node.status === "real";
+
+/**
+ * A large app reads folder upon folder. When there are too many to draw one by one,
+ * those under the same top folder are one box, named after all they have in common.
+ */
+function readFolders(graph: DependencyGraph): Folder[] {
+  const read = graph.nodes.filter(readFolder);
+  if (read.length <= FOLDER_LIMIT) return [];
+  const byTop = new Map<string, GraphNode[]>();
+  for (const node of read) {
+    const [top = ""] = node.label.split("/");
+    const list = byTop.get(top);
+    if (list) list.push(node);
+    else byTop.set(top, [node]);
+  }
+  return [...byTop.values()]
+    .filter((members) => members.length > 1)
+    .map((members) => {
+      const paths = members.map((n) => n.label.split("/"));
+      const [first = []] = paths;
+      let shared = 0;
+      while (shared < first.length && paths.every((p) => p[shared] === first[shared])) shared += 1;
+      const dir = first.slice(0, shared).join("/");
+      return { id: `folders:${dir}`, dir, label: `${dir}/`, status: "real", members: members.sort(byStatus), of: "folder" };
+    });
+}
+
+/** Folders with too much in them to draw one by one. The handler's own file always stays out. */
 export function bigFolders(graph: DependencyGraph): Folder[] {
   const handler = new Set(graph.edges.filter((e) => e.kind === "handles").map((e) => e.to));
   const byDir = new Map<string, GraphNode[]>();
@@ -264,9 +300,9 @@ export function bigFolders(graph: DependencyGraph): Folder[] {
     if (list) list.push(node);
     else byDir.set(dir, [node]);
   }
-  return [...byDir]
+  const ofFiles = [...byDir]
     .filter(([, files]) => files.length > FOLDER_LIMIT)
-    .map(([dir, files]) => {
+    .map(([dir, files]): Folder => {
       const members = files.filter((n) => !handler.has(n.id)).sort(byStatus);
       return {
         id: `folder:${dir}`,
@@ -274,8 +310,10 @@ export function bigFolders(graph: DependencyGraph): Folder[] {
         label: dir ? `${dir}/` : "top-level files",
         status: members[0]?.status ?? "real",
         members,
+        of: "file",
       };
     });
+  return [...ofFiles, ...readFolders(graph)];
 }
 
 /** Each folder that is not open becomes one node, and the lines to its files lead to it. */
@@ -297,4 +335,26 @@ export function collapseFolders(graph: DependencyGraph, folders: Folder[], open:
     if (from !== to && (!edges.has(key) || edges.get(key)?.kind === THROUGH)) edges.set(key, { from, to, kind: edge.kind });
   }
   return { nodes: [...graph.nodes.filter((n) => !into.has(n.id)), ...boxes], edges: [...edges.values()] };
+}
+
+/**
+ * A path cut to fit a box. The end is what tells one from another, so the last part
+ * always shows and the middle goes first.
+ */
+export function shortPath(path: string, max: number): string {
+  if (path.length <= max) return path;
+  const slash = path.endsWith("/") ? "/" : "";
+  const parts = path.slice(0, path.length - slash.length).split("/");
+  const last = (parts.pop() ?? "") + slash;
+  if (parts.length && last.length + 2 <= max) {
+    let head = "";
+    for (const part of parts) {
+      if (`${head}${part}/…/${last}`.length > max) break;
+      head += `${part}/`;
+    }
+    return `${head}…/${last}`;
+  }
+  if (last.length < max) return `…${last}`;
+  const end = Math.ceil((max - 1) * 0.65);
+  return `${last.slice(0, max - 1 - end)}…${last.slice(-end)}`;
 }
