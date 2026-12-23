@@ -1,5 +1,23 @@
 /** What a run's figures cannot say by themselves. */
-import type { CheckResult } from "../api/types";
+import { countOutcomes } from "./checks";
+import type { CheckCounts, CheckResult, Session, Suite } from "../api/types";
+
+/** The one rule for "this run proved little", wherever a run is summed up. Skipped checks did not run. */
+export const mostlyUnproven = ({ passed, failed, inconclusive }: CheckCounts) => inconclusive > passed + failed;
+
+/** No request was asked for: the source was only read. */
+export const onlyRead = (suites: Suite[]) => suites.length > 0 && suites.every((s) => s === "static");
+
+/**
+ * What to say of a completed run in place of "no findings", when their absence says
+ * little: most of what ran could not tell, or requests were sent and how the checks
+ * ended was not kept. Null when it can be taken as it reads.
+ */
+export function doubtOf(session: Session): "Mostly inconclusive" | "Checks not recorded" | null {
+  if (session.status !== "completed" || onlyRead(session.suites)) return null;
+  if (!session.checks) return "Checks not recorded";
+  return mostlyUnproven(session.checks) ? "Mostly inconclusive" : null;
+}
 
 /** Said before any figure of a finished run that could otherwise be taken for a clean one. */
 export type Verdict = { kind: "untested" } | { kind: "unproven"; inconclusive: number; ran: number; reason: string | null };
@@ -10,7 +28,7 @@ export function verdict(checks: CheckResult[], requests: number): Verdict | null
   if (!requests) return { kind: "untested" };
   const ran = checks.filter((c) => c.outcome !== "skipped");
   const unsure = ran.filter((c) => c.outcome === "inconclusive");
-  if (unsure.length * 2 <= ran.length) return null;
+  if (!mostlyUnproven(countOutcomes(checks))) return null;
   return { kind: "unproven", inconclusive: unsure.length, ran: ran.length, reason: reasonOf(unsure) };
 }
 

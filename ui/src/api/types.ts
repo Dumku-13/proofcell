@@ -2,6 +2,7 @@
 export type { Access } from "./generated/Access";
 export type { Advisory } from "./generated/Advisory";
 export type { AuthzMatrix } from "./generated/AuthzMatrix";
+export type { CheckCounts } from "./generated/CheckCounts";
 export type { CheckOutcome } from "./generated/CheckOutcome";
 export type { CheckResult } from "./generated/CheckResult";
 export type { Confidence } from "./generated/Confidence";

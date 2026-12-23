@@ -609,7 +609,11 @@ async function pause(run, ms) {
 
 function setStatus(run, status) {
   run.session.status = status;
-  if (["completed", "failed", "cancelled"].includes(status)) run.session.finished_at = now();
+  if (["completed", "failed", "cancelled"].includes(status)) {
+    run.session.finished_at = now();
+    const ended = (outcome) => run.checks.filter((c) => c.outcome === outcome).length;
+    run.session.checks = { passed: ended("passed"), failed: ended("failed"), inconclusive: ended("inconclusive"), skipped: ended("skipped") };
+  }
   emit(run, "status", { status });
 }
 
@@ -1017,7 +1021,7 @@ async function route(method, url, body) {
       throw new Problem(409, "The kill switch is engaged.");
     }
     if (!db.docker) throw new Problem(503, "Docker is not running.");
-    const session = { id: randomUUID(), project_id: p.id, endpoint_id: endpoint.id, status: "queued", suites: body.suites ?? [], created_at: now(), finished_at: null, error: null, warnings: [], counts: zero() };
+    const session = { id: randomUUID(), project_id: p.id, endpoint_id: endpoint.id, status: "queued", suites: body.suites ?? [], created_at: now(), finished_at: null, error: null, warnings: [], counts: zero(), checks: null };
     const state = { session, events: [], clients: new Set(), findings: [], checks: [], graph: null, sandbox: null, matrix: null, requestCount: 0, cancelled: false };
     db.sessions.set(session.id, state);
     audit(`start run ${endpoint.id}`, true, null, session.id);

@@ -12,7 +12,7 @@ let n = 0;
 const run = (
   endpoint_id: string,
   status: SessionStatus,
-  extra: { at?: string; counts?: Partial<SeverityCounts>; suites?: Suite[] } = {},
+  extra: { at?: string; counts?: Partial<SeverityCounts>; suites?: Suite[]; checks?: Session["checks"] } = {},
 ): Session => ({
   id: `s${++n}`,
   project_id: "p",
@@ -24,6 +24,7 @@ const run = (
   warnings: [],
   error: null,
   counts: { ...none, ...extra.counts },
+  checks: extra.checks === undefined ? { passed: 3, failed: 0, inconclusive: 1, skipped: 2 } : extra.checks,
 });
 
 const only = (sessions: Session[], copiedAt?: string) => {
@@ -53,6 +54,32 @@ describe("plate", () => {
     expect(only([run("GET /a", "cancelled")]).state).toBe("unfinished");
     expect(only([run("GET /a", "testing")]).state).toBe("running");
     expect(only([run("GET /a", "completed")]).state).toBe("clear");
+  });
+
+  it("does not call a run clear that mostly could not tell", () => {
+    const checks = (passed: number, failed: number, inconclusive: number) => ({ passed, failed, inconclusive, skipped: 9 });
+    const doubted = only([run("GET /a", "completed", { checks: checks(2, 0, 13) })]);
+    expect(doubted.state).toBe("unproven");
+    expect(wellName(doubted)).toContain("mostly inconclusive");
+    expect(wellResult(doubted)).toBe("Mostly inconclusive");
+    // Exactly half could tell: the same line as on the result screen.
+    expect(only([run("GET /a", "completed", { checks: checks(3, 1, 4) })]).state).toBe("clear");
+    expect(only([run("GET /a", "completed", { checks: checks(3, 0, 4) })]).state).toBe("unproven");
+  });
+
+  it("does not call a run clear whose checks were not kept", () => {
+    const well = only([run("GET /a", "completed", { checks: null })]);
+    expect(well.state).toBe("unproven");
+    expect(wellName(well)).toContain("not recorded");
+    expect(wellResult(well)).toBe("Checks not recorded");
+    // With findings it is what was found; a run that only read the source is that.
+    expect(only([run("GET /a", "completed", { checks: null, counts: { low: 1 } })]).state).toBe("found");
+    expect(only([run("GET /a", "completed", { checks: null, suites: ["static"] })]).state).toBe("read");
+  });
+
+  it("counts them apart from the tested", () => {
+    const plate = buildPlate([endpoint("GET /a"), endpoint("GET /b")], [run("GET /a", "completed", { checks: null })]);
+    expect(coverage(plate)).toBe("0 of 2 endpoints tested, 1 never tested, 1 inconclusive or not recorded");
   });
 
   it("says when only the source was read", () => {
