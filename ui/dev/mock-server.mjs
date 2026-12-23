@@ -25,9 +25,9 @@ const count = (findings) =>
   findings.reduce((c, f) => ((c[f.severity] += 1), c), zero());
 
 let db;
-function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false } = {}) {
+function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, leftBehind = false } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
-  db = { docker, flood, deps, map, crash, checked: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  db = { docker, flood, deps, map, crash, standins, leftBehind, checked: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
 }
 
@@ -523,6 +523,7 @@ async function simulate(run, project, endpoint) {
     files_included: endpoint.file === "server.js" ? 4 : 5,
     files_excluded: endpoint.file === "server.js" ? 5 : 4,
     stubbed: ["routes/users.js", "routes/tools.js"].filter((f) => f !== endpoint.file),
+    mocked: db.standins ? ["sqlite3: replaced by a stand-in on `node:sqlite`, because its native part is never built", "public/app.js: an empty file in place of one that was never built"] : [],
   };
   const update = (changes) => {
     Object.assign(sandbox, changes);
@@ -690,6 +691,12 @@ async function simulate(run, project, endpoint) {
       emit(run, "error", { message: run.session.error });
     }
     if (run.sandbox) update({ state: "destroyed", containers: [] });
+    // As the real server: a failed clean-up is appended to whatever stopped the run.
+    if (db.leftBehind) {
+      const message = "the sandbox could not be removed: could not remove everything: mock network is in use";
+      run.session.error = [run.session.error, message].filter(Boolean).join(". ");
+      emit(run, "error", { message });
+    }
     setStatus(run, error.message === "cancelled" ? "cancelled" : "failed");
   }
 }

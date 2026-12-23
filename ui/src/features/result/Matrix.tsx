@@ -10,11 +10,9 @@ const EXPECTED = { allow: "should be allowed", deny: "should be denied", unknown
 export function Matrix({ matrix }: { matrix: AuthzMatrix | null }) {
   if (!matrix || !matrix.cells.length) {
     return (
-      <div className="panel">
-        <Empty title="No access matrix for this run">
-          It is built by the authorization suite from the identities in proofcell.json.
-        </Empty>
-      </div>
+      <Empty title="No access matrix for this run">
+        It is built by the authorization suite from the identities in proofcell.json.
+      </Empty>
     );
   }
   const grid = toGrid(matrix);
@@ -27,7 +25,7 @@ export function Matrix({ matrix }: { matrix: AuthzMatrix | null }) {
         </span>
       }
     >
-      <div className="overflow-x-auto p-3">
+      <div className="max-w-3xl overflow-x-auto px-4 py-3">
         <table className="w-full min-w-[20rem] border-collapse text-sm">
           <caption className="mb-2 text-left text-sm text-ink-3">
             Rows are who sent the request. Expectations: <Prose text={matrix.basis} />.

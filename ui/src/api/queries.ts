@@ -14,6 +14,7 @@ import type {
   Replay,
   Session,
   SessionDiff,
+  SessionEvent,
   SessionResult,
   Stats,
   Suite,
@@ -136,6 +137,13 @@ export const resultQuery = (id: string) =>
   queryOptions({
     queryKey: ["session", id, "result"],
     queryFn: ({ signal }) => api<SessionResult>(`/api/sessions/${enc(id)}/result`, { signal }),
+  });
+
+/** Everything a run reported, stored. Holds the single requests the result only counts. */
+export const eventsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["session", id, "events"],
+    queryFn: ({ signal }) => api<SessionEvent[]>(`/api/sessions/${enc(id)}/events`, { signal }),
   });
 
 /** `null` means there is no earlier completed run of this endpoint to compare with. */

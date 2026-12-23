@@ -11,12 +11,15 @@ export function FindingsBrowser({
   selected,
   onSelect,
   context,
+  fill,
 }: {
   findings: Finding[];
   selected: string | undefined;
   onSelect: (id: string | undefined) => void;
   /** Extra line per row, such as the project name. */
   context?: (finding: Finding) => string | undefined;
+  /** Take the height there is and scroll list and detail each on their own. */
+  fill?: boolean;
 }) {
   const sorted = [...findings].sort(bySeverity);
   const chosen = sorted.find((f) => f.id === selected);
@@ -34,11 +37,20 @@ export function FindingsBrowser({
   };
 
   return (
-    <div className="grid items-start gap-3 lg:grid-cols-[minmax(17rem,22rem)_minmax(0,1fr)]">
+    <div
+      className={cx(
+        "grid lg:grid-cols-[minmax(16rem,21rem)_minmax(0,1fr)]",
+        fill ? "lg:h-full lg:min-h-0 lg:grid-rows-[minmax(0,1fr)]" : "items-start",
+      )}
+    >
       <ul
         onKeyDown={move}
         aria-label="Findings"
-        className={cx("panel divide-y divide-line overflow-y-auto lg:sticky lg:top-14 lg:max-h-[calc(100dvh-4.5rem)]", chosen && "hidden lg:block")}
+        className={cx(
+          "dense divide-y divide-line border-line lg:overflow-y-auto lg:border-r",
+          fill ? "lg:min-h-0" : "border-b lg:sticky lg:top-0 lg:max-h-[80dvh]",
+          chosen && "hidden lg:block",
+        )}
       >
         {sorted.map((finding) => (
           <li key={finding.id}>
@@ -47,8 +59,8 @@ export function FindingsBrowser({
               aria-current={finding.id === current?.id ? "true" : undefined}
               onClick={() => onSelect(finding.id)}
               className={cx(
-                "block w-full cursor-pointer border-l-2 border-transparent px-3 py-2 text-left hover:bg-raised focus-visible:-outline-offset-2",
-                finding.id === current?.id && "lg:border-ink lg:bg-raised",
+                "block w-full cursor-pointer border-l-2 border-transparent px-4 py-2 text-left hover:bg-raised focus-visible:-outline-offset-2",
+                finding.id === current?.id && "lg:border-bone lg:bg-raised",
               )}
             >
               <span className="flex items-center justify-between gap-2">
@@ -65,7 +77,10 @@ export function FindingsBrowser({
         ))}
       </ul>
       {current && (
-        <div className={cx("panel p-3 sm:p-4", !chosen && "hidden lg:block")}>
+        <div
+          {...(fill ? { tabIndex: 0, role: "region", "aria-label": "Selected finding" } : {})}
+          className={cx("min-w-0 px-4 py-3 focus-visible:-outline-offset-2", fill && "lg:min-h-0 lg:overflow-y-auto", !chosen && "hidden lg:block")}
+        >
           <button type="button" className="btn mb-3 lg:hidden" onClick={() => onSelect(undefined)}>
             <ArrowLeftIcon aria-hidden />
             All findings

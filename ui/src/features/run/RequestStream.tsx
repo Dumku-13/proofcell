@@ -14,13 +14,27 @@ import type { Exchange } from "../../live/reducer";
 import { matchesExchange, type ExchangeClass } from "./exchangeFilter";
 
 const ROW = 26;
-const COLUMNS = "grid grid-cols-[3.25rem_minmax(0,1fr)_2.75rem_3.5rem] sm:grid-cols-[3.25rem_5.5rem_minmax(0,1fr)_2.75rem_3.5rem] items-center gap-2 px-3";
+const COLUMNS = "grid grid-cols-[3.25rem_minmax(0,1fr)_2.75rem_3.5rem] sm:grid-cols-[3.25rem_5.5rem_minmax(0,1fr)_2.75rem_3.5rem] items-center gap-2 px-4";
 
-export function RequestStream({ exchanges, running }: { exchanges: Exchange[]; running: boolean }) {
+export function RequestStream({
+  exchanges,
+  running,
+  rule,
+  onClearRule,
+}: {
+  exchanges: Exchange[];
+  running: boolean;
+  /** Only this check's requests, chosen from its lane. */
+  rule?: string | undefined;
+  onClearRule?: () => void;
+}) {
   const [suite, setSuite] = useState<Suite | "">("");
   const [kind, setKind] = useState<ExchangeClass>("all");
   const [selected, setSelected] = useState<number | null>(null);
-  const shown = useMemo(() => exchanges.filter((e) => matchesExchange(e, suite, kind)), [exchanges, suite, kind]);
+  const shown = useMemo(
+    () => exchanges.filter((e) => matchesExchange(e, suite, kind) && (!rule || e.rule_id === rule)),
+    [exchanges, suite, kind, rule],
+  );
   const { ref, follow, setFollow, onScroll } = useFollowTail(shown.length);
   const virtual = useVirtualizer({ count: shown.length, getScrollElement: () => ref.current, estimateSize: () => ROW, overscan: 12 });
   const chosenAt = selected === null ? -1 : shown.findIndex((e) => e.n === selected);
@@ -87,6 +101,14 @@ export function RequestStream({ exchanges, running }: { exchanges: Exchange[]; r
           </>
         }
       >
+        {rule && (
+          <p className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-1 text-sm">
+            Showing the requests of <span className="font-mono">{rule}</span> only.
+            <button type="button" className="btn min-h-6" onClick={onClearRule}>
+              Show all requests
+            </button>
+          </p>
+        )}
         <div aria-hidden className={cx(COLUMNS, "overflow-hidden border-b border-line py-1 text-xs text-ink-3 [scrollbar-gutter:stable]")}>
           <span>#</span>
           <span className="hidden sm:block">As</span>
@@ -143,7 +165,7 @@ export function RequestStream({ exchanges, running }: { exchanges: Exchange[]; r
       {chosen ? (
         <Inspector exchange={chosen} onClose={() => setSelected(null)} />
       ) : (
-        exchanges.length > 0 && <p className="text-sm text-ink-3">Select a request to read it and its response.</p>
+        exchanges.length > 0 && <p className="border-b border-line px-4 py-2 text-sm text-ink-3">Select a request to read it and its response.</p>
       )}
     </>
   );
@@ -178,7 +200,8 @@ function Inspector({ exchange, onClose }: { exchange: Exchange; onClose: () => v
           Close
         </button>
       }
-      bodyClass="space-y-2 p-2.5"
+      className="border-b border-line"
+      bodyClass="space-y-2 px-4 py-2.5"
     >
       <p className="text-sm text-ink-3">
         {suiteLabel(exchange.suite)}, check <span className="font-mono">{exchange.rule_id}</span>, as {exchange.identity ?? "anonymous"}, at{" "}

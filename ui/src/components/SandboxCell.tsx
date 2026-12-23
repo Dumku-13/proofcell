@@ -5,7 +5,7 @@
 import { LockIcon, LockOpenIcon } from "@phosphor-icons/react";
 import type { SandboxInfo, SandboxMetrics } from "../api/types";
 import { formatBytes, plural } from "../lib/format";
-import { cx } from "./ui";
+import { cx, Prose } from "./ui";
 
 const STATE: Record<SandboxInfo["state"], string> = {
   building: "Building",
@@ -18,7 +18,7 @@ const STATE: Record<SandboxInfo["state"], string> = {
 export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null; metrics?: SandboxMetrics[] }) {
   if (!sandbox) {
     return (
-      <section aria-label="Sandbox" className="rounded-md border-2 border-dashed border-line p-3 text-sm text-ink-3">
+      <section aria-label="Sandbox" className="m-3 rounded-md border-2 border-dashed border-line p-3 text-sm text-ink-3">
         No sandbox yet.
       </section>
     );
@@ -33,7 +33,7 @@ export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null;
     <section
       aria-label="Sandbox"
       className={cx(
-        "min-w-0 rounded-md border-2 p-1",
+        "m-3 min-w-0 rounded-md border-2 p-1",
         sandbox.internet_access ? "border-danger" : live ? "border-ink-2" : "border-dashed border-edge",
       )}
     >
@@ -99,6 +99,7 @@ export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null;
           {sandbox.image && <Fact name="Image" value={sandbox.image} mono />}
           {sandbox.network && <Fact name="Network" value={sandbox.network} mono />}
         </dl>
+        <StandIns mocked={sandbox.mocked} />
         {sandbox.containers.length > 0 && (
           <ul className="divide-y divide-line border-t border-line">
             {sandbox.containers.map((c) => (
@@ -113,6 +114,23 @@ export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null;
         )}
       </div>
     </section>
+  );
+}
+
+/** What runs in place of the original: a result that relied on it says less. */
+export function StandIns({ mocked }: { mocked: string[] | undefined }) {
+  if (!mocked?.length) return null;
+  return (
+    <div className="border-t border-line px-2.5 py-1.5 text-xs">
+      <h3 className="text-xs text-mocked">{plural(mocked.length, "stand-in")}, not the originals</h3>
+      <ul aria-label="Stand-ins" className="mt-0.5 space-y-0.5">
+        {mocked.map((entry) => (
+          <li key={entry} className="text-ink-2 [overflow-wrap:anywhere]">
+            <Prose text={entry} />
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

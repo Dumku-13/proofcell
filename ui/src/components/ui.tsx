@@ -10,6 +10,7 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode, useCallba
 import { ApiError } from "../api/client";
 import type { CheckOutcome, NodeStatus, SessionStatus, Severity, SeverityCounts } from "../api/types";
 import { isFinal, STATUS_LABEL } from "../lib/format";
+import { splitFailure } from "../lib/failure";
 import { errorHeadline, inlineCode, reveal, stripAnsi } from "../lib/text";
 import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../lib/severity";
 
@@ -169,6 +170,30 @@ export function FailureNote({ message, className }: { message: string; className
           </pre>
         </details>
       )}
+    </div>
+  );
+}
+
+/**
+ * Everything a run's error says: why it stopped, and, in plain sight, anything
+ * that went wrong while closing it.
+ */
+export function RunError({ message, failed, className }: { message: string | null; failed: boolean; className?: string }) {
+  const { failure, warnings } = splitFailure(message);
+  if (!warnings.length && !(failed && failure) && !failed) return null;
+  return (
+    <div className={cx("space-y-2", className)}>
+      {failed && (failure || !warnings.length) && <FailureNote message={failure ?? "The run failed."} />}
+      {warnings.map((warning) => (
+        <div key={warning.title} role="alert" className="rounded-md border-2 border-danger bg-danger/10 px-3 py-2 text-sm">
+          <p className="flex items-center gap-2 font-semibold">
+            <WarningOctagonIcon aria-hidden weight="fill" className="size-4 shrink-0 text-danger" />
+            {warning.title}
+          </p>
+          <p className="pl-6 text-ink-2">{warning.advice}</p>
+          <p className="pl-6 font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">{reveal(warning.detail)}</p>
+        </div>
+      ))}
     </div>
   );
 }
