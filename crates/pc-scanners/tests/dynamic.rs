@@ -265,3 +265,19 @@ async fn header_injection_via_cookie() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn nosql_injection_bypasses_login() {
+    twins(
+        endpoint(
+            "POST",
+            "/users/login",
+            "routes/users.js",
+            &[],
+            &["body:name", "body:pin"],
+        ),
+        &["nosqli.operator"],
+    )
+    .await;
+}
