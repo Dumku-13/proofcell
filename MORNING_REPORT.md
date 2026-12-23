@@ -55,7 +55,7 @@ SBOM and dependency CVE check, FastAPI as a second stack.
 
 ## Good to know
 
-- Nothing was pushed. All work is on the local branch `build/proofcell`; the repository has no `main` branch yet.
+- Nothing was pushed. All work is on the local branch `build/proofcell`; `master` was not touched by this build.
 - Three linked sessions built the engine, scanners and UI on their own branches, all merged here.
 - Work stopped from about 02:40 to 06:50 because of the usage limit.
 - The disk is over 90% full. `target/` here and in `.claude/worktrees/*` are build output and can be deleted.
