@@ -7,12 +7,14 @@ fn covers(rule: &str, prefix: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// Checks that look for the same weakness in different ways share the first part of
-/// their id. The access checks do not: each looks for a weakness of its own.
-fn same_weakness(a: &str, b: &str) -> bool {
-    let family = |id: &str| id.split('.').next().unwrap_or_default().to_owned();
-    let (a, b) = (family(a), family(b));
-    a == b && !["auth", "authz", "access"].contains(&a.as_str())
+fn family(rule: &str) -> &str {
+    rule.split('.').next().unwrap_or_default()
+}
+
+/// These send whole requests as someone else instead of changing one input, and pass only
+/// when every request that should be refused was refused.
+fn about_access(rule: &str) -> bool {
+    ["auth", "authz"].contains(&family(rule))
 }
 
 impl Finding {
@@ -21,34 +23,34 @@ impl Finding {
     /// later run, which must have completed. When in doubt the answer is no.
     pub fn proven_gone(&self, before: &[Suite], after: &[Suite], checks: &[CheckResult]) -> bool {
         use CheckOutcome::{Failed, Inconclusive, Passed};
-        match self.source {
-            // Source analysis reads everything again whatever else it finds, unless it had
-            // to leave files out.
-            FindingSource::Static => {
-                let mut own = checks
-                    .iter()
-                    .filter(|c| c.suite == Suite::Static)
-                    .peekable();
-                own.peek().is_some() && own.all(|c| matches!(c.outcome, Passed | Failed))
-            }
-            FindingSource::Dynamic => {
-                let passed = |id: &str| {
-                    checks
-                        .iter()
-                        .any(|c| c.outcome == Passed && c.rule_id == id)
-                };
-                let vouched = checks
-                    .iter()
-                    .any(|c| c.outcome == Passed && covers(&self.rule_id, &c.rule_id));
-                let doubted = checks
-                    .iter()
-                    .any(|c| c.outcome == Inconclusive && same_weakness(&c.rule_id, &self.rule_id));
-                // Any request can make an app leak, so all of them must have been sent again.
-                let resent = !covers(&self.rule_id, "canary")
-                    || (before.iter().all(|s| after.contains(s)) && passed("baseline"));
-                vouched && !doubted && resent
-            }
+        let examined = |c: &CheckResult, what: &Option<String>| {
+            what.as_ref().is_none_or(|w| c.covered.contains(w))
+        };
+        if self.source == FindingSource::Static {
+            // Source analysis reads everything again whatever else it finds. A file it had
+            // to leave out may be where the bad input comes from.
+            let own = || checks.iter().filter(|c| c.suite == Suite::Static);
+            return own().any(|c| self.file.is_some() && examined(c, &self.file))
+                && own().all(|c| matches!(c.outcome, Passed | Failed));
         }
+        let mut vouching = checks
+            .iter()
+            .filter(|c| c.outcome == Passed && covers(&self.rule_id, &c.rule_id));
+        if about_access(&self.rule_id) {
+            return vouching.next().is_some();
+        }
+        let answered = checks
+            .iter()
+            .any(|c| c.outcome == Passed && c.rule_id == "baseline");
+        // Checks that look for the same weakness in another way share the first part of
+        // their id. The validation checks each look for a weakness of their own.
+        let doubted = family(&self.rule_id) != "validation"
+            && checks
+                .iter()
+                .any(|c| c.outcome == Inconclusive && family(&c.rule_id) == family(&self.rule_id));
+        // Any request can make an app leak, so all of them must have been sent again.
+        let resent = family(&self.rule_id) != "canary" || before.iter().all(|s| after.contains(s));
+        answered && !doubted && resent && vouching.any(|c| examined(c, &self.param))
     }
 }
 
@@ -93,6 +95,7 @@ mod tests {
                 outcome: *outcome,
                 requests: 1,
                 note: None,
+                covered: vec![],
             })
             .collect()
     }
@@ -103,7 +106,10 @@ mod tests {
     #[test]
     fn only_the_check_that_found_it_can_clear_it() {
         let f = finding(FindingSource::Dynamic, "sqli.error-based");
-        let gone = |list: &[_]| f.proven_gone(ALL, ALL, &checks(list));
+        let gone = |list: &[(&str, CheckOutcome)]| {
+            let list = [&[("baseline", Passed)], list].concat();
+            f.proven_gone(ALL, ALL, &checks(&list))
+        };
         assert!(gone(&[("sqli.error-based", Passed)]));
         assert!(gone(&[("sqli", Passed)]), "a check may cover several rules");
         assert!(gone(&[
@@ -119,13 +125,47 @@ mod tests {
             ("sqli.error-based", Passed),
             ("sqli.boolean", Inconclusive)
         ]));
+        let alone = checks(&[("sqli.error-based", Passed)]);
+        assert!(
+            !f.proven_gone(ALL, ALL, &alone),
+            "the app never answered normally"
+        );
+    }
+
+    #[test]
+    fn the_same_input_or_file_must_have_been_examined() {
+        let mut f = finding(FindingSource::Dynamic, "sqli.error-based");
+        f.param = Some("q".into());
+        let mut list = checks(&[("baseline", Passed), ("sqli.error-based", Passed)]);
+        list[1].covered = vec!["page".into()];
+        assert!(!f.proven_gone(ALL, ALL, &list));
+        list[1].covered.push("q".into());
+        assert!(f.proven_gone(ALL, ALL, &list));
+
+        let mut f = finding(FindingSource::Static, "static.sqli");
+        let mut list = checks(&[("static", Passed)]);
+        list[0].covered = vec!["a.js".into()];
+        assert!(!f.proven_gone(ALL, ALL, &list), "nobody knows where it was");
+        f.file = Some("b.js".into());
+        assert!(!f.proven_gone(ALL, ALL, &list));
+        f.file = Some("a.js".into());
+        assert!(f.proven_gone(ALL, ALL, &list));
+        list[0].outcome = Failed;
+        assert!(
+            f.proven_gone(ALL, ALL, &list),
+            "it found another problem, not this one"
+        );
+        list.extend(checks(&[("static.coverage", Inconclusive)]));
+        assert!(!f.proven_gone(ALL, ALL, &list));
     }
 
     #[test]
     fn access_checks_stand_alone() {
-        let f = finding(FindingSource::Dynamic, "authz.idor");
+        let mut f = finding(FindingSource::Dynamic, "authz.idor");
+        f.param = Some("id".into());
         let list = checks(&[("authz.idor", Passed), ("authz.role-bypass", Inconclusive)]);
         assert!(f.proven_gone(ALL, ALL, &list));
+        assert!(!f.proven_gone(ALL, ALL, &list[1..]));
     }
 
     #[test]
@@ -135,25 +175,6 @@ mod tests {
         let before = &[Suite::Injection, Suite::Canary];
         assert!(f.proven_gone(before, ALL, &list));
         assert!(!f.proven_gone(before, &[Suite::Canary], &list));
-        assert!(
-            !f.proven_gone(before, ALL, &list[1..]),
-            "the app never answered normally"
-        );
-    }
-
-    #[test]
-    fn source_findings_need_full_coverage() {
-        let f = finding(FindingSource::Static, "static.sqli");
-        let gone = |list: &[_]| f.proven_gone(ALL, ALL, &checks(list));
-        assert!(gone(&[("static", Passed)]));
-        assert!(
-            gone(&[("static", Failed)]),
-            "another problem was found, this one was not"
-        );
-        assert!(!gone(&[
-            ("static", Passed),
-            ("static.coverage", Inconclusive)
-        ]));
-        assert!(!gone(&[("sqli", Passed)]));
+        assert!(!f.proven_gone(before, ALL, &list[1..]));
     }
 }

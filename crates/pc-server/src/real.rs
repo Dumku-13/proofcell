@@ -37,7 +37,13 @@ impl Engine for RealEngine {
     }
 
     fn scan(&self, root: &Path, project_id: Uuid) -> Result<pc_scanners::StaticScan> {
-        pc_scanners::run_static(root, project_id)
+        let mut scan = pc_scanners::run_static(root, project_id)?;
+        for file in pc_js::oversized_files(root) {
+            if !scan.skipped.iter().any(|(f, _)| *f == file) {
+                scan.skipped.push((file, "it is over 1 MiB".into()));
+            }
+        }
+        Ok(scan)
     }
 
     fn reproduces(&self, finding: &Finding, response: &HttpResponse) -> Option<bool> {

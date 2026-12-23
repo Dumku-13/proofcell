@@ -1,5 +1,6 @@
-// The parts around a test run, against a real server and Docker, in two halves side by side:
+// The parts around a test run, against a real server and Docker, side by side:
 // - fix an app, copy it again, compare, replay the old finding, export the reports
+// - replace a vulnerable app with its fixed twin: every finding must be confirmed as fixed
 // - cancel a run while it builds and while it tests, then the kill switch
 //
 //   node scripts/controls.mjs
@@ -111,6 +112,37 @@ async function stopping() {
   }
 }
 
-await Promise.all([fixAndCompare(), stopping()]);
+async function everythingFixed() {
+  const { api, stop } = await startServer(7895);
+  const app = mkdtempSync(join(tmpdir(), "proofcell-twin-"));
+  const use = (name) => cpSync(join(root, "fixtures", name), app, { recursive: true, force: true, filter: (f) => !f.includes("node_modules") });
+  try {
+    use("vuln-express");
+    const project = await api("POST", "/projects", { path: app, name: "twin" });
+    const run = async (endpoint) => {
+      const { id } = await api("POST", "/sessions", { project_id: project.id, endpoint_id: endpoint, suites: ["injection", "validation", "authentication", "authorization", "canary", "static"] });
+      return until(api, id, () => false);
+    };
+    const endpoints = ["GET /users/search", "GET /debug"];
+    const before = {};
+    for (const e of endpoints) before[e] = await run(e);
+    use("fixed-express");
+    await api("POST", `/projects/${project.id}/sync`);
+    for (const e of endpoints) {
+      const diff = await api("GET", `/sessions/${(await run(e)).id}/diff?before=${before[e].id}`);
+      const real = (list) => list.filter((f) => f.severity !== "info").map((f) => f.rule_id);
+      check(real(diff.fixed).length > 0 && !real(diff.unverified).length && !real(diff.remaining).length, `${e}: all fixed (${real(diff.fixed)}), unverified (${real(diff.unverified)}), remaining (${real(diff.remaining)})`);
+    }
+    const open = (await api("GET", "/findings")).filter((f) => f.severity !== "info");
+    check(open.length === 0, `no open finding is left (${open.map((f) => f.rule_id)})`);
+  } catch (e) {
+    check(false, `everything fixed: ${e.message}`);
+  } finally {
+    await stop();
+    rmSync(app, { recursive: true, force: true });
+  }
+}
+
+await Promise.all([fixAndCompare(), everythingFixed(), stopping()]);
 console.log(problems.length ? `\nFAILED\n- ${problems.join("\n- ")}` : "\nOK");
 process.exit(problems.length ? 1 : 0);

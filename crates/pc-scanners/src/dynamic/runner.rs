@@ -124,6 +124,8 @@ pub(crate) struct Runner<'a> {
     pub scanned: u32,
     total: u32,
     current: Option<Current>,
+    /// Names of the inputs every payload check goes through, set once they are known.
+    pub inputs: Vec<String>,
     findings: Vec<Finding>,
     /// (Canary value, channel) a more specific check already explained (path
     /// traversal reading the planted file out of the *response*, say). The
@@ -156,6 +158,7 @@ impl<'a> Runner<'a> {
             scanned: 0,
             total: 0,
             current: None,
+            inputs: Vec::new(),
             findings: Vec::new(),
             accounted_canaries: std::collections::HashSet::new(),
             answered_any: false,
@@ -287,6 +290,11 @@ impl<'a> Runner<'a> {
             outcome,
             requests,
             note,
+            covered: if outcome == CheckOutcome::Passed {
+                self.inputs.clone()
+            } else {
+                Vec::new()
+            },
         };
         self.emit(EventKind::Check, json!(check));
     }

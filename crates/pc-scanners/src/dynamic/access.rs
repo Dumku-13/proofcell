@@ -81,6 +81,11 @@ fn refused(reply: &Reply) -> bool {
                 .is_some_and(|l| l.to_ascii_lowercase().contains("login")))
 }
 
+/// Neither let in nor turned away: a crash, a timeout or a rate limit.
+fn undecided(reply: &Reply) -> bool {
+    reply.response.is_none() || reply.status() == 429 || reply.status() >= 500
+}
+
 /// The baseline request with every credential removed.
 fn anonymous_spec(r: &Runner<'_>, base: &Baseline) -> super::request::Spec {
     let mut spec = base.spec.clone();
@@ -158,6 +163,8 @@ async fn authentication(
     let mut open = false;
     if let Some(reason) = base.unusable() {
         r.inconclusive(reason);
+    } else if undecided(anonymous) {
+        r.inconclusive("the anonymous request was neither answered nor refused");
     } else if granted(anonymous) {
         match r
             .send(Some(Role::Anonymous), anonymous.request.clone())
@@ -276,6 +283,11 @@ async fn invalid_credentials(r: &mut Runner<'_>, base: &Baseline) -> Result<(), 
             spec.headers.insert(header.clone(), forge(value));
         }
         let reply = r.send(None, spec.build()).await?;
+        if undecided(&reply) {
+            r.inconclusive(format!(
+                "a request with {kind} credentials was neither answered nor refused"
+            ));
+        }
         if !granted(&reply) {
             continue;
         }
@@ -425,6 +437,11 @@ async fn authorization(
     r.emit(EventKind::Matrix, json!(matrix));
 
     let safe_method = matches!(base.spec.method(), "GET" | "HEAD");
+    let open_question =
+        |c: &pc_core::MatrixCell| c.expected == Access::Deny && c.actual == Access::Unknown;
+    if matrix.cells.iter().any(open_question) {
+        r.inconclusive("a request that should be refused got no clear answer");
+    }
     if !attempts.iter().any(|a| granted(&a.reply)) {
         r.inconclusive("no identity was granted access, so refusals prove nothing");
     } else if required.is_none() {
@@ -543,7 +560,9 @@ fn judge(
                     _ => Access::Allow,
                 },
             };
-            let actual = if refused(&a.reply) || (400..500).contains(&a.reply.status()) {
+            let actual = if undecided(&a.reply) {
+                Access::Unknown
+            } else if refused(&a.reply) || (400..500).contains(&a.reply.status()) {
                 Access::Deny
             } else if !granted(&a.reply) {
                 if a.reply.ok() {

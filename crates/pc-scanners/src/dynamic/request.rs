@@ -543,6 +543,7 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         r.inconclusive("no identity got a successful answer");
     }
     r.finish(result)?;
+    r.inputs = inputs.iter().map(|i| i.name.clone()).collect();
     let (spec, identity, reply) = chosen.ok_or(Stop::Budget)?;
     Ok(Baseline {
         spec,

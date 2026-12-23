@@ -575,6 +575,7 @@ mod tests {
             outcome,
             requests: 1,
             note: None,
+            covered: vec!["q".into(), "a.js".into()],
         }
     }
 
@@ -609,7 +610,8 @@ mod tests {
             .await
             .unwrap();
         let same = a_check("r", Suite::Injection, CheckOutcome::Passed);
-        db.resolve(&last, &[same]).await.unwrap();
+        let baseline = a_check("baseline", Suite::Injection, CheckOutcome::Passed);
+        db.resolve(&last, &[baseline, same]).await.unwrap();
         assert_eq!(open().await, (0, 1, 0), "only what is still found");
         assert_eq!(db.findings(None, Some(first.id)).await.unwrap().len(), 2);
         let previous = db.previous_session(&last).await.unwrap().unwrap();
@@ -630,6 +632,7 @@ mod tests {
         db.save_session(&new).await.unwrap();
         let source = |s, print| Finding {
             source: FindingSource::Static,
+            file: Some("a.js".into()),
             ..a_finding(&p, s, print, Severity::High)
         };
         db.add_findings(&[source(Some(&old), "a"), source(Some(&old), "b")])

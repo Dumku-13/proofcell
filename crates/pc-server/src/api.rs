@@ -487,14 +487,7 @@ async fn scan(
     let project = find_project(&s, id).await?;
     let engine = s.engine.clone();
     let found = tokio::task::spawn_blocking(move || {
-        let root = Path::new(&project.workspace_path);
-        let mut scan = engine.scan(root, project.id)?;
-        for file in pc_js::oversized_files(root) {
-            if !scan.skipped.iter().any(|(f, _)| *f == file) {
-                scan.skipped.push((file, "it is over 1 MiB".into()));
-            }
-        }
-        anyhow::Ok(scan)
+        engine.scan(Path::new(&project.workspace_path), project.id)
     });
     let mut scan = found.await.map_err(bad)??;
     let complete = scan.skipped.is_empty();

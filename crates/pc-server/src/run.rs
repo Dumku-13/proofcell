@@ -439,6 +439,7 @@ async fn work(
             outcome: CheckOutcome::Skipped,
             requests: 0,
             note: Some("no check of this suite ran, so nothing was tested".into()),
+            covered: vec![],
         };
         sink.emit(EventKind::Check, serde_json::to_value(&check)?);
     }
@@ -464,6 +465,8 @@ async fn scan_files(
     let scan = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
     // Informational notes are not failures.
     let (mut found, mut problems) = (0, 0);
+    // Files with a finding that is left out here, so this run cannot speak for them.
+    let mut elsewhere = std::collections::HashSet::new();
     for mut finding in scan.findings {
         // A file can hold several routes. The scanner names the one a finding belongs to
         // when it knows.
@@ -479,25 +482,35 @@ async fn scan_files(
             sink.emit(EventKind::Finding, serde_json::to_value(&finding)?);
             found += 1;
             problems += u32::from(finding.severity > pc_core::Severity::Info);
+        } else {
+            elsewhere.extend(finding.file);
         }
     }
     let used: std::collections::BTreeSet<&str> = files.iter().copied().collect();
-    let read = scan
+    let read: Vec<&String> = scan
         .files_read
         .iter()
         .filter(|f| used.contains(f.as_str()))
-        .count();
-    // Skipped, only partly read, or never in the scanned set, for example too large.
-    // JSON files hold data, not code.
+        .collect();
+    // A file that was left out, wherever it is, may be where bad input comes from.
+    let mut covered = Vec::new();
+    if scan.skipped.is_empty() {
+        covered.extend(read.iter().map(|f| (*f).clone()));
+        covered.retain(|f| !elsewhere.contains(f));
+    }
+    let read = read.len();
+    // Skipped, only partly read, or never in the scanned set.
     let missed: Vec<String> = used
         .iter()
-        .filter(|f| !f.ends_with(".json"))
         .filter_map(|f| {
             let skipped = scan.skipped.iter().find(|(path, _)| path == f);
             let read = scan.files_read.iter().any(|r| r == f);
             match skipped {
                 Some((_, reason)) => Some(format!("{f} ({reason})")),
-                None if !read => Some(format!("{f} (not among the scanned files)")),
+                // Not every kind of data file is scanned, only those that can hold secrets.
+                None if !read && !f.ends_with(".json") => {
+                    Some(format!("{f} (not among the scanned files)"))
+                }
                 None => None,
             }
         })
@@ -509,6 +522,7 @@ async fn scan_files(
         outcome,
         requests: 0,
         note: Some(note),
+        covered: vec![],
     };
     let mut checks = vec![check(
         "static",
@@ -522,6 +536,7 @@ async fn scan_files(
         },
         format!("{read} files read, {found} findings"),
     )];
+    checks[0].covered = covered;
     if !missed.is_empty() {
         // Nothing found in a file that was not read proves nothing.
         checks.push(check(

@@ -170,7 +170,7 @@ impl Engine for Fake {
         if self.hang.load(SeqCst) {
             std::future::pending::<()>().await;
         }
-        let check = CheckResult {
+        let mut check = CheckResult {
             rule_id: "sqli".into(),
             title: "SQL injection".into(),
             suite: Suite::Injection,
@@ -181,7 +181,12 @@ impl Engine for Fake {
             },
             requests: 1,
             note: None,
+            covered: vec!["q".into()],
         };
+        run.sink
+            .emit(EventKind::Check, serde_json::to_value(&check)?);
+        check.rule_id = "baseline".into();
+        check.outcome = CheckOutcome::Passed;
         run.sink
             .emit(EventKind::Check, serde_json::to_value(check)?);
         Ok(())
