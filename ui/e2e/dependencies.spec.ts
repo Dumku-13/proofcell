@@ -36,6 +36,8 @@ test("never checked: nothing is sent until it is confirmed, every time", async (
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(/names and versions of \d+ packages from package-lock\.json/);
   await expect(dialog).toContainText("api.osv.dev");
+  await expect(dialog).toContainText("Private packages hosted there cannot be told apart from public ones, so their names are sent too.");
+  await expect(dialog).toContainText("Packages from other registries, Git and folders are never sent.");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await expectNoViolations(page);
   await page.keyboard.press("Escape");
@@ -57,6 +59,7 @@ test("with advisories: rated and unrated, safe links, summaries as text", async 
   const express = row(page, "express");
   await expect(express).toContainText("Critical");
   await expect(express).toContainText("CVE-0000-0001");
+  await expect(express.getByRole("link", { name: /CVE-/ })).toHaveCount(0);
   await expect(express).toContainText("Fixed in 99.0.0");
   await expect(express).toContainText("No fixed version listed");
   await expect(express).toContainText("<img src=x onerror=alert(1)> and [a link](https://example.invalid/)");

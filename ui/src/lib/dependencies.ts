@@ -79,11 +79,7 @@ export function filterPackages(rows: PackageRow[], { q, use, scope, result }: Pa
   );
 }
 
-/** Only an https address becomes a link; anything else is shown as text. */
+/** Only an address written as https:// becomes a link; anything else is shown as text. */
 export function advisoryLink(url: string): string | null {
-  try {
-    return new URL(url).protocol === "https:" ? url : null;
-  } catch {
-    return null;
-  }
+  return url.startsWith("https://") && URL.canParse(url) ? url : null;
 }
