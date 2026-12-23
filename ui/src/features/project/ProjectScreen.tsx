@@ -11,8 +11,9 @@ import { EndpointList } from "./EndpointList";
 import { FileBrowser } from "./FileBrowser";
 import { DependenciesTab } from "./DependenciesTab";
 import { ScanTab } from "./ScanTab";
+import { SettingsTab } from "./SettingsTab";
 
-type Tab = "endpoints" | "files" | "scan" | "dependencies";
+type Tab = "endpoints" | "files" | "scan" | "dependencies" | "settings";
 
 export function ProjectScreen() {
   const { projectId } = useParams({ from: "/projects/$projectId" });
@@ -73,6 +74,7 @@ export function ProjectScreen() {
             { id: "files", label: "Files" },
             { id: "scan", label: "Source scan" },
             { id: "dependencies", label: "Dependencies" },
+            { id: "settings", label: "Settings" },
           ]}
         />
       </div>
@@ -81,6 +83,7 @@ export function ProjectScreen() {
         {tab === "files" && <FileBrowser projectId={projectId} />}
         {tab === "scan" && <ScanTab projectId={projectId} />}
         {tab === "dependencies" && <DependenciesTab projectId={projectId} />}
+        {tab === "settings" && <SettingsTab projectId={projectId} />}
       </TabPanel>
     </Screen>
   );

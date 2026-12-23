@@ -27,7 +27,7 @@ const count = (findings) =>
 let db;
 function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, leftBehind = false } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
-  db = { docker, flood, deps, map, crash, standins, leftBehind, checked: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  db = { docker, flood, deps, map, crash, standins, leftBehind, checked: new Map(), settings: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
 }
 
@@ -154,9 +154,34 @@ async function tree(root, dir = root) {
   return out;
 }
 
+const ownSettings = (project) => readFile(join(project.source_path, "proofcell.json"), "utf8").catch(() => null);
+
+// As the server: settings saved here replace the project's own file, and invalid ones change nothing.
+async function saveSettings(project, text) {
+  const invalid = (why) => new Problem(400, `invalid proofcell.json: ${why}`);
+  if (typeof text !== "string") throw new Problem(400, "text is required.");
+  if ([...db.sessions.values()].some((s) => s.session.project_id === project.id && !["completed", "failed", "cancelled"].includes(s.session.status))) {
+    throw new Problem(409, "This project is in use by a run, replay, scan or copy. Wait for it or cancel it first.");
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    throw invalid(error.message);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid("expected an object");
+  if (raw.entry && !(await stat(join(project.source_path, raw.entry)).catch(() => null))) {
+    throw invalid(`\`entry\` ${JSON.stringify(raw.entry)} is not a file in the project`);
+  }
+  await sleep(300);
+  db.settings.set(project.id, text);
+  audit(`save settings of ${project.name}`);
+  return project;
+}
+
 const config = async (project) => {
   try {
-    const raw = JSON.parse(await readFile(join(project.source_path, "proofcell.json"), "utf8"));
+    const raw = JSON.parse(db.settings.get(project.id) ?? (await ownSettings(project)));
     return {
       entry: raw.entry ?? null,
       port: raw.port ?? null,
@@ -165,9 +190,10 @@ const config = async (project) => {
       access: raw.access ?? {},
       samples: raw.samples ?? {},
       services: raw.services ?? [],
+      placeholders: raw.placeholders ?? [],
     };
   } catch {
-    return { entry: "server.js", port: null, env: {}, identities: [], access: {}, samples: {}, services: [] };
+    return { entry: "server.js", port: null, env: {}, identities: [], access: {}, samples: {}, services: [], placeholders: [] };
   }
 };
 
@@ -841,6 +867,11 @@ async function route(method, url, body) {
       return { path: q.get("path"), content };
     }
     if (sub === "config") return config(p);
+    if (sub === "settings") {
+      if (method === "PUT") return saveSettings(p, body.text);
+      if (method === "DELETE") return (db.settings.delete(p.id), audit(`drop saved settings of ${p.name}`), p);
+      return { text: db.settings.get(p.id) ?? (await ownSettings(p)), saved: db.settings.has(p.id) };
+    }
     if (sub === "endpoints") return ENDPOINTS;
     if (sub === "graph") return graph(need(ENDPOINTS.find((e) => e.id === q.get("endpoint")), "endpoint"));
     if (sub === "scan" && method === "POST") {

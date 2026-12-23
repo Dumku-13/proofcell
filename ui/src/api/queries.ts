@@ -85,6 +85,13 @@ export const configQuery = (id: string) =>
     queryFn: ({ signal }) => api<ProjectConfig>(`/api/projects/${enc(id)}/config`, { signal }),
   });
 
+/** The `proofcell.json` in use: saved in Proofcell, the project's own, or none. */
+export const settingsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "settings"],
+    queryFn: ({ signal }) => api<{ text: string | null; saved: boolean }>(`/api/projects/${enc(id)}/settings`, { signal }),
+  });
+
 export const endpointsQuery = (id: string) =>
   queryOptions({
     queryKey: ["projects", id, "endpoints"],
@@ -195,6 +202,20 @@ export function useSyncProject(id: string) {
     mutationFn: () => api<Project>(`/api/projects/${enc(id)}/sync`, { method: "POST" }),
     onSuccess: () => {
       // File contents are cached for good, so drop them.
+      client.removeQueries({ queryKey: ["projects", id, "file"] });
+      return client.invalidateQueries();
+    },
+  });
+}
+
+/** `text` saves it in Proofcell; `null` goes back to the project's own file. */
+export function useSaveSettings(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (text: string | null) =>
+      api<Project>(`/api/projects/${enc(id)}/settings`, text === null ? { method: "DELETE" } : { method: "PUT", body: { text } }),
+    // Both make a new copy of the project, so everything read from the old one is stale.
+    onSuccess: () => {
       client.removeQueries({ queryKey: ["projects", id, "file"] });
       return client.invalidateQueries();
     },

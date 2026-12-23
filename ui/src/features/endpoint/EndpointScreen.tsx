@@ -293,8 +293,11 @@ function Identities({ projectId }: { projectId: string }) {
         <ErrorNote className="m-3" error={config.error} onRetry={() => void config.refetch()} />
       ) : !config.data.identities.length ? (
         <p className="px-4 py-3 text-sm text-ink-3">
-          None configured, so only anonymous requests can be sent. Add identities in <span className="font-mono">proofcell.json</span> to
-          test who can reach what.
+          None configured, so only anonymous requests can be sent. To test who can reach what,{" "}
+          <Link to="/projects/$projectId" params={{ projectId }} search={{ tab: "settings" }} className="link">
+            add identities in the project's settings
+          </Link>
+          .
         </p>
       ) : (
         <ul className="divide-y divide-line">
