@@ -36,6 +36,8 @@ pub trait Engine: Send + Sync {
     fn trace(&self, root: &Path, endpoint: &Endpoint) -> Result<DependencyGraph>;
     fn config(&self, root: &Path) -> Result<ProjectConfig>;
     fn plan(&self, root: &Path, endpoint: &Endpoint) -> Result<BuildPlan>;
+    /// The copy at `root` is gone; whatever was kept of it can go too.
+    fn forget(&self, _root: &Path) {}
     fn scan(&self, root: &Path, project_id: Uuid) -> Result<pc_scanners::StaticScan>;
     fn reproduces(&self, finding: &Finding, response: &HttpResponse) -> Option<bool>;
 
