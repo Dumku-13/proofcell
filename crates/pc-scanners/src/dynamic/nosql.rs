@@ -66,6 +66,11 @@ async fn nosql_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop
             }
             let again = probe(r, base, base.spec.with(input, operator.clone())).await?;
             if !again.ok() {
+                r.inconclusive(format!(
+                    "an operator in {} `{}` succeeded once and not again",
+                    input.place(),
+                    input.name
+                ));
                 continue;
             }
             r.report(Draft {

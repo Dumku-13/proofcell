@@ -110,6 +110,11 @@ async fn command_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), St
             let again_body = again.body().contains(&proof);
             let again_logs = again.logs.iter().any(|l| l.contains(&proof));
             if !again_body && !again_logs {
+                r.inconclusive(format!(
+                    "a payload in {} `{}` succeeded once and not again",
+                    input.place(),
+                    input.name
+                ));
                 continue;
             }
             let channel = if seen_body {
@@ -164,6 +169,11 @@ async fn path_traversal(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
                 }
                 let again = probe(r, base, base.spec.with(input, payload.clone())).await?;
                 if !again.body().contains(&canary.value) {
+                    r.inconclusive(format!(
+                        "a payload in {} `{}` succeeded once and not again",
+                        input.place(),
+                        input.name
+                    ));
                     continue;
                 }
                 r.report(Draft {
@@ -220,6 +230,11 @@ async fn reflected_xss(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
         }
         let again = probe(r, base, base.spec.with(input, payload.clone())).await?;
         if !again.body().contains(&payload) {
+            r.inconclusive(format!(
+                "a payload in {} `{}` succeeded once and not again",
+                input.place(),
+                input.name
+            ));
             continue;
         }
         r.report(Draft {
@@ -275,6 +290,11 @@ async fn ssrf(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
                 .await_callback(&mut again, &again_token, Duration::from_secs(3))
                 .await;
             if !seen_again {
+                r.inconclusive(format!(
+                    "a payload in {} `{}` succeeded once and not again",
+                    input.place(),
+                    input.name
+                ));
                 continue;
             }
             r.report(Draft {
@@ -339,6 +359,11 @@ async fn open_redirect(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
             if !matches!(again.status(), 301 | 302 | 303 | 307 | 308)
                 || !redirects_to_our_host(again_location)
             {
+                r.inconclusive(format!(
+                    "a payload in {} `{}` succeeded once and not again",
+                    input.place(),
+                    input.name
+                ));
                 continue;
             }
             r.report(Draft {
@@ -390,6 +415,11 @@ async fn header_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Sto
             .map(|r| r.headers.values().any(|v| v.contains(&injected)))
             .unwrap_or(false);
         if !seen_again {
+            r.inconclusive(format!(
+                "a payload in {} `{}` succeeded once and not again",
+                input.place(),
+                input.name
+            ));
             continue;
         }
         r.report(Draft {

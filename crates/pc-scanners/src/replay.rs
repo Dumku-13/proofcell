@@ -94,11 +94,14 @@ pub fn reproduces(finding: &Finding, response: &HttpResponse) -> Option<bool> {
                 .response
                 .as_ref()
                 .is_some_and(|r| ok(r.status));
+            let refused = if rule == "authz.idor" {
+                response.status == 404
+            } else {
+                matches!(response.status, 401 | 403)
+            };
             if !before_ok {
                 None
-            } else if rule == "authz.idor" && response.status == 404 {
-                Some(false)
-            } else if rule != "authz.idor" && matches!(response.status, 401 | 403) {
+            } else if refused {
                 Some(false)
             } else if ok(response.status) {
                 Some(true)

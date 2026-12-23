@@ -123,6 +123,19 @@ fn code_and_require() {
         const fn = new Function(...Object.keys(data), "return 1;");
         fn(...Object.values(data));"#,
     );
+    // Object.keys(req.body) directly -- not an object literal at all --
+    // must still carry taint: the *keys* are then the caller's own choice.
+    found(
+        r#"db.query(Object.keys(req.body).join(","));"#,
+        "static.sqli",
+    );
+    // The same safe case, but the object literal is passed through a
+    // parameter rather than written inline at the Object.keys() call site
+    // -- the actual shape this was found from, in the templates.js fixture.
+    quiet(
+        r#"function run(data) { new Function(...Object.keys(data), "return 1;"); }
+        run({ name: req.query.name });"#,
+    );
 }
 
 #[test]
@@ -405,6 +418,25 @@ fn a_call_that_overflows_the_depth_budget_is_reported_not_memoized_as_clean() {
     assert!(
         scan.skipped.iter().any(|(f, _)| f == "chain.js"),
         "expected chain.js to be reported as not fully analyzed: {:?}",
+        scan.skipped
+    );
+}
+
+#[test]
+fn an_oversized_config_file_is_skipped_with_a_reason_not_silently_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.js"), "require('express')();").unwrap();
+    std::fs::write(
+        dir.path().join("huge.json"),
+        format!("{{\"a\":\"{}\"}}", "x".repeat(600_000)),
+    )
+    .unwrap();
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    assert!(
+        scan.skipped
+            .iter()
+            .any(|(f, reason)| f == "huge.json" && reason.contains("512")),
+        "expected huge.json to be reported as skipped: {:?}",
         scan.skipped
     );
 }

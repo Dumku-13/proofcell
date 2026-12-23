@@ -112,10 +112,6 @@ impl<'t> Val<'t> {
         }
     }
 
-    pub fn has(&self, bit: u16) -> bool {
-        self.taint.as_ref().is_some_and(|t| t.bits & bit != 0)
-    }
-
     pub fn clear(mut self, bits: u16) -> Self {
         if let Some(t) = &mut self.taint {
             t.bits &= !bits;

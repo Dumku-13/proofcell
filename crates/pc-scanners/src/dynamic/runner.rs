@@ -36,7 +36,6 @@ pub(crate) struct Meta {
 pub(crate) struct Reply {
     pub request: HttpRequest,
     pub response: Option<HttpResponse>,
-    pub timed_out: bool,
     pub callbacks: Vec<Callback>,
     pub logs: Vec<String>,
 }
@@ -52,10 +51,6 @@ impl Reply {
 
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status())
-    }
-
-    pub fn duration_ms(&self) -> u64 {
-        self.response.as_ref().map_or(0, |r| r.duration_ms)
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -383,10 +378,10 @@ impl<'a> Runner<'a> {
             json!({ "n": n, "suite": suite, "rule_id": rule_id, "identity": identity, "request": request }),
         );
         let result = tokio::time::timeout(REQUEST_TIMEOUT, self.ctx.target.send(&request)).await;
-        let (response, timed_out) = match result {
+        let response = match result {
             Ok(Ok(response)) => {
                 self.emit(EventKind::Response, json!({ "n": n, "response": response }));
-                (Some(response), false)
+                Some(response)
             }
             Ok(Err(TargetError::Refused(e))) => {
                 self.emit(
@@ -400,14 +395,14 @@ impl<'a> Runner<'a> {
                     EventKind::Response,
                     json!({ "n": n, "error": e.to_string() }),
                 );
-                (None, matches!(e, TargetError::Timeout))
+                None
             }
             Err(_) => {
                 self.emit(
                     EventKind::Response,
                     json!({ "n": n, "error": "request timed out" }),
                 );
-                (None, true)
+                None
             }
         };
         if let Some(r) = &response
@@ -426,7 +421,6 @@ impl<'a> Runner<'a> {
         let reply = Reply {
             request,
             response,
-            timed_out,
             callbacks,
             logs,
         };
@@ -572,13 +566,6 @@ impl<'a> Runner<'a> {
         };
         self.emit(EventKind::Finding, json!(finding));
         self.findings.push(finding);
-    }
-
-    /// The finding, if any, already raised for this input.
-    pub fn finding_for_request(&mut self, request: &HttpRequest) -> Option<&mut Finding> {
-        self.findings
-            .iter_mut()
-            .find(|f| f.evidence.request.as_ref() == Some(request))
     }
 
     pub fn has_rule_prefix(&self, prefix: &str) -> bool {

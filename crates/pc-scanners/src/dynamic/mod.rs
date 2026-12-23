@@ -15,7 +15,7 @@ mod validation;
 use pc_core::{Endpoint, EventSink, Finding, ProjectConfig, Suite, Target};
 use uuid::Uuid;
 
-pub(crate) use response::{markers, shape, sql_error, stack_trace};
+pub(crate) use response::{sql_error, stack_trace};
 use runner::{Runner, Stop};
 
 pub struct DynamicContext<'a> {

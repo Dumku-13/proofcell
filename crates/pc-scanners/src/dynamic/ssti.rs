@@ -47,6 +47,11 @@ async fn template_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), S
         }
         let again = probe(r, base, base.spec.with(input, payload.clone())).await?;
         if !again.body().contains(&proof) {
+            r.inconclusive(format!(
+                "a payload in {} `{}` succeeded once and not again",
+                input.place(),
+                input.name
+            ));
             continue;
         }
         r.report(Draft {

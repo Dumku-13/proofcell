@@ -4,13 +4,10 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// Strings that detectors send and then look for.
+/// A host name only this scan could have invented, so a `Location` naming
+/// it can only be an open redirect this scan itself planted.
 pub(crate) mod markers {
     pub const REDIRECT_HOST: &str = "pc-redirect.invalid";
-    pub const HEADER: &str = "x-pc-injected";
-    pub const COOKIE: &str = "pc-injected";
-    /// Starts the harmless tag used to prove unencoded reflection.
-    pub const TAG: &str = "pcx";
 }
 
 fn rx(pattern: &str) -> Regex {
