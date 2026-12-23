@@ -3,14 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowClockwiseIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { enc } from "../../api/client";
-import { healthQuery, resultQuery, useStartSession } from "../../api/queries";
-import type { SessionResult } from "../../api/types";
+import { projectQuery, healthQuery, resultQuery, useStartSession } from "../../api/queries";
+import type { SessionResult, SessionStatus } from "../../api/types";
 import { RESULT_TABS } from "../../lib/resultTabs";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
 import { SandboxCell } from "../../components/SandboxCell";
-import { Empty, ErrorNote, FailureNote, Loading, Page, PageHeader, Panel, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
+import { cx, Empty, ErrorNote, Loading, Page, Panel, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
+import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { countOutcomes } from "../../lib/checks";
-import { formatDateTime, formatDuration, isFinal, plural } from "../../lib/format";
+import { toGrid } from "../../lib/matrix";
+import { formatDateTime, formatDuration, isFinal, plural, SUITES, suiteLabel } from "../../lib/format";
 import { countSeverities } from "../../lib/severity";
 import { useTitle } from "../../lib/useTitle";
 import { DependencyView } from "../endpoint/DependencyMap";
@@ -48,38 +50,54 @@ function Result({ result }: { result: SessionResult }) {
   const { tab = "findings", finding } = useSearch({ from: "/runs/$sessionId/result" });
   const navigate = useNavigate({ from: "/runs/$sessionId/result" });
   const done = isFinal(session.status);
+  const project = useQuery(projectQuery(session.project_id));
   const outcomes = countOutcomes(checks);
-  const violations = result.matrix?.cells.filter((c) => c.violation).length;
+  const notRun = SUITES.map((s) => s.id).filter((s) => !session.suites.includes(s));
+  // A run that failed only because of its clean-up still ran every test.
+  const ranToTheEnd = session.status === "completed" || failedOnlyAtTheEnd(session.error);
+  // No count on the tab where nothing could be judged: "0" would read as none found.
+  const grid = result.matrix && toGrid(result.matrix);
+  const violations = grid?.judged ? grid.violations : undefined;
   const counts = { findings: findings.length, checks: checks.length, matrix: violations, changes: undefined, environment: undefined };
   const labels = { findings: "Findings", checks: "Checks", matrix: "Access", changes: "Changes", environment: "Sandbox" };
 
+  const standIns = result.sandbox?.mocked ?? [];
+  const copiedAt = project.data?.copied_at;
+  const older = !!copiedAt && Date.parse(session.created_at) < Date.parse(copiedAt);
+
   return (
-    <Page wide>
-      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link link-target text-sm">
-        {result.project_name}
-      </Link>
-      <div className="mt-1" />
-      <PageHeader
-        mono
-        title={session.endpoint_id}
-        meta={
-          <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <StatusTag status={session.status} />
-            <span>{formatDateTime(session.created_at)}</span>
-            {session.finished_at && <span>{formatDuration(Date.parse(session.finished_at) - Date.parse(session.created_at))}</span>}
-            <span>{plural(result.request_count, "request")}</span>
-          </span>
-        }
-        actions={<Actions result={result} />}
-      />
-      {session.status === "failed" && <FailureNote className="mb-3" message={session.error ?? "The run failed."} />}
+    <Screen
+      mono
+      title={session.endpoint_id}
+      back={
+        <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link link-target text-sm">
+          {result.project_name}
+        </Link>
+      }
+      meta={
+        <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <StatusTag status={session.status} />
+          <span>{formatDateTime(session.created_at)}</span>
+          {session.finished_at && <span>{formatDuration(Date.parse(session.finished_at) - Date.parse(session.created_at))}</span>}
+          <span>{plural(result.request_count, "request")}</span>
+        </span>
+      }
+      actions={<Actions result={result} />}
+      bodyClass="flex flex-col lg:overflow-hidden"
+    >
+      <RunError error={session.error} warnings={session.warnings} failed={session.status === "failed"} className="mx-4 my-2 shrink-0 lg:max-h-[45%] lg:overflow-auto" />
       {session.status === "cancelled" && (
-        <p className="hatch mb-3 rounded-md border border-dashed border-medium px-3 py-2 text-sm text-medium">
+        <p className="hatch mx-4 my-2 shrink-0 rounded-md border border-dashed border-medium px-3 py-2 text-sm text-medium">
           This run was cancelled. What follows is only what finished before that.
         </p>
       )}
+      {older && (
+        <p className="shrink-0 border-b border-line bg-raised px-4 py-2 text-sm">
+          The code has been copied again since this run, so it may no longer match what was tested.
+        </p>
+      )}
       {!done && (
-        <p role="status" className="mb-3 rounded-md border border-running/60 bg-running/10 px-3 py-2 text-sm">
+        <p role="status" className="shrink-0 border-b border-running/60 bg-running/10 px-4 py-2 text-sm">
           Still running. This page updates itself.{" "}
           <Link to="/runs/$sessionId" params={{ sessionId: session.id }} className="link">
             Watch it live
@@ -88,65 +106,75 @@ function Result({ result }: { result: SessionResult }) {
         </p>
       )}
 
-      <section aria-label="Summary" className="panel mb-4 flex flex-wrap items-center gap-x-8 gap-y-2 px-3 py-2.5">
-        <div>
-          <p className="text-xs text-ink-3">Findings</p>
-          <SeveritySummary counts={countSeverities(findings)} empty={done ? "None" : "None yet"} />
-        </div>
-        <div>
-          <p className="text-xs text-ink-3">Checks</p>
-          <p className="text-sm tabular-nums">
-            {(["failed", "passed", "inconclusive", "skipped"] as const).map((outcome, i) => (
-              <Fragment key={outcome}>
-                {i > 0 && ", "}
-                <span className={outcomes[outcome] ? OUTCOME_TONE[outcome] : "text-ink-3"}>
-                  {outcomes[outcome]} {outcome}
-                </span>
-              </Fragment>
-            ))}
+      <section aria-label="Summary" className="flex shrink-0 flex-wrap items-center gap-x-8 gap-y-1 border-b border-line bg-surface px-4 py-2 text-sm">
+        {done && !checks.length && !findings.length ? (
+          <p className="font-medium">No check ran</p>
+        ) : (
+        <>
+        <p className="flex items-center gap-2">
+          <span className="text-ink-3">Findings</span>
+          <SeveritySummary words counts={countSeverities(findings)} empty={done ? "None" : "None yet"} />
+        </p>
+        <p className="tabular-nums">
+          <span className="mr-2 text-ink-3">Checks</span>
+          {(["failed", "passed", "inconclusive", "skipped"] as const).map((outcome, i) => (
+            <Fragment key={outcome}>
+              {i > 0 && ", "}
+              <span className={outcomes[outcome] ? OUTCOME_TONE[outcome] : "text-ink-3"}>
+                {outcomes[outcome]} {outcome}
+              </span>
+            </Fragment>
+          ))}
+        </p>
+        </>
+        )}
+        {/* What the figures above say nothing about. */}
+        {notRun.length > 0 && <p className="font-medium text-medium">Not run: {notRun.map(suiteLabel).join(", ")}</p>}
+        {standIns.length > 0 && (
+          <p>
+            <Link to="/runs/$sessionId/result" params={{ sessionId: session.id }} search={{ tab: "environment" }} className="link link-target text-mocked">
+              {plural(standIns.length, "stand-in")} ran in place of the original
+            </Link>
           </p>
-        </div>
+        )}
       </section>
 
-      <Tabs<(typeof RESULT_TABS)[number]>
-        id="result"
-        label="Result sections"
-        active={tab}
-        onChange={(next) => void navigate({ search: next === "findings" ? {} : { tab: next }, replace: true })}
-        tabs={RESULT_TABS.map((id) => ({ id, label: labels[id], count: counts[id] }))}
-      />
-      <TabPanel id="result" tab={tab} className="pt-3">
+      <div className="shrink-0 px-4">
+        <Tabs<(typeof RESULT_TABS)[number]>
+          id="result"
+          label="Result sections"
+          active={tab}
+          onChange={(next) => void navigate({ search: next === "findings" ? {} : { tab: next }, replace: true })}
+          tabs={RESULT_TABS.map((id) => ({ id, label: labels[id], count: counts[id] }))}
+        />
+      </div>
+      <TabPanel id="result" tab={tab} className={cx("min-w-0 lg:min-h-0 lg:flex-1", !(tab === "findings" && findings.length) && "lg:overflow-auto")}>
         {tab === "findings" &&
           (findings.length ? (
             <FindingsBrowser
+              fill
               findings={findings}
               selected={finding}
               onSelect={(id) => void navigate({ search: id ? { finding: id } : {}, replace: true })}
             />
           ) : (
-            <div className="panel">
-              <Empty title={session.status === "completed" ? "No findings" : "No findings so far"}>
-                {session.status === "completed"
-                  ? `${plural(outcomes.passed, "check")} passed, ${outcomes.inconclusive} inconclusive and ${outcomes.skipped} skipped. That is not proof the endpoint is safe.`
-                  : "The run has not completed, so this says nothing about the endpoint yet."}
-              </Empty>
-            </div>
+            <NoFindings status={session.status} ranToTheEnd={ranToTheEnd} checks={checks.length} outcomes={outcomes} />
           ))}
-        {tab === "checks" && <Checks checks={checks} />}
+        {tab === "checks" && <Checks sessionId={session.id} checks={checks} live={!done} completed={ranToTheEnd} />}
         {tab === "matrix" && <Matrix matrix={result.matrix} />}
         {tab === "changes" && <Changes sessionId={session.id} />}
         {tab === "environment" && (
-          <div className="grid items-start gap-3 lg:grid-cols-[24rem_minmax(0,1fr)]">
-            <SandboxCell sandbox={result.sandbox} />
+          <div className="grid items-start lg:grid-cols-[24rem_minmax(0,1fr)]">
+            <SandboxCell sandbox={result.sandbox} over={done} left={sandboxLeft(session.warnings)} />
             {result.graph && (
-              <Panel title="What it was built from">
+              <Panel title="What it was built from" className="border-line max-lg:border-t lg:border-l">
                 <DependencyView graph={result.graph} />
               </Panel>
             )}
           </div>
         )}
       </TabPanel>
-    </Page>
+    </Screen>
   );
 }
 
@@ -201,5 +229,35 @@ function Actions({ result }: { result: SessionResult }) {
       )}
       {start.isError && <ErrorNote error={start.error} />}
     </>
+  );
+}
+
+/** An empty findings list means different things, and only one of them is a result. */
+function NoFindings({
+  status,
+  ranToTheEnd,
+  checks,
+  outcomes,
+}: {
+  status: SessionStatus;
+  ranToTheEnd: boolean;
+  checks: number;
+  outcomes: ReturnType<typeof countOutcomes>;
+}) {
+  if (ranToTheEnd) {
+    return (
+      <Empty title="No findings">
+        {`${plural(outcomes.passed, "check")} passed, ${outcomes.inconclusive} inconclusive and ${outcomes.skipped} skipped. That is not proof the endpoint is safe.`}
+      </Empty>
+    );
+  }
+  if (!isFinal(status)) {
+    return <Empty title="No findings so far">The run is still going, so this says nothing about the endpoint yet.</Empty>;
+  }
+  const how = status === "cancelled" ? "was cancelled" : "failed";
+  return checks ? (
+    <Empty title="The run did not finish">{`It ${how} before every check had run. The checks it did not reach say nothing about the endpoint.`}</Empty>
+  ) : (
+    <Empty title="No check ran">{`The run ${how} before any check ran, so nothing is known about this endpoint.`}</Empty>
   );
 }

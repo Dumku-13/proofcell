@@ -20,7 +20,7 @@ export default function MonacoViewer({ path, content, line, marks }: CodeViewerP
       links: false,
       contextmenu: false,
       scrollBeyondLastLine: false,
-      fontFamily: '"IBM Plex Mono", Consolas, monospace',
+      fontFamily: '"Commit Mono", Consolas, monospace',
       fontSize: 12.5,
       lineHeight: 20,
       lineNumbersMinChars: 3,

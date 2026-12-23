@@ -3,8 +3,8 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { findingsQuery, projectsQuery } from "../../api/queries";
 import type { Finding, Severity } from "../../api/types";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
-import { cx, Empty, ErrorNote, Loading, Page, PageHeader, SeverityMark } from "../../components/ui";
-import { filterFindings } from "../../lib/filters";
+import { cx, Empty, ErrorNote, Loading, Screen, SeverityMark } from "../../components/ui";
+import { filterFindings, onePerProblem } from "../../lib/filters";
 import { plural } from "../../lib/format";
 import { countSeverities, SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT } from "../../lib/severity";
 import { useTitle } from "../../lib/useTitle";
@@ -29,22 +29,22 @@ export function FindingsScreen() {
     set({ severity: on.size ? SEVERITIES.filter((s) => on.has(s)) : undefined });
   };
 
-  const all: Finding[] = findings.data ?? [];
+  const all: Finding[] = onePerProblem(findings.data ?? []);
   const shown = filterFindings(all, search);
   // Severity buttons count what the other filters leave.
   const counts = countSeverities(filterFindings(all, { ...search, severity: undefined }));
   const filtered = !!(search.severity ?? search.source ?? search.project ?? search.q);
 
   return (
-    <Page wide>
-      <PageHeader
-        title="Findings"
-        meta={
-          findings.data &&
-          `${filtered ? `${shown.length} of ` : ""}${plural(all.length, "open problem")}. Each stays here until a later run or scan proves it fixed.`
-        }
-      />
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+    <Screen
+      title="Findings"
+      meta={
+        findings.data &&
+        `${filtered ? `${shown.length} of ` : ""}${plural(all.length, "open problem")}. Each stays here until a later run or scan proves it fixed.`
+      }
+      bodyClass="flex flex-col lg:overflow-hidden"
+    >
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <div role="group" aria-label="Severity" className="flex flex-wrap gap-1">
           {SEVERITIES.map((severity) => {
             const on = search.severity?.includes(severity) ?? false;
@@ -95,21 +95,22 @@ export function FindingsScreen() {
       {findings.isPending ? (
         <Loading rows={8} />
       ) : findings.isError ? (
-        <ErrorNote error={findings.error} onRetry={() => void findings.refetch()} />
+        <ErrorNote className="m-4" error={findings.error} onRetry={() => void findings.refetch()} />
       ) : !shown.length ? (
-        <div className="panel">
-          <Empty title={all.length ? "No finding matches these filters" : "No open problems"}>
-            {all.length ? null : "Test an endpoint or scan a project's source. Findings from every project appear here."}
-          </Empty>
-        </div>
+        <Empty title={all.length ? "No finding matches these filters" : "No open problems"}>
+          {all.length ? null : "Test an endpoint or scan a project's source. Findings from every project appear here."}
+        </Empty>
       ) : (
-        <FindingsBrowser
-          findings={shown}
-          selected={search.finding}
-          onSelect={(id) => void navigate({ search: { ...search, ...(id ? { finding: id } : { finding: undefined }) }, replace: true })}
-          context={(f) => names.get(f.project_id)}
-        />
+        <div className="min-h-0 flex-1">
+          <FindingsBrowser
+            fill
+            findings={shown}
+            selected={search.finding}
+            onSelect={(id) => void navigate({ search: { ...search, ...(id ? { finding: id } : { finding: undefined }) }, replace: true })}
+            context={(f) => names.get(f.project_id)}
+          />
+        </div>
       )}
-    </Page>
+    </Screen>
   );
 }

@@ -1,38 +1,39 @@
-@import "@fontsource-variable/ibm-plex-sans/index.css";
-@import "@fontsource/ibm-plex-mono/400.css";
-@import "@fontsource/ibm-plex-mono/500.css";
-@import "@fontsource/ibm-plex-mono/600.css";
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource/commit-mono/400.css";
+@import "@fontsource/commit-mono/600.css";
 @import "tailwindcss";
 
 /*
- * One rule for colour: it always means something. Chrome is graphite and white;
- * severity, dependency status, check outcome and "running" are the only hues.
+ * A lab instrument: deep petrol surfaces with luminous marks. One rule for colour:
+ * it always means something. Severity, check outcome, sandbox state and "running"
+ * are the only hues; the primary action is a warm off-white.
  */
 @theme {
   --color-*: initial;
-  --color-bg: #13171c;
-  --color-surface: #181d24;
-  --color-raised: #212833;
-  --color-line: #2b333f;
-  --color-edge: #566274;
-  --color-ink: #e7ecf2;
-  --color-ink-2: #b0bac8;
-  --color-ink-3: #8f9bad;
-  --color-focus: #8cbcff;
+  --color-bg: #0d1b1e;
+  --color-surface: #12252a;
+  --color-raised: #1a333a;
+  --color-line: #23424a;
+  --color-edge: #5a7f86;
+  --color-ink: #e4eeeb;
+  --color-ink-2: #b4cac8;
+  --color-ink-3: #8ea9aa;
+  --color-bone: #f2ebd9;
+  --color-focus: #f2ebd9;
 
-  --color-critical: #ff6e91;
-  --color-high: #ff9d55;
-  --color-medium: #e8c552;
-  --color-low: #74b3ff;
-  --color-info: #a3afc0;
+  --color-critical: #ff7a98;
+  --color-high: #ff9c55;
+  --color-medium: #efd05a;
+  --color-low: #7cbfff;
+  --color-info: #a9bfc2;
 
-  --color-pass: #62d294;
-  --color-running: #4fd5c8;
-  --color-mocked: #bda6ff;
-  --color-danger: #ff6259;
+  --color-pass: #6bdba0;
+  --color-running: #45e0c6;
+  --color-mocked: #c2a8ff;
+  --color-danger: #ff6f64;
 
-  --font-sans: "IBM Plex Sans Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Commit Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 
   --text-xs: 0.75rem;
   --text-xs--line-height: 1.125rem;
@@ -48,8 +49,8 @@
   --text-2xl--line-height: 2.125rem;
 
   --radius-*: initial;
-  --radius-sm: 3px;
-  --radius-md: 5px;
+  --radius-sm: 2px;
+  --radius-md: 3px;
 }
 
 @layer base {
@@ -68,18 +69,20 @@
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--color-edge) transparent;
+    scrollbar-color: var(--color-line) transparent;
   }
+  /* Titles are set a little wide, like engraving on a front panel. */
   h1 {
     font-size: var(--text-xl);
     line-height: var(--text-xl--line-height);
-    font-weight: 600;
-    letter-spacing: -0.01em;
+    font-weight: 620;
+    font-stretch: 114%;
+    letter-spacing: -0.005em;
   }
   h2 {
-    font-size: var(--text-lg);
-    line-height: var(--text-lg--line-height);
-    font-weight: 600;
+    font-size: var(--text-base);
+    font-weight: 620;
+    font-stretch: 108%;
   }
   h3 {
     font-size: var(--text-base);
@@ -96,16 +99,22 @@
     font-family: var(--font-mono);
     font-variant-ligatures: none;
   }
+  /* Dense tables are set a little narrow, so they hold more. */
   table {
     font-variant-numeric: tabular-nums;
+    font-stretch: 92%;
   }
   ::selection {
-    background: #3a5b86;
+    background: #2f6a73;
     color: #fff;
   }
 }
 
 @layer components {
+  .dense {
+    font-stretch: 92%;
+  }
+
   .btn {
     display: inline-flex;
     align-items: center;
@@ -118,7 +127,7 @@
     background: transparent;
     color: var(--color-ink);
     font-size: var(--text-sm);
-    font-weight: 500;
+    font-weight: 540;
     white-space: nowrap;
     cursor: pointer;
     text-decoration: none;
@@ -134,13 +143,13 @@
     cursor: not-allowed;
   }
   .btn-primary {
-    background: var(--color-ink);
-    border-color: var(--color-ink);
+    background: var(--color-bone);
+    border-color: var(--color-bone);
     color: var(--color-bg);
-    font-weight: 600;
+    font-weight: 640;
   }
   .btn-primary:hover:not(:disabled) {
-    background: #fff;
+    background: #fffaf0;
   }
   .btn-danger {
     border-color: var(--color-danger);
@@ -149,11 +158,11 @@
   .btn-danger-solid {
     background: var(--color-danger);
     border-color: var(--color-danger);
-    color: #190a09;
-    font-weight: 600;
+    color: #1d0b09;
+    font-weight: 640;
   }
   .btn-danger-solid:hover:not(:disabled) {
-    background: #ff7d75;
+    background: #ff8a81;
   }
   .btn-quiet {
     border-color: transparent;
@@ -187,10 +196,11 @@
     text-decoration-color: currentColor;
   }
 
+  /*
+   * A pane, not a card: no box of its own. What it sits in divides it from its
+   * neighbours with one hairline.
+   */
   .panel {
-    border: 1px solid var(--color-line);
-    border-radius: var(--radius-md);
-    background: var(--color-surface);
     min-width: 0;
   }
   .panel-head {
@@ -200,8 +210,9 @@
     justify-content: space-between;
     gap: 0.5rem;
     min-height: 2.5rem;
-    padding: 0.375rem 0.75rem;
+    padding: 0.375rem 1rem;
     border-bottom: 1px solid var(--color-line);
+    background: var(--color-surface);
   }
 
   .data {
@@ -213,17 +224,18 @@
     text-align: left;
     font-weight: 500;
     color: var(--color-ink-3);
-    padding: 0.375rem 0.75rem;
+    padding: 0.3rem 1rem;
     border-bottom: 1px solid var(--color-line);
     white-space: nowrap;
   }
   .data td {
-    padding: 0.4rem 0.75rem;
+    padding: 0.35rem 1rem;
     border-bottom: 1px solid var(--color-line);
     vertical-align: top;
   }
-  .data tr:last-child td {
-    border-bottom: 0;
+  .data th + th,
+  .data td + td {
+    padding-left: 0.25rem;
   }
 
   .row-link {
@@ -241,7 +253,7 @@
   .kbd {
     display: inline-block;
     padding: 0 0.3rem;
-    border: 1px solid var(--color-edge);
+    border: 1px solid var(--color-line);
     border-radius: var(--radius-sm);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
@@ -252,7 +264,7 @@
   .hatch {
     background-image: repeating-linear-gradient(
       135deg,
-      color-mix(in srgb, currentColor 16%, transparent) 0 3px,
+      color-mix(in srgb, currentColor 14%, transparent) 0 3px,
       transparent 3px 8px
     );
   }
@@ -272,6 +284,11 @@
   .running-dot {
     animation: breathe 1.2s ease-in-out infinite;
   }
+  /* A well or a lane that is being worked on now. */
+  .orbit {
+    animation: orbit 1.6s linear infinite;
+    transform-origin: center;
+  }
 }
 
 @keyframes breathe {
@@ -280,10 +297,16 @@
   }
 }
 
+@keyframes orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* React Flow, themed to the instrument. */
 .react-flow {
   --xy-background-color: var(--color-bg);
-  --xy-edge-stroke: #6b788c;
+  --xy-edge-stroke: var(--color-edge);
   --xy-controls-button-background-color: var(--color-surface);
   --xy-controls-button-background-color-hover: var(--color-raised);
   --xy-controls-button-color: var(--color-ink);
@@ -313,13 +336,13 @@
 
 /* Code view line marks. */
 .code-line-main {
-  background: #2a3a55;
+  background: #24464e;
 }
 .code-gutter-main {
   border-left: 3px solid var(--color-focus);
 }
 .code-line-mark {
-  background: #212a37;
+  background: #183238;
 }
 .code-gutter-mark {
   border-left: 3px solid var(--color-edge);

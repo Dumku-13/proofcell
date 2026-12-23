@@ -7,7 +7,7 @@ mod taint;
 mod value;
 
 use anyhow::Context as _;
-use pc_core::{Confidence, Evidence, Finding, FindingSource, Severity, TraceStep};
+use pc_core::{Confidence, Endpoint, Evidence, Finding, FindingSource, Severity, TraceStep};
 use pc_js::SourceFile;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -468,8 +468,7 @@ struct Routes {
 }
 
 impl Routes {
-    fn new(files: &[SourceFile], root: &Path) -> Self {
-        let endpoints = pc_analyzer::list_endpoints(root).unwrap_or_default();
+    fn new(files: &[SourceFile], endpoints: &[Endpoint]) -> Self {
         // Every registration call this syntax walk found, per file, keyed by
         // (method, line) the same way `pc_analyzer` itself identifies one --
         // `None` once a second call lands on the same key, since there is then
@@ -495,7 +494,7 @@ impl Routes {
         // Each endpoint's own span, resolved through that map -- `None` when
         // this walk never found a matching, unambiguous registration for it.
         let mut spans = Vec::new();
-        for endpoint in &endpoints {
+        for endpoint in endpoints {
             let key = (endpoint.method.to_ascii_lowercase(), endpoint.line);
             if let Some(Some(span)) = by_file
                 .get(endpoint.file.as_str())
@@ -546,30 +545,42 @@ const SCAN_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 /// Scans the project at `root`. Reads files only; nothing is executed.
 pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
+    let endpoints = pc_analyzer::list_endpoints(root).unwrap_or_default();
+    run_static_for(root, project_id, endpoints)
+}
+
+/// [`run_static`] for a project whose endpoints are known already.
+pub fn run_static_for(
+    root: &Path,
+    project_id: Uuid,
+    endpoints: Vec<Endpoint>,
+) -> anyhow::Result<StaticScan> {
     let root = root.to_path_buf();
     std::thread::Builder::new()
         .stack_size(SCAN_STACK_BYTES)
-        .spawn(move || scan_project(&root, project_id))
+        .spawn(move || scan_project(&root, project_id, &endpoints))
         .context("could not start the analysis thread")?
         .join()
         .map_err(|_| anyhow::anyhow!("the analysis thread panicked"))?
 }
 
-fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
+fn scan_project(
+    root: &Path,
+    project_id: Uuid,
+    endpoints: &[Endpoint],
+) -> anyhow::Result<StaticScan> {
     anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
     let mut skipped: Vec<(String, String)> = Vec::new();
     let mut files: Vec<SourceFile> = Vec::new();
-    for path in pc_js::source_files(root) {
-        let source = match read_lossy(root, &path) {
-            Ok(source) => source,
-            Err(reason) => {
-                skipped.push((path, reason));
-                continue;
-            }
-        };
-        match pc_js::parse(&path, source) {
+    let paths = pc_js::source_files(root);
+    let read = pc_js::on_threads(&paths, |path| {
+        let source = read_lossy(root, path)?;
+        pc_js::parse(path, source).map_err(|e| format!("could not parse it: {e}"))
+    });
+    for (path, file) in paths.into_iter().zip(read) {
+        match file {
             Ok(file) => files.push(file),
-            Err(e) => skipped.push((path, format!("could not parse it: {e}"))),
+            Err(reason) => skipped.push((path, reason)),
         }
     }
     let files_read: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
@@ -583,7 +594,7 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
         ));
     }
 
-    let routes = Routes::new(&files, root);
+    let routes = Routes::new(&files, endpoints);
     let mut out = Vec::new();
     // One finding for each dangerous call. In code outside any route, one for each route whose
     // input gets there, so that routes calling the same helper safely are not blamed.

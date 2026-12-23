@@ -16,18 +16,18 @@ monaco.editor.defineTheme("proofcell", {
   inherit: true,
   rules: [
     // Light enough to read on the marked line too.
-    { token: "comment", foreground: "9aa6b8", fontStyle: "italic" },
-    { token: "keyword", foreground: "9fc1f5" },
-    { token: "string", foreground: "c9d8b0" },
+    { token: "comment", foreground: "93adae", fontStyle: "italic" },
+    { token: "keyword", foreground: "8fd0ff" },
+    { token: "string", foreground: "cde2b4" },
     { token: "number", foreground: "e3c48f" },
-    { token: "type", foreground: "a8d8d2" },
+    { token: "type", foreground: "9fe3da" },
   ],
   colors: {
-    "editor.background": "#13171c",
-    "editorLineNumber.foreground": "#8f9bad",
-    "editorLineNumber.activeForeground": "#e7ecf2",
-    "editor.lineHighlightBackground": "#1c222b",
-    "editorGutter.background": "#13171c",
+    "editor.background": "#0d1b1e",
+    "editorLineNumber.foreground": "#8ea9aa",
+    "editorLineNumber.activeForeground": "#e4eeeb",
+    "editor.lineHighlightBackground": "#12252a",
+    "editorGutter.background": "#0d1b1e",
   },
 });
 

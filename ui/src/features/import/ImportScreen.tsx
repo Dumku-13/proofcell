@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpIcon, FolderIcon, PackageIcon } from "@phosphor-icons/react";
 import { useState, type SyntheticEvent } from "react";
 import { fsQuery, useImportProject } from "../../api/queries";
-import { cx, Empty, ErrorNote, Field, Loading, Page, PageHeader, Panel } from "../../components/ui";
+import { cx, Empty, ErrorNote, Field, Loading, Panel, Screen } from "../../components/ui";
 import { useTitle } from "../../lib/useTitle";
 
 export function ImportScreen() {
@@ -31,13 +31,13 @@ export function ImportScreen() {
   };
 
   return (
-    <Page>
-      <PageHeader
-        title="Import a project"
-        meta="Your folder is only read. Proofcell works on its own copy, and .env files are not copied."
-      />
-      <div className="grid gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
-        <form onSubmit={submit} className="panel flex h-fit flex-col gap-3 p-3 lg:order-2 lg:col-start-1 lg:row-start-1">
+    <Screen
+      title="Import a project"
+      meta="Your folder is only read. Proofcell works on its own copy, and .env files are not copied."
+      bodyClass="lg:overflow-hidden"
+    >
+      <div className="grid lg:h-full lg:grid-cols-[22rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+        <form onSubmit={submit} className="flex h-fit min-w-0 flex-col gap-3 px-4 py-3 lg:col-start-1 lg:row-start-1">
           <Field label="Folder path" hint="Paste a path or choose a folder from the list.">
             {(id) => (
               <input
@@ -67,7 +67,7 @@ export function ImportScreen() {
 
         <Panel
           title="Choose a folder"
-          className="lg:col-start-2"
+          className="border-line max-lg:border-t lg:col-start-2 lg:min-h-0 lg:overflow-auto lg:border-l"
           actions={
             listing.data && (
               <>
@@ -101,7 +101,7 @@ export function ImportScreen() {
           ) : (
             <>
               {listing.data.roots.length > 1 && (
-                <div className="flex flex-wrap gap-1 border-b border-line px-3 py-1.5" role="group" aria-label="Drives">
+                <div className="flex flex-wrap gap-1 border-b border-line px-4 py-1.5" role="group" aria-label="Drives">
                   {listing.data.roots.map((root) => (
                     <button key={root} type="button" className="btn font-mono" onClick={() => setBrowsing(root)}>
                       {root}
@@ -109,18 +109,18 @@ export function ImportScreen() {
                   ))}
                 </div>
               )}
-              <p className="border-b border-line px-3 py-1.5 font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">
+              <p className="border-b border-line px-4 py-1.5 font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">
                 {listing.data.path}
               </p>
               {listing.data.dirs.length === 0 ? (
                 <Empty title="This folder has no subfolders" />
               ) : (
-                <ul className="max-h-[60dvh] divide-y divide-line overflow-y-auto">
+                <ul className="max-lg:max-h-[60dvh] max-lg:overflow-y-auto divide-y divide-line border-b border-line">
                   {listing.data.dirs.map((dir) => (
                     <li key={dir.path} className={cx("flex items-center gap-2 pr-2", path === dir.path && "bg-raised")}>
                       <button
                         type="button"
-                        className="row-link flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left"
+                        className="row-link flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-4 py-2 text-left"
                         onClick={() => setBrowsing(dir.path)}
                       >
                         <span className="sr-only">Open </span>
@@ -143,6 +143,6 @@ export function ImportScreen() {
           )}
         </Panel>
       </div>
-    </Page>
+    </Screen>
   );
 }

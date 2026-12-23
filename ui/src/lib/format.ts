@@ -53,9 +53,9 @@ export function formatAgo(iso: string, now: number = Date.now()): string {
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 export const SUITES: { id: Suite; label: string; does: string }[] = [
-  { id: "injection", label: "Injection", does: "SQL, command, path, script and request forgery payloads in every input." },
-  { id: "validation", label: "Input validation", does: "Wrong types, oversized and malformed input, error and stack trace leaks." },
-  { id: "authentication", label: "Authentication", does: "Missing, expired and forged credentials." },
+  { id: "injection", label: "Injection", does: "SQL, NoSQL, command, path, template, script, redirect, header and request forgery payloads." },
+  { id: "validation", label: "Input validation", does: "Left-out fields, broken and oversized bodies, prototype pollution and stack traces in errors." },
+  { id: "authentication", label: "Authentication", does: "Requests with no credentials, and with made-up, empty or altered ones." },
   { id: "authorization", label: "Authorization", does: "Anonymous, user, another user and admin against the same resources." },
   { id: "canary", label: "Secret canaries", does: "Plants fake secrets and watches for them in responses, logs and callbacks." },
   { id: "static", label: "Source analysis", does: "Follows input to dangerous calls in the files this endpoint uses." },

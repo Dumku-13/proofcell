@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { TrashIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { endpointsQuery, projectQuery, useDeleteProject } from "../../api/queries";
-import { Dialog, ErrorNote, Loading, Page, PageHeader, TabPanel, Tabs, Prose } from "../../components/ui";
+import { Dialog, ErrorNote, Loading, Page, Screen, TabPanel, Tabs, Prose } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
 import { SyncProject } from "../../components/SyncProject";
@@ -11,8 +11,9 @@ import { EndpointList } from "./EndpointList";
 import { FileBrowser } from "./FileBrowser";
 import { DependenciesTab } from "./DependenciesTab";
 import { ScanTab } from "./ScanTab";
+import { SettingsTab } from "./SettingsTab";
 
-type Tab = "endpoints" | "files" | "scan" | "dependencies";
+type Tab = "endpoints" | "files" | "scan" | "dependencies" | "settings";
 
 export function ProjectScreen() {
   const { projectId } = useParams({ from: "/projects/$projectId" });
@@ -37,25 +38,27 @@ export function ProjectScreen() {
     );
   }
 
+  const fills = tab === "settings" || tab === "files";
   return (
-    <Page wide>
-      <PageHeader
-        title={project.data.name}
-        meta={
-          <>
-            <span className="font-mono [overflow-wrap:anywhere]">{project.data.source_path}</span>
-            <span className="block">Copied {formatDateTime(project.data.created_at)}. The original is never changed.</span>
-          </>
-        }
-        actions={
-          <>
-            <SyncProject id={projectId} />
-            <DeleteProject id={projectId} name={project.data.name} />
-          </>
-        }
-      />
+    <Screen
+      title={project.data.name}
+      meta={
+        <>
+          <span className="font-mono [overflow-wrap:anywhere]">{project.data.source_path}</span>
+          <span className="block">{project.data.copied_at ? "Copied" : "Imported"} {formatDateTime(project.data.copied_at ?? project.data.created_at)}. The original is never changed.</span>
+        </>
+      }
+      actions={
+        <>
+          <SyncProject id={projectId} />
+          <DeleteProject id={projectId} name={project.data.name} />
+        </>
+      }
+      // The editor and the file panes fill what the header and tabs leave.
+      bodyClass={fills ? "lg:flex lg:flex-col lg:overflow-auto" : "lg:overflow-auto"}
+    >
       {project.data.notes.length > 0 && (
-        <ul aria-label="Import notes" className="mb-3 list-disc border border-line py-2 pr-3 pl-7 text-sm text-ink-2">
+        <ul aria-label="Import notes" className="list-disc border-b border-line bg-surface py-2 pr-4 pl-9 text-sm text-ink-2">
           {project.data.notes.map((note) => (
             <li key={note} className="[overflow-wrap:anywhere]">
               <Prose text={note} />
@@ -63,25 +66,29 @@ export function ProjectScreen() {
           ))}
         </ul>
       )}
-      <Tabs<Tab>
-        id="project"
-        label="Project sections"
-        active={tab}
-        onChange={(next) => void navigate({ search: next === "endpoints" ? {} : { tab: next }, replace: true })}
-        tabs={[
-          { id: "endpoints", label: "Endpoints", count: endpoints.data?.length },
-          { id: "files", label: "Files" },
-          { id: "scan", label: "Source scan" },
-          { id: "dependencies", label: "Dependencies" },
-        ]}
-      />
-      <TabPanel id="project" tab={tab} className="pt-3">
+      <div className="px-4 pt-1">
+        <Tabs<Tab>
+          id="project"
+          label="Project sections"
+          active={tab}
+          onChange={(next) => void navigate({ search: next === "endpoints" ? {} : { tab: next }, replace: true })}
+          tabs={[
+            { id: "endpoints", label: "Endpoints", count: endpoints.data?.length },
+            { id: "files", label: "Files" },
+            { id: "scan", label: "Source scan" },
+            { id: "dependencies", label: "Dependencies" },
+            { id: "settings", label: "Settings" },
+          ]}
+        />
+      </div>
+      <TabPanel id="project" tab={tab} className={fills ? "lg:flex lg:flex-1 lg:flex-col" : ""}>
         {tab === "endpoints" && <EndpointList projectId={projectId} />}
         {tab === "files" && <FileBrowser projectId={projectId} />}
         {tab === "scan" && <ScanTab projectId={projectId} />}
         {tab === "dependencies" && <DependenciesTab projectId={projectId} />}
+        {tab === "settings" && <SettingsTab projectId={projectId} />}
       </TabPanel>
-    </Page>
+    </Screen>
   );
 }
 

@@ -3,7 +3,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { projectsQuery, sessionsQuery } from "../../api/queries";
 import type { SessionStatus } from "../../api/types";
 import { SessionTable } from "../../components/SessionTable";
-import { Empty, ErrorNote, Loading, Page, PageHeader, Panel } from "../../components/ui";
+import { Empty, ErrorNote, Loading, Screen } from "../../components/ui";
 import { filterSessions } from "../../lib/filters";
 import { plural, STATUS_LABEL } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
@@ -25,12 +25,11 @@ export function HistoryScreen() {
   const filtered = !!(search.project ?? search.status ?? search.q);
 
   return (
-    <Page>
-      <PageHeader
-        title="History"
-        meta={sessions.data ? (filtered ? `${shown.length} of ${plural(all.length, "run")}` : plural(all.length, "run")) : undefined}
-      />
-      <div className="mb-3 flex flex-wrap gap-2">
+    <Screen
+      title="History"
+      meta={sessions.data ? (filtered ? `${shown.length} of ${plural(all.length, "run")}` : plural(all.length, "run")) : undefined}
+    >
+      <div className="flex flex-wrap gap-2 border-b border-line px-4 py-2">
         <select className="input w-auto max-w-56" aria-label="Project" value={search.project ?? ""} onChange={(e) => set({ project: e.target.value || undefined })}>
           <option value="">All projects</option>
           {(projects.data ?? []).map((p) => (
@@ -54,19 +53,17 @@ export function HistoryScreen() {
           </button>
         )}
       </div>
-      <Panel>
-        {sessions.isPending ? (
-          <Loading rows={6} />
-        ) : sessions.isError ? (
-          <ErrorNote className="m-3" error={sessions.error} onRetry={() => void sessions.refetch()} />
-        ) : !shown.length ? (
-          <Empty title={all.length ? "No run matches these filters" : "No runs yet"}>
-            {all.length ? null : "Open a project, pick an endpoint and start a test."}
-          </Empty>
-        ) : (
-          <SessionTable sessions={shown} projects={projects.data ?? []} />
-        )}
-      </Panel>
-    </Page>
+      {sessions.isPending ? (
+        <Loading rows={6} />
+      ) : sessions.isError ? (
+        <ErrorNote className="m-4" error={sessions.error} onRetry={() => void sessions.refetch()} />
+      ) : !shown.length ? (
+        <Empty title={all.length ? "No run matches these filters" : "No runs yet"}>
+          {all.length ? null : "Open a project, pick an endpoint and start a test."}
+        </Empty>
+      ) : (
+        <SessionTable sessions={shown} projects={projects.data ?? []} />
+      )}
+    </Screen>
   );
 }

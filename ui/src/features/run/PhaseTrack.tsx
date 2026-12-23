@@ -5,13 +5,13 @@ import type { Phase } from "../../lib/phases";
 
 export function PhaseTrack({ phases }: { phases: Phase[] }) {
   return (
-    <ol aria-label="Run progress" className="panel grid grid-cols-3 overflow-hidden sm:grid-cols-6">
+    <ol aria-label="Run progress" className="grid shrink-0 grid-cols-3 border-b border-line sm:grid-cols-6">
       {phases.map((phase) => (
         <li
           key={phase.id}
           aria-current={phase.state === "active" ? "step" : undefined}
           className={cx(
-            "relative min-w-0 px-2.5 py-1.5",
+            "relative min-w-0 px-4 py-1.5",
             phase.state === "active" && "bg-running/10",
             phase.state === "stopped" && "bg-danger/10",
           )}

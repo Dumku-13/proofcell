@@ -29,7 +29,7 @@ export async function errorFrom(response: Response): Promise<ApiError> {
   return new ApiError(message ?? `Request failed with status ${response.status}.`, response.status);
 }
 
-type Options = { method?: "GET" | "POST" | "DELETE"; body?: unknown; signal?: AbortSignal | undefined };
+type Options = { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal | undefined };
 
 export async function api<T>(path: string, { method = "GET", body, signal }: Options = {}): Promise<T> {
   const init: RequestInit = { method };

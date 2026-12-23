@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { Endpoint, Finding, Session } from "../api/types";
 import { matchesExchange } from "../features/run/exchangeFilter";
 import { countOutcomes, sortChecks } from "./checks";
-import { filterEndpoints, filterFindings, filterSessions, severityList } from "./filters";
+import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
 import { bigFolders, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup } from "./graph";
-import { toGrid } from "./matrix";
+import { matrixVerdict, toGrid } from "./matrix";
 import { phases } from "./phases";
 import { proofNeedles, segments } from "./proof";
 import { countSeverities } from "./severity";
@@ -20,6 +20,8 @@ const endpoint = (method: string, path: string, extra: Partial<Endpoint> = {}): 
   file: "server.js",
   line: 1,
   handler: null,
+  handler_file: null,
+  handler_line: null,
   middlewares: [],
   params: [],
   ...extra,
@@ -79,6 +81,14 @@ describe("filters", () => {
     expect(severityList(["low"])).toEqual(["low"]);
     expect(severityList("")).toBeUndefined();
     expect(severityList(5)).toBeUndefined();
+  });
+});
+
+describe("one row per problem", () => {
+  it("keeps the first copy, and keeps apart other projects and the source scan", () => {
+    const copy = (id: string, extra: Partial<Finding> = {}) => finding("high", { id, fingerprint: "same", ...extra });
+    const list = [copy("new"), copy("old"), copy("elsewhere", { project_id: "q" }), copy("scanned", { source: "static" })];
+    expect(onePerProblem(list).map((f) => f.id)).toEqual(["new", "elsewhere", "scanned"]);
   });
 });
 
@@ -191,6 +201,23 @@ describe("phases", () => {
   });
 });
 
+describe("phases after a failed clean-up", () => {
+  const history = ["queued", "testing", "cleaning", "failed"].map((status, i) => ({
+    status: status as Session["status"],
+    ts: new Date(i * 1000).toISOString(),
+  }));
+  const states = (onlyCleanup: boolean) =>
+    Object.fromEntries(phases(history, 9000, { onlyCleanup }).map((p) => [p.id, p.state]));
+
+  it("marks the clean-up as the step that failed, and not the testing before it", () => {
+    expect(states(true)).toMatchObject({ testing: "done", cleaning: "stopped" });
+  });
+
+  it("marks both when the tests had failed as well", () => {
+    expect(states(false)).toMatchObject({ testing: "stopped", cleaning: "stopped" });
+  });
+});
+
 describe("structures", () => {
   it("builds a tree with folders first from a flat list", () => {
     const tree = buildTree([
@@ -232,6 +259,21 @@ describe("structures", () => {
     expect(grid.rows.map((r) => r.identity)).toEqual(["anonymous", "user"]);
     expect(grid.rows[0]?.cells[1]).toBeNull();
     expect(grid.violations).toBe(1);
+    expect(matrixVerdict(grid)).toBe("1 violation");
+  });
+
+  it("does not call answers nobody had an expectation for free of violations", () => {
+    const cell = (expected: "allow" | "unknown") => ({
+      identity: "user" as const,
+      resource_owner: null,
+      expected,
+      actual: "allow" as const,
+      status: 200,
+      violation: false,
+    });
+    const verdict = (...cells: ReturnType<typeof cell>[]) => matrixVerdict(toGrid({ endpoint_id: "x", basis: "", cells }));
+    expect(verdict(cell("unknown"), cell("unknown"))).toBe("Not judged");
+    expect(verdict(cell("allow"), cell("unknown"))).toBe("0 violations, 1 not judged");
   });
 
   it("filters the request stream by suite and response class", () => {

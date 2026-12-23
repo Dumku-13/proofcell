@@ -122,3 +122,30 @@ test("a failed run shows the line that matters, with the trace folded under Deta
     await expectNoViolations(page);
   }
 });
+
+test("a file the endpoint may use is marked so, in words and by its outline", async ({ page }) => {
+  await open(page, "maybe");
+  await expect(node(page, "f:lib/audit.js")).toContainText("may be used");
+  await expect(node(page, "f:lib/audit.js").locator(".border-dashed")).toHaveCount(1);
+  await expect(node(page, "f:server.js")).not.toContainText("may be used");
+  await expect(row(page, "lib/audit.js")).toContainText("may be used");
+});
+
+test("on a phone the test comes first, and the source stays closed until asked for", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  const project = await firstProject(page);
+  await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /users/search")}`);
+  const start = page.getByRole("button", { name: "Start test" });
+  const map = page.getByRole("heading", { name: "Dependency map" });
+  await expect(map).toBeVisible();
+  const top = async (locator: typeof start) => (await locator.boundingBox())?.y ?? Number.NaN;
+  expect(await top(start)).toBeLessThan(await top(map));
+  await expect(page.locator(".monaco-editor")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Show source" }).click();
+  await expect(page.locator(".monaco-editor")).toBeVisible();
+  await page.getByRole("button", { name: "Close source" }).click();
+  await expect(page.locator(".monaco-editor")).toHaveCount(0);
+  await expectNoViolations(page);
+  expect(await smallTargets(page)).toEqual([]);
+});

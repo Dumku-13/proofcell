@@ -7,9 +7,10 @@ export type Phase = { id: (typeof PHASES)[number]; state: PhaseState; ms: number
 
 /**
  * Where a run is, and how long each step took, from its status changes. `now`
- * times the step still in progress.
+ * times the step still in progress. `left` says the clean-up failed, and whether
+ * that was the only thing to go wrong.
  */
-export function phases(history: { status: SessionStatus; ts: string }[], now: number): Phase[] {
+export function phases(history: { status: SessionStatus; ts: string }[], now: number, left?: { onlyCleanup: boolean }): Phase[] {
   const at = new Map<SessionStatus, number>();
   // A step ends where the next status begins. Order decides, not time: two
   // changes can fall within the same millisecond.
@@ -40,6 +41,11 @@ export function phases(history: { status: SessionStatus; ts: string }[], now: nu
       // Steps after the one that broke never ran, except the cleanup.
       state = i === broken ? "stopped" : i < broken || (id === "cleaning" && at.has(id)) ? "done" : "pending";
     } else state = i < reached ? "done" : i === reached ? "active" : "pending";
+    if (left && ended) {
+      // Removing the sandbox is what failed; the step before it was not at fault if nothing else was.
+      if (id === "cleaning") state = "stopped";
+      else if (left.onlyCleanup && at.has(id)) state = "done";
+    }
     return { id, state, ms };
   });
 }
