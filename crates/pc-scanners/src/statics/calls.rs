@@ -85,6 +85,27 @@ impl<'t> Args<'t> {
     }
 }
 
+/// True when `Object.keys()`'s argument is known, at this point in the
+/// analysis, to be an object this engine itself built from a literal --
+/// so its keys are exactly the ones in the map, fixed by the source text
+/// regardless of what any value under them is. This check is on the
+/// *evaluated value*, not the call site's own AST node, because the
+/// object commonly reaches here through a variable or a parameter
+/// (`function render(template, data) { ...Object.keys(data)... }`
+/// called as `render(t, { name })`) rather than written inline.
+///
+/// `req.body`, `req.query` and the result of `JSON.parse(...)` are never
+/// `Kind::Object` (they stay generic, tainted values), so this correctly
+/// keeps carrying taint for those. The one case it does not catch: a
+/// literal built by spreading one of those (`{...req.body}`) still ends
+/// up `Kind::Object`, but with a map that is missing whatever keys the
+/// spread itself would really contribute at runtime -- a pre-existing gap
+/// in how a spread of a non-literal value is evaluated at all, not
+/// something unique to this check.
+fn object_literal_keys_are_fixed(args: &Args<'_>) -> bool {
+    matches!(args.get(0).kind, Kind::Object(_))
+}
+
 /// An allow-list anchored at both ends, which input cannot slip past.
 fn anchored(pattern: &str) -> bool {
     pattern.starts_with('^')
@@ -361,14 +382,18 @@ impl<'t> Engine<'t> {
                 }
                 return value;
             }
-            // The property *names* of a tainted object are safe in the
-            // overwhelming common case: they come from the object's own
-            // structure (`{name: value}`), not from its values, so they do
-            // not carry the object's taint. (A caller-chosen key, from
-            // `JSON.parse(req.body)` used as a whole object, is the rare
-            // exception this does not catch -- that object's own taint,
-            // tracked separately, still does.)
-            "Object" if method == "keys" => return Val::of(Kind::Array),
+            // The property *names* of an object literal written in the
+            // source (`{name: value}`) are safe: fixed by the source text,
+            // not by its (possibly tainted) values. This does not apply the
+            // moment the literal could have keys this analysis cannot see
+            // in it: a spread (`{...req.body}`) or a computed key
+            // (`{[req.query.k]: v}`) can both add a key the attacker
+            // chose, which is exactly what `Object.keys` on `req.body` or
+            // `JSON.parse(...)` directly (neither of which is a literal at
+            // all) must also still carry taint for.
+            "Object" if method == "keys" && object_literal_keys_are_fixed(args) => {
+                return Val::of(Kind::Array);
+            }
             "Object" | "Array" | "Buffer" | "Promise" | "String" => {
                 return self.carried(args.all_taint(), node, frame, "copied");
             }
@@ -470,7 +495,7 @@ impl<'t> Engine<'t> {
         let file = self.file(frame.file);
         let same = |safe| Val::of(Kind::Response { safe_type: safe });
         // A content type set in a statement of its own lasts for the response.
-        let mut set_safe = |safe: bool, env: &mut Env<'t>| {
+        let set_safe = |safe: bool, env: &mut Env<'t>| {
             let root = file
                 .text(object)
                 .split(['.', '('])

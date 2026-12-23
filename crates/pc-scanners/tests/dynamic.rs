@@ -1,4 +1,5 @@
 //! Every dynamic detector against both fixtures.
+#![allow(clippy::unwrap_used)]
 
 mod common;
 
@@ -78,7 +79,7 @@ async fn run(fixture: &'static str, endpoint: &Endpoint) -> Run {
             .collect(),
         matrix: of(EventKind::Matrix)
             .map(|d| serde_json::from_value(d).unwrap())
-            .last(),
+            .next_back(),
         requests: of(EventKind::Request).count(),
     };
     println!(

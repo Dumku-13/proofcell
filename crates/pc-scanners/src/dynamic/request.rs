@@ -276,14 +276,6 @@ impl Spec {
         }
         spec
     }
-
-    /// Replaces one query input with raw pairs, such as `q[$ne]=x`.
-    pub fn with_query_pairs(&self, input: &Input, pairs: &[(String, String)]) -> Spec {
-        let mut spec = self.clone();
-        spec.query.retain(|(k, _)| *k != input.name);
-        spec.query.extend_from_slice(pairs);
-        spec
-    }
 }
 
 /// Header names that carry credentials for any identity.

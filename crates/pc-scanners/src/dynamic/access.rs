@@ -272,7 +272,8 @@ async fn invalid_credentials(r: &mut Runner<'_>, base: &Baseline) -> Result<(), 
         return Ok(());
     }
     r.mark_exercised();
-    let forgeries: [(&str, fn(&str) -> String); 3] = [
+    type Forger = fn(&str) -> String;
+    let forgeries: [(&str, Forger); 3] = [
         ("made-up", garbage),
         ("empty", empty),
         ("altered", tampered),
