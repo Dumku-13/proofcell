@@ -187,11 +187,23 @@ pub(crate) fn build(
                 None,
             );
             b.mark(&id, read(path));
-        } else {
-            let dir = path.rsplit_once('/').map_or(path.as_str(), |(dir, _)| dir);
+        } else if let Some((dir, _)) = path.rsplit_once('/') {
             let folder = folders.entry(dir).or_default();
             folder.0 += 1;
             folder.1 |= read(path);
+        } else {
+            // At the top of the project: a file, not a folder of one.
+            let note = Some("read at run time".to_owned());
+            let id = b.node(
+                NodeKind::File,
+                "file",
+                path,
+                NodeStatus::Real,
+                Some(path),
+                note,
+            );
+            b.edge(&root, &id, "reads");
+            b.mark(&id, read(path));
         }
     }
     for (dir, (count, used)) in folders {
@@ -265,21 +277,21 @@ pub(crate) fn build(
             b.mark(&to, usage.packages.contains(name));
         }
         for name in facts.env.keys() {
-            let note = if analysis.config.env.contains_key(name) {
-                "value from proofcell.json"
+            let given = analysis.config.env.contains_key(name);
+            let (status, note) = if given {
+                (NodeStatus::Mocked, "value from proofcell.json")
+            } else if !env.contains_key(name) {
+                let note = "not set by Proofcell: as the sandbox's system has it, or unset";
+                (NodeStatus::Real, note)
             } else if env.get(name).is_some_and(|v| v.starts_with("pc-fake")) {
-                "made-up value; the real one is never read"
+                let note = "made-up value; the real one is never read";
+                (NodeStatus::Mocked, note)
             } else {
-                "set for the sandbox; the real value is never read"
+                let note = "set for the sandbox; the real value is never read";
+                (NodeStatus::Mocked, note)
             };
-            let to = b.node(
-                NodeKind::Env,
-                "env",
-                name,
-                NodeStatus::Mocked,
-                None,
-                Some(note.to_owned()),
-            );
+            let note = Some(note.to_owned());
+            let to = b.node(NodeKind::Env, "env", name, status, None, note);
             b.edge(&from, &to, "reads");
             b.mark(&to, usage.env.contains(name));
         }

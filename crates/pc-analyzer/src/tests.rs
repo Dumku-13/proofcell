@@ -741,12 +741,14 @@ fn a_folder_counts_as_used_only_when_the_endpoints_code_names_it() {
              app.get('/built', (req, res) => res.send(fs.readFileSync(req.query.file)));
              app.get('/page', (req, res) => res.render('home'));
              app.get('/word', (req, res) => res.send(req.query.a === '/inner'));
+             app.get('/top', (req, res) => res.send(fs.readFileSync('top.txt')));
              app.listen(3000);",
         ),
         ("mine/a.txt", "a"),
         ("theirs/b.txt", "b"),
         ("views/home.ejs", "<p></p>"),
         ("outer/inner/c.txt", "c"),
+        ("top.txt", "t"),
     ]);
     let endpoints = list_endpoints(dir.path()).unwrap();
     // Each folder: whether it counts as used, and whether that is unsure.
@@ -769,6 +771,11 @@ fn a_folder_counts_as_used_only_when_the_endpoints_code_names_it() {
     assert_eq!(folders("GET /built"), [unsure, unsure, unsure]);
     // Views are found by Express without their folder being written.
     assert_eq!(folders("GET /page"), [unused, unused, used]);
+    // A file at the top of the project is shown as a file, not as a folder.
+    let graph = crate::trace(dir.path(), get(&endpoints, "GET /top")).unwrap();
+    let top = graph.nodes.iter().find(|n| n.label == "top.txt").unwrap();
+    assert_eq!(top.file.as_deref(), Some("top.txt"));
+    assert_eq!((top.used_by_endpoint, top.use_uncertain), used);
     // A word that only matches deeper down copies the folder, but proves nothing.
     let graph = crate::trace(dir.path(), get(&endpoints, "GET /word")).unwrap();
     let inner = graph
@@ -864,6 +871,67 @@ fn upload_middleware_names_the_file_fields() {
         params(get(&endpoints, endpoint)).contains(&(ParamLocation::Body, name))
     };
     assert!(body("POST /module", "title") && body("POST /parsed", "note"));
+}
+
+#[test]
+fn variables_of_the_system_and_of_node_are_not_made_up() {
+    let shell = [
+        "HOME", "PATH", "PWD", "USER", "LOGNAME", "SHELL", "HOSTNAME", "OSTYPE", "TERM", "TZ",
+    ];
+    let temporary = ["TMPDIR", "TMP", "TEMP"];
+    let language = ["LANG", "LC_ALL", "LC_CTYPE"];
+    let node = [
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "npm_package_version",
+        "npm_config_cache",
+        "CI",
+    ];
+    let proxy = ["HTTP_PROXY", "https_proxy", "NO_PROXY"];
+    let groups = [&shell[..], &temporary, &language, &node, &proxy];
+    // An app's own names that only look alike still get a value.
+    let own = [
+        "HOME_URL",
+        "API_PATH",
+        "CI_TOKEN",
+        "APP_USER",
+        "Path",
+        "NPM_TOKEN",
+    ];
+    let reads: String = groups
+        .iter()
+        .flat_map(|g| g.iter())
+        .chain(&own)
+        .chain(&["NODE_ENV", "GIVEN"])
+        .map(|name| format!("process.env.{name};"))
+        .collect();
+    let server = format!(
+        "const app = require('express')();
+         app.get('/x', (req, res) => {{ {reads} res.end(); }});
+         app.listen(3000);"
+    );
+    let dir = project(&[
+        ("server.js", &server),
+        ("proofcell.json", r#"{"env":{"TZ":"UTC","GIVEN":"yes"}}"#),
+    ]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let endpoint = get(&endpoints, "GET /x");
+    let env = crate::plan(dir.path(), endpoint).unwrap().env;
+    let graph = crate::trace(dir.path(), endpoint).unwrap();
+    let node_of = |name: &str| graph.nodes.iter().find(|n| n.label == name).unwrap();
+    for group in groups {
+        for name in group.iter().filter(|name| **name != "TZ") {
+            assert_eq!(env.get(*name), None, "{name}");
+            assert_eq!(node_of(name).status, NodeStatus::Real, "{name}");
+        }
+    }
+    for name in own {
+        assert!(env.contains_key(name), "{name}");
+        assert_eq!(node_of(name).status, NodeStatus::Mocked, "{name}");
+    }
+    assert_eq!(env["NODE_ENV"], "development");
+    // What the user gives is set, whatever it is called.
+    assert_eq!((env["TZ"].as_str(), env["GIVEN"].as_str()), ("UTC", "yes"));
 }
 
 #[test]

@@ -423,8 +423,17 @@ fn archive(entries: &BTreeMap<String, Vec<u8>>, dockerfile: &str) -> Result<Vec<
 }
 
 /// The image of the installed packages, from the files it needs.
-fn deps_image(files: &BTreeMap<String, Vec<u8>>, steps: &[String]) -> Result<Image> {
-    let head = [format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
+/// How every image of ours starts. The tag `node:24-slim` moves, so the image behind it is
+/// written down: what was built on an older one is not taken for this.
+fn from_node(base_id: &str) -> [String; 2] {
+    [
+        format!("FROM {NODE_IMAGE}"),
+        format!("LABEL {LABEL}=1 proofcell.base={base_id}"),
+    ]
+}
+
+fn deps_image(files: &BTreeMap<String, Vec<u8>>, steps: &[String], base_id: &str) -> Result<Image> {
+    let head = from_node(base_id);
     let body = head.iter().chain(steps).cloned().collect::<Vec<_>>();
     let key = hash(&archive(files, &body.join("\n"))?);
     let mut lines = body;
@@ -459,6 +468,7 @@ pub(crate) fn context(
     plan: &BuildPlan,
     preload: &str,
     owner: ImageOwner<'_>,
+    base_id: &str,
     sink: &dyn EventSink,
 ) -> Result<Context_> {
     let canonical_root = root
@@ -598,6 +608,14 @@ pub(crate) fn context(
         "app/package.json".to_owned(),
         serde_json::to_vec_pretty(&own)?,
     );
+    // npm would put another version in place of a stale one, and the run would not test
+    // what the project has locked.
+    if let Some((name, lock)) = &lock {
+        let stale = npm::out_of_sync(&manifest, &original, lock.name, &lock.bytes);
+        if !stale.is_empty() {
+            bail!(out_of_date(name, &stale));
+        }
+    }
     let mut installed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut install = manifest;
     if let Some(install) = install.as_object_mut() {
@@ -672,11 +690,11 @@ pub(crate) fn context(
     }
 
     let (deps, base) = if installs {
-        let image = deps_image(&installed, &steps)?;
+        let image = deps_image(&installed, &steps, base_id)?;
         let base = vec![format!("FROM {}", image.tag)];
         (Some(image), base)
     } else {
-        let head = [format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
+        let head = from_node(base_id);
         (None, head.into_iter().chain(steps).collect())
     };
     // The same content, on the same packages, is the same image.
@@ -692,6 +710,26 @@ pub(crate) fn context(
         scripted,
         placeholders,
     })
+}
+
+/// What to say when a lockfile no longer matches package.json.
+fn out_of_date(lockfile: &str, stale: &[String]) -> String {
+    const SHOWN: usize = 10;
+    let tool = match lockfile {
+        "yarn.lock" => "yarn",
+        "pnpm-lock.yaml" => "pnpm",
+        _ => "npm",
+    };
+    let more = match stale.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!("\n  and {more} more"),
+    };
+    format!(
+        "{lockfile} no longer matches package.json, so there is no saying which versions the \
+         project runs with:\n  {}{more}\nRun `{tool} install` in the project's folder, then \
+         try again. Proofcell installs nothing in their place.",
+        stale[..stale.len().min(SHOWN)].join("\n  ")
+    )
 }
 
 /// How soon a build notices the kill switch.
@@ -1001,6 +1039,7 @@ mod tests {
     use super::*;
     use pc_core::MemorySink;
 
+    const BASE: &str = "sha256:base";
     const OWNER: ImageOwner<'static> = ImageOwner {
         instance: "i-1",
         project: "p-1",
@@ -1054,6 +1093,60 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_base_image_builds_everything_anew() {
+        let dir = project();
+        // With packages to install, and with none.
+        for packages in [vec!["express".to_owned()], Vec::new()] {
+            let mut wanted = plan(&["server.js"]);
+            wanted.packages = packages;
+            let tags = |base: &str| {
+                let sink = &pc_core::NullSink;
+                let built = context(dir.path(), &wanted, "", OWNER, base, sink).unwrap();
+                (built.app.tag, built.deps.map(|d| d.tag))
+            };
+            let (old, new) = (tags("sha256:old"), tags("sha256:new"));
+            assert_eq!(old, tags("sha256:old"));
+            assert_ne!(old.0, new.0);
+            assert_eq!(old.1.is_some(), !wanted.packages.is_empty());
+            assert!(old.1.is_none() || old.1 != new.1);
+        }
+    }
+
+    #[test]
+    fn a_stale_lockfile_stops_the_build_with_what_to_run() {
+        // `project()` asks for express ^5 and `other` 1.
+        let dir = project();
+        let lock = |express: &str| {
+            let lock = format!(
+                r#"{{"lockfileVersion":3,"packages":{{"node_modules/express":{{"version":"{express}"}}}}}}"#
+            );
+            std::fs::write(dir.path().join("package-lock.json"), lock).unwrap();
+            context(
+                dir.path(),
+                &plan(&["server.js", "package.json"]),
+                "",
+                OWNER,
+                BASE,
+                &pc_core::NullSink,
+            )
+        };
+        let error = lock("4.18.2").err().expect("must stop");
+        let error = error.to_string();
+        assert!(
+            error.contains("package-lock.json no longer matches package.json"),
+            "{error}"
+        );
+        assert!(
+            error.contains("express: locked at 4.18.2, package.json asks for ^5"),
+            "{error}"
+        );
+        assert!(error.contains("Run `npm install`"), "{error}");
+        // `other` is not reached by the endpoint, so it is not installed and not judged.
+        assert!(!error.contains("other"), "{error}");
+        assert!(lock("5.1.0").is_ok());
+    }
+
+    #[test]
     fn an_apps_own_manifest_keeps_no_way_to_sign_in() {
         let original = serde_json::json!({
             "version": "1.0.0",
@@ -1083,7 +1176,7 @@ mod tests {
         let mut wanted = plan(&["server.js"]);
         wanted.stub_modules = vec!["cjs.js".into(), "esm.ts".into()];
         let sink = MemorySink::default();
-        let built = context(dir.path(), &wanted, "// preload", OWNER, &sink).unwrap();
+        let built = context(dir.path(), &wanted, "// preload", OWNER, BASE, &sink).unwrap();
         let (files, installed) = both(&built);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -1125,7 +1218,7 @@ mod tests {
                 .any(|(_, data)| data.to_string().contains("ghost is not declared"))
         );
         // Same input, same image.
-        let again = context(dir.path(), &wanted, "// preload", OWNER, &sink).unwrap();
+        let again = context(dir.path(), &wanted, "// preload", OWNER, BASE, &sink).unwrap();
         assert_eq!(built.app.tag, again.app.tag);
     }
 
@@ -1154,7 +1247,7 @@ mod tests {
                 instance: project,
                 project,
             };
-            let built = context(dir.path(), &wanted, "", owner, &pc_core::NullSink).unwrap();
+            let built = context(dir.path(), &wanted, "", owner, BASE, &pc_core::NullSink).unwrap();
             let installed = both(&built).1;
             (built.deps.unwrap().tag, built.app.tag, installed)
         };
@@ -1175,7 +1268,7 @@ mod tests {
     #[test]
     fn sqlite3_is_replaced_by_a_stand_in_and_other_install_scripts_are_noted() {
         let dir = project();
-        let manifest = r#"{"dependencies":{"sqlite3":"^5","bcrypt":"^5","express":"^5"}}"#;
+        let manifest = r#"{"dependencies":{"sqlite3":"^1","bcrypt":"^1","express":"^1"}}"#;
         std::fs::write(dir.path().join("package.json"), manifest).unwrap();
         let entry = |name: &str, extra: &str| {
             format!(
@@ -1194,7 +1287,7 @@ mod tests {
         let mut wanted = plan(&["server.js"]);
         wanted.packages = vec!["bcrypt".into(), "express".into(), "sqlite3".into()];
         let sink = MemorySink::default();
-        let built = context(dir.path(), &wanted, "", OWNER, &sink).unwrap();
+        let built = context(dir.path(), &wanted, "", OWNER, BASE, &sink).unwrap();
         assert_eq!(built.stand_ins, ["sqlite3"]);
         assert_eq!(built.scripted, ["bcrypt"]);
         let files = both(&built).1;
@@ -1239,7 +1332,7 @@ mod tests {
             "cjs.js".into(),
         ];
         let sink = MemorySink::default();
-        let built = context(dir.path(), &wanted, "", OWNER, &sink).unwrap();
+        let built = context(dir.path(), &wanted, "", OWNER, BASE, &sink).unwrap();
         assert_eq!(built.placeholders, ["dist/index.html"]);
         let files = entries(&built.app.tar);
         assert_eq!(files["app/dist/index.html"], "");
@@ -1249,7 +1342,7 @@ mod tests {
         assert!(log.contains("dist/index.html is an empty file"), "{log}");
         for bad in ["../x.js", ".env", "node_modules/x/index.js", "/etc/x"] {
             wanted.placeholders = vec![bad.into()];
-            let result = context(dir.path(), &wanted, "", OWNER, &sink);
+            let result = context(dir.path(), &wanted, "", OWNER, BASE, &sink);
             assert!(result.is_err(), "{bad} was accepted");
         }
     }
@@ -1511,7 +1604,7 @@ mod tests {
             ..Default::default()
         };
         let sink = pc_core::NullSink;
-        let context = context(dir.path(), &wanted, "// preload", owner, &sink).unwrap();
+        let context = context(dir.path(), &wanted, "// preload", owner, BASE, &sink).unwrap();
         let tag = context.app.tag.clone();
         build(docker, context, owner, &guard(), &sink)
             .await
@@ -1643,13 +1736,13 @@ mod tests {
             ),
             (
                 "package-lock.json",
-                r#"{"lockfileVersion":3,"packages":{"node_modules/qs":{"version":"6.0.0","resolved":"http://10.0.0.1/qs.tgz"}}}"#,
+                r#"{"lockfileVersion":3,"packages":{"node_modules/express":{"version":"5.1.0"},"node_modules/qs":{"version":"6.0.0","resolved":"http://10.0.0.1/qs.tgz"}}}"#,
             ),
         ] {
             std::fs::write(dir.path().join(path), text).unwrap();
         }
         let sink = MemorySink::default();
-        let built = context(dir.path(), &plan(&["server.js"]), "", OWNER, &sink).unwrap();
+        let built = context(dir.path(), &plan(&["server.js"]), "", OWNER, BASE, &sink).unwrap();
         let (app, files) = both(&built);
         for (path, text) in app.iter().chain(&files) {
             for bad in ["x.invalid", "hunter2", "10.0.0.1", "ghost\": \"git"] {
@@ -1677,11 +1770,12 @@ mod tests {
     fn a_private_package_that_others_need_stops_the_build() {
         let dir = project();
         let lock = r#"{"lockfileVersion":3,"packages":{
+            "node_modules/express":{"version":"5.1.0"},
             "node_modules/a":{"version":"1.0.0","dependencies":{"private":"^1"}},
             "node_modules/private":{"version":"1.0.0","resolved":"https://npm.corp.invalid/p.tgz"}}}"#;
         std::fs::write(dir.path().join("package-lock.json"), lock).unwrap();
         let wanted = plan(&["server.js"]);
-        let error = context(dir.path(), &wanted, "", OWNER, &pc_core::NullSink)
+        let error = context(dir.path(), &wanted, "", OWNER, BASE, &pc_core::NullSink)
             .err()
             .unwrap()
             .to_string();
@@ -1700,7 +1794,7 @@ mod tests {
             "server.js/../../x",
         ] {
             let wanted = plan(&["server.js", bad]);
-            let result = context(dir.path(), &wanted, "", OWNER, &pc_core::NullSink);
+            let result = context(dir.path(), &wanted, "", OWNER, BASE, &pc_core::NullSink);
             assert!(result.is_err(), "{bad} was accepted");
         }
     }
