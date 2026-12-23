@@ -34,8 +34,8 @@ async function test(api, project, endpoint) {
   return real;
 }
 
-async function fixture(name, port) {
-  const { api, stop } = await startServer(port);
+async function fixture(name) {
+  const { api, stop } = await startServer();
   try {
     if (!(await api("GET", "/health")).docker) throw new Error("Docker is not running");
     const project = await api("POST", "/projects", { path: join(root, "fixtures", name) });
@@ -53,6 +53,6 @@ async function fixture(name, port) {
   }
 }
 
-await Promise.all([fixture("vuln-express", 7898), fixture("fixed-express", 7899)]);
+await Promise.all([fixture("vuln-express"), fixture("fixed-express")]);
 console.log(problems.length ? `\nFAILED\n- ${problems.join("\n- ")}` : "\nOK");
 process.exit(problems.length ? 1 : 0);

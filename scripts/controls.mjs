@@ -25,7 +25,7 @@ async function until(api, id, done) {
 }
 
 async function fixAndCompare() {
-  const { api, stop, token } = await startServer(7896);
+  const { api, stop, token, port } = await startServer();
   const app = mkdtempSync(join(tmpdir(), "proofcell-app-"));
   try {
     cpSync(join(root, "fixtures", "vuln-express"), app, { recursive: true, filter: (f) => !f.includes("node_modules") });
@@ -59,7 +59,7 @@ async function fixAndCompare() {
     check(again.reproduced === false, `replay after the fix says it is gone (says ${again.reproduced})`);
 
     for (const [format, type, sign] of [["json", "application/json", '"authz.idor"'], ["md", "text/markdown", "# "], ["html", "text/html", "<html"]]) {
-      const response = await fetch(`http://127.0.0.1:7896/api/sessions/${before.id}/report?format=${format}`, { headers: { authorization: `Bearer ${token}` } });
+      const response = await fetch(`http://127.0.0.1:${port}/api/sessions/${before.id}/report?format=${format}`, { headers: { authorization: `Bearer ${token}` } });
       const text = await response.text();
       check(response.ok && response.headers.get("content-type")?.startsWith(type) && text.includes(sign) && text.includes(orders), `${format} report (${text.length} characters)`);
     }
@@ -78,7 +78,7 @@ async function fixAndCompare() {
 }
 
 async function stopping() {
-  const { api, stop } = await startServer(7897);
+  const { api, stop } = await startServer();
   try {
     const project = await api("POST", "/projects", { path: join(root, "fixtures", "vuln-express") });
     const start = () => api("POST", "/sessions", { project_id: project.id, endpoint_id: orders, suites: [...suites, "injection"] });
@@ -116,7 +116,7 @@ async function stopping() {
 }
 
 async function everythingFixed() {
-  const { api, stop } = await startServer(7895);
+  const { api, stop } = await startServer();
   const app = mkdtempSync(join(tmpdir(), "proofcell-twin-"));
   const use = (name) => cpSync(join(root, "fixtures", name), app, { recursive: true, force: true, filter: (f) => !f.includes("node_modules") });
   try {

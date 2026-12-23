@@ -52,6 +52,8 @@ pub(crate) struct Spec {
     pub body: Option<Value>,
     /// Sent instead of `body`, with this content type.
     pub raw_body: Option<(String, String)>,
+    /// Key of the input that was replaced or left out last.
+    pub changed: Option<String>,
 }
 
 /// The parameter names in an Express path, in order.
@@ -229,6 +231,7 @@ impl Spec {
     pub fn with(&self, input: &Input, value: impl Into<Value>) -> Spec {
         let value = value.into();
         let mut spec = self.clone();
+        spec.changed = Some(input.key());
         match input.location {
             ParamLocation::Path => {
                 spec.path.insert(input.name.clone(), text_of(&value));
@@ -255,6 +258,7 @@ impl Spec {
     /// A copy without one input. Path params cannot be removed.
     pub fn without(&self, input: &Input) -> Spec {
         let mut spec = self.clone();
+        spec.changed = Some(input.key());
         match input.location {
             ParamLocation::Path => {}
             ParamLocation::Query => spec.query.retain(|(k, _)| *k != input.name),
@@ -543,7 +547,7 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         r.inconclusive("no identity got a successful answer");
     }
     r.finish(result)?;
-    r.inputs = inputs.iter().map(|i| i.name.clone()).collect();
+    r.inputs = inputs.iter().map(|i| (i.name.clone(), i.key())).collect();
     let (spec, identity, reply) = chosen.ok_or(Stop::Budget)?;
     Ok(Baseline {
         spec,

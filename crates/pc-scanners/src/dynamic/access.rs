@@ -293,6 +293,9 @@ async fn invalid_credentials(r: &mut Runner<'_>, base: &Baseline) -> Result<(), 
         }
         let again = r.send(None, spec.build()).await?;
         if !granted(&again) {
+            r.inconclusive(format!(
+                "{kind} credentials were accepted once and not again"
+            ));
             continue;
         }
         r.report(Draft {
