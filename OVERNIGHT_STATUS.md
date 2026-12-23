@@ -26,6 +26,9 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
 - Dependency map: imports are followed by name; files only the old, wider rule reaches stay in, marked as unsure
   (engine, `080e69d`). Endpoints say where their handler is written.
 - A source finding in a helper that routes share belongs to the routes whose input gets there (`dce8e7e`).
+- Installed packages are kept between projects (engine, `088e655`): importing again no longer installs again.
+- The source scan follows checks kept in a constant, and both redirect checks try `/\host` (`ab68b66`). Our own fixed sample
+  app had that hole; it is closed.
 - Sample apps for 13 areas, from sign-in and uploads to crashes and slow starts (tester).
 
 ## Verified
@@ -34,6 +37,8 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
   only until the next full run.
 - `controls.mjs` failed once earlier tonight under heavy load and has passed every time since; the cause was not found.
 - Fast tests on the merged code `080e69d`: 260 passed. After `dce8e7e` only `pc-scanners` was run again: 66 passed.
+- Dependency maps, old rule against new, all 145 endpoints of six projects: no file dropped, 1,286 marked as unsure.
+- Full regression on `c00cd8b` by the tester: sandbox 21 of 21, detectors 12 of 12, `e2e.mjs` and `controls.mjs` passed.
 - Tester: 16 of 16 checks of the settings API; template, outgoing-request, redirect and environment-leak flaws found live
   on the flawed routes.
 - OWASP Juice Shop v20.5.0 (`2ce4a9b`), changed only by adding a `proofcell.json` with 10 placeholders, inside the sandbox:
@@ -47,14 +52,8 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
 
 ## Running now
 
-- Comparison of old and new dependency maps for every endpoint of six projects: no file may drop out.
-- Tester: both Docker suites, `e2e.mjs` and `controls.mjs` on `c00cd8b`.
-- UI redesign: reviewed on screenshots at 00:46, not merged. Six points went back, four of them needed before the merge.
-
-## Known false alarm
-
-- The source scan reports a redirect that is checked properly (`fixtures/try-redirect`, `/v2/go`). Queued.
-
+- Engine: opening an endpoint of a large project is slow (7 to 8 s per map on Juice Shop, on a loaded machine).
+- UI redesign: 21 of 64 screenshots reviewed, not merged. Ten points went back, six of them needed before the merge.
 ## Incidents
 
 - About 00:05: a release build was stopped because the machine ran out of memory. Repeated with two jobs: fine.

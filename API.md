@@ -23,7 +23,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | GET `/api/projects` | | `Project[]` |
 | POST `/api/projects` | `{ path, name? }` | `Project` (copies the folder, analyzes it) |
 | GET `/api/projects/{id}` | | `Project` |
-| DELETE `/api/projects/{id}` | | `204` (removes our copy and results, never the original) |
+| DELETE `/api/projects/{id}` | | `204` (removes our copy, results and images, never the original). The installed npm packages stay in Docker as a cache without project code: at most 4 unused sets and 3 GB |
 | POST `/api/projects/{id}/sync` | | `Project`, with a new `copied_at` (`null` for a project last copied before this was recorded). Copies the original folder again, so a fix can be tested and compared (409 while a run is active) |
 | GET `/api/projects/{id}/tree` | | `{ path, dir: bool, size }[]` |
 | GET `/api/projects/{id}/file?path=` | | `{ path, content }` |

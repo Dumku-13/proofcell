@@ -28,3 +28,4 @@
 | A file is left out of an endpoint's results only if nothing the endpoint uses loads it. Loaded, but no use of it found: shown with low confidence and the reason | A review found eight ways in which following imports by name misses code that runs. A miss may rank a finding lower, but never hide it |
 | A source finding in code that routes share is reported once for each route whose input gets there | One finding for the helper blamed routes that call it safely. Cost: such findings got a new identity once |
 | A redirect check must also refuse backslashes | Express 5.3 sends `/\host` as it is and browsers go to `host`. The source scan and the fixed sample app used to accept a check for `//` alone |
+| Installed packages are an image of their own, named after their content | The same packages are installed once, also after a project is deleted, synced or imported again. Without a lockfile the versions stay those of the first install |
