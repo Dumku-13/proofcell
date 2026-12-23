@@ -1,0 +1,12 @@
+{
+  "port": 3000,
+  "identities": [
+    { "role": "anonymous" },
+    { "role": "user", "headers": { "x-user": "alice" }, "owns": { "id": "1" } },
+    { "role": "other", "headers": { "x-user": "bob" }, "owns": { "id": "2" } }
+  ],
+  "access": {
+    "GET /v1/notes/:id": "user",
+    "GET /v2/notes/:id": "user"
+  }
+}
