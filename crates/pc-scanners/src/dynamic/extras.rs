@@ -24,6 +24,7 @@ const PATH: Meta = meta("path.traversal", "Path traversal");
 const XSS: Meta = meta("xss.reflected", "Reflected cross-site scripting");
 const SSRF: Meta = meta("ssrf.callback", "Server-side request forgery");
 const REDIRECT: Meta = meta("redirect.open", "Open redirect");
+const HEADER: Meta = meta("header.injection", "Header or cookie injection");
 
 pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
     let has_callback = r.ctx.target.callback_url().is_some();
@@ -41,6 +42,7 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
             "the sandbox has no callback listener for this target",
         ),
         (REDIRECT, true, ""),
+        (HEADER, true, ""),
     ] {
         r.begin(meta);
         let result = if base.inputs.is_empty() {
@@ -55,7 +57,8 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
                 "path.traversal" => path_traversal(r, base).await,
                 "xss.reflected" => reflected_xss(r, base).await,
                 "ssrf.callback" => ssrf(r, base).await,
-                _ => open_redirect(r, base).await,
+                "redirect.open" => open_redirect(r, base).await,
+                _ => header_injection(r, base).await,
             }
         };
         r.finish(result)?;
@@ -358,6 +361,56 @@ async fn open_redirect(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
             });
             return Ok(());
         }
+    }
+    Ok(())
+}
+
+/// A set-cookie delimiter that survived unescaped proves the value became
+/// part of the header's own syntax rather than staying inside one field --
+/// an attacker-chosen cookie attribute, however that header got built.
+async fn header_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
+    for input in &base.inputs {
+        let value = base.spec.value(input);
+        let marker = format!("pchdr{}", token());
+        let payload = format!("{value}; {marker}=1");
+        let reply = probe(r, base, base.spec.with(input, payload.clone())).await?;
+        let injected = format!("; {marker}=1");
+        let seen = reply
+            .response
+            .as_ref()
+            .map(|r| r.headers.values().any(|v| v.contains(&injected)))
+            .unwrap_or(false);
+        if !seen {
+            continue;
+        }
+        let again = probe(r, base, base.spec.with(input, payload)).await?;
+        let seen_again = again
+            .response
+            .as_ref()
+            .map(|r| r.headers.values().any(|v| v.contains(&injected)))
+            .unwrap_or(false);
+        if !seen_again {
+            continue;
+        }
+        r.report(Draft {
+            rule_id: HEADER.rule_id,
+            title: format!("Header injection in {} parameter `{}`", input.place(), input.name),
+            severity: Severity::Medium,
+            confidence: Confidence::High,
+            cwe: "CWE-113",
+            param: Some(input.name.clone()),
+            key: vec!["header".into(), input.key()],
+            description: format!(
+                "The `{}` value becomes part of a response header without encoding its delimiter: a `;` in it added an attribute of the caller's own choosing to the header, twice.",
+                input.name
+            ),
+            recommendation: "Encode the value (encodeURIComponent, or the cookie/header library's own escaping) before it becomes part of a header, and never let input name a header.".into(),
+            request: reply.request.clone(),
+            response: reply.response.clone(),
+            note: Some(format!("`{injected}` appeared as its own header attribute, repeated")),
+            highlights: vec![injected],
+        });
+        return Ok(());
     }
     Ok(())
 }

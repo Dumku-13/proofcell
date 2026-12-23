@@ -23,4 +23,12 @@ router.get("/greet", (req, res) => {
   res.send(`<h1>Hello ${name}</h1>`);
 });
 
+// The value is encoded before it ever becomes part of the header, so a
+// delimiter in it cannot add a cookie attribute of its own.
+router.get("/profile", (req, res) => {
+  const name = encodeURIComponent(String(req.query.name || "guest").slice(0, 50));
+  res.append("Set-Cookie", `display_name=${name}`);
+  res.type("text/plain").send(`hello ${name}`);
+});
+
 module.exports = router;
