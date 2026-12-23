@@ -41,7 +41,7 @@ export function EndpointList({ projectId }: { projectId: string }) {
   const plate = buildPlate(
     endpoints.data,
     (sessions.data ?? []).filter((s) => s.project_id === projectId),
-    project.data?.created_at,
+    project.data?.copied_at,
   );
   const wells = new Map(plate.rows.flatMap((row) => row.wells).map((well) => [well.endpoint.id, well]));
   const show = (next: "plate" | undefined) =>

@@ -20,7 +20,7 @@ export function Switcher({
   projectId: string;
   endpoints: Endpoint[];
   current: string;
-  copiedAt: string | undefined;
+  copiedAt: string | null | undefined;
 }) {
   const [q, setQ] = useState("");
   const sessions = useQuery({ ...sessionsQuery(), refetchInterval: 4000 });

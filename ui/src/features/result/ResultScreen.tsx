@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowClockwiseIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { enc } from "../../api/client";
-import { healthQuery, resultQuery, useStartSession } from "../../api/queries";
+import { projectQuery, healthQuery, resultQuery, useStartSession } from "../../api/queries";
 import type { SessionResult } from "../../api/types";
 import { RESULT_TABS } from "../../lib/resultTabs";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
@@ -48,12 +48,15 @@ function Result({ result }: { result: SessionResult }) {
   const { tab = "findings", finding } = useSearch({ from: "/runs/$sessionId/result" });
   const navigate = useNavigate({ from: "/runs/$sessionId/result" });
   const done = isFinal(session.status);
+  const project = useQuery(projectQuery(session.project_id));
   const outcomes = countOutcomes(checks);
   const violations = result.matrix?.cells.filter((c) => c.violation).length;
   const counts = { findings: findings.length, checks: checks.length, matrix: violations, changes: undefined, environment: undefined };
   const labels = { findings: "Findings", checks: "Checks", matrix: "Access", changes: "Changes", environment: "Sandbox" };
 
   const standIns = result.sandbox?.mocked ?? [];
+  const copiedAt = project.data?.copied_at;
+  const older = !!copiedAt && Date.parse(session.created_at) < Date.parse(copiedAt);
 
   return (
     <Screen
@@ -79,6 +82,11 @@ function Result({ result }: { result: SessionResult }) {
       {session.status === "cancelled" && (
         <p className="hatch mx-4 my-2 shrink-0 rounded-md border border-dashed border-medium px-3 py-2 text-sm text-medium">
           This run was cancelled. What follows is only what finished before that.
+        </p>
+      )}
+      {older && (
+        <p className="shrink-0 border-b border-line bg-raised px-4 py-2 text-sm">
+          The code has been copied again since this run, so it may no longer match what was tested.
         </p>
       )}
       {!done && (

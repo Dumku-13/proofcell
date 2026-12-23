@@ -45,7 +45,7 @@ export function OverviewScreen() {
   const plates = projects.data.map((project, i) => {
     const query = endpoints[i];
     const own = sessions.data.filter((s) => s.project_id === project.id);
-    return { project, query, plate: query?.data ? buildPlate(query.data, own, project.created_at) : null };
+    return { project, query, plate: query?.data ? buildPlate(query.data, own, project.copied_at) : null };
   });
   const loaded = plates.flatMap((p) => (p.plate ? [p.plate] : []));
 

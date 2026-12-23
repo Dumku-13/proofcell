@@ -55,7 +55,7 @@ export function EndpointScreen() {
     );
   }
   const switcher = (
-    <Switcher projectId={projectId} endpoints={endpoints.data} current={endpoint.id} copiedAt={project.data?.created_at} />
+    <Switcher projectId={projectId} endpoints={endpoints.data} current={endpoint.id} copiedAt={project.data?.copied_at} />
   );
   return (
     <div className="flex min-h-full flex-col xl:h-full xl:flex-row">

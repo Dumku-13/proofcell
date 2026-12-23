@@ -41,7 +41,7 @@ export function ProjectsScreen() {
                     </span>
                   </span>
                   <span className="block truncate font-mono text-xs text-ink-3">{project.source_path}</span>
-                  {list && own && <span className="block text-sm text-ink-2">{coverage(buildPlate(list, own, project.created_at))}</span>}
+                  {list && own && <span className="block text-sm text-ink-2">{coverage(buildPlate(list, own, project.copied_at))}</span>}
                 </Link>
               </li>
             );

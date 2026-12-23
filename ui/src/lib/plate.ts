@@ -89,8 +89,8 @@ function wellOf(endpoint: Endpoint, runs: Session[], copiedAt: number): Well {
   };
 }
 
-/** `copiedAt` is when the project's code was last copied; runs before it tested older code. */
-export function buildPlate(endpoints: Endpoint[], sessions: Session[], copiedAt?: string): Plate {
+/** `copiedAt` is `Project.copied_at`; runs before it tested older code. Unknown marks nothing. */
+export function buildPlate(endpoints: Endpoint[], sessions: Session[], copiedAt?: string | null): Plate {
   const runs = new Map<string, Session[]>();
   for (const session of sessions) {
     const list = runs.get(session.endpoint_id);

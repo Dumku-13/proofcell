@@ -132,6 +132,7 @@ function addProject(source, name) {
     source_path: source,
     workspace_path: `${source} (mock copy)`,
     created_at: now(),
+    copied_at: now(),
     endpoint_count: ENDPOINTS.length, notes: [],
   };
   db.projects.set(project.id, project);
@@ -847,7 +848,7 @@ async function route(method, url, body) {
       audit(`remove project ${p.name}`);
       return null;
     }
-    if (sub === "sync" && method === "POST") return (db.checked.delete(p.id), p);
+    if (sub === "sync" && method === "POST") return (db.checked.delete(p.id), (p.copied_at = now()), p);
     if (sub === "sbom") return sbom(await dependencies(p));
     if (sub === "dependencies" && !parts[3] && method === "GET") return dependencies(p);
     if (sub === "dependencies" && parts[3] === "check" && method === "POST") {
@@ -869,7 +870,7 @@ async function route(method, url, body) {
     if (sub === "config") return config(p);
     if (sub === "settings") {
       if (method === "PUT") return saveSettings(p, body.text);
-      if (method === "DELETE") return (db.settings.delete(p.id), audit(`drop saved settings of ${p.name}`), p);
+      if (method === "DELETE") return (db.settings.delete(p.id), (p.copied_at = now()), audit(`drop saved settings of ${p.name}`), p);
       return { text: db.settings.get(p.id) ?? (await ownSettings(p)), saved: db.settings.has(p.id) };
     }
     if (sub === "endpoints") return ENDPOINTS;

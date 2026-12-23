@@ -44,7 +44,7 @@ export function ProjectScreen() {
       meta={
         <>
           <span className="font-mono [overflow-wrap:anywhere]">{project.data.source_path}</span>
-          <span className="block">Imported {formatDateTime(project.data.created_at)}. The original is never changed.</span>
+          <span className="block">{project.data.copied_at ? "Copied" : "Imported"} {formatDateTime(project.data.copied_at ?? project.data.created_at)}. The original is never changed.</span>
         </>
       }
       actions={
