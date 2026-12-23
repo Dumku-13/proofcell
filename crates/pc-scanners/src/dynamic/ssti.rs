@@ -26,7 +26,7 @@ fn computed_product() -> (u32, u32, u64) {
 
 pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
     if base.inputs.is_empty() {
-        r.skip(META, "the endpoint has no input that analysis could find");
+        r.skip(META, base.no_input_reason());
         return Ok(());
     }
     r.begin(META);

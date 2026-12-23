@@ -461,3 +461,28 @@ fn a_utf16_config_file_is_skipped_not_garbled_into_a_false_pass() {
         scan.findings
     );
 }
+
+#[test]
+fn a_utf16_source_file_is_skipped_not_scanned_as_garbled_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.js"), "require('express')();").unwrap();
+    let text =
+        r#"app.get("/x", (req, res) => db.query("SELECT * FROM u WHERE y=" + req.query.q));"#;
+    let mut utf16 = vec![0xFFu8, 0xFE];
+    for unit in text.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(dir.path().join("routes.js"), &utf16).unwrap();
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    assert!(
+        scan.skipped
+            .iter()
+            .any(|(f, reason)| f == "routes.js" && reason.contains("UTF-16")),
+        "expected routes.js to be reported as skipped: {:?}",
+        scan.skipped
+    );
+    assert!(
+        !scan.files_read.contains(&"routes.js".to_owned()),
+        "a UTF-16 file must not also be listed as read"
+    );
+}

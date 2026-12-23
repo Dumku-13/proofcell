@@ -450,6 +450,10 @@ pub(crate) struct Baseline {
     pub identity: Option<Role>,
     pub reply: Reply,
     pub inputs: Vec<Input>,
+    /// Analysis found an input, but it was this identity's own sign-in
+    /// header, left out of `inputs` -- never a fuzzable input (see
+    /// `establish`). Changes which "nothing to test" reason a check reports.
+    pub only_credential_input: bool,
     /// Some identity got a successful answer.
     pub ok: bool,
     /// Two identical requests gave the same answer.
@@ -465,6 +469,15 @@ impl Baseline {
                 self.reply.status()
             )
         })
+    }
+
+    /// Why there is no input to test, when `inputs` is empty.
+    pub fn no_input_reason(&self) -> &'static str {
+        if self.only_credential_input {
+            "the only input is the sign-in header"
+        } else {
+            "the endpoint has no input that analysis could find"
+        }
     }
 }
 
@@ -492,7 +505,27 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         .get(&endpoint.id)
         .cloned()
         .unwrap_or_default();
-    let inputs = inputs(endpoint, &sample);
+    // Never a fuzzable input for the generic checks: a header carrying this
+    // identity's own credential (detected as a request-reading param when
+    // the handler's own auth middleware reads it, `authorization` on
+    // /admin/stats here) would have its real value overwritten by every
+    // probe, breaking authentication for that request regardless of which
+    // identity `base.identity` is -- every check iterating `base.inputs`
+    // would then see nothing but refusals and end up "ran, but no test
+    // request reached the handler" instead of a clean skip or a real
+    // answer. auth.invalid-credentials already tests this channel on
+    // purpose, with its own, deliberate tampering.
+    let credential_names = credential_headers(config);
+    let all_inputs = inputs(endpoint, &sample);
+    let inputs: Vec<Input> = all_inputs
+        .iter()
+        .filter(|input| {
+            input.location != ParamLocation::Header
+                || !credential_names.contains(&input.name.to_ascii_lowercase())
+        })
+        .cloned()
+        .collect();
+    let only_credential_input = inputs.is_empty() && !all_inputs.is_empty();
 
     r.begin(Meta {
         rule_id: "baseline",
@@ -546,6 +579,7 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         identity,
         reply,
         inputs,
+        only_credential_input,
         ok,
         stable,
     })

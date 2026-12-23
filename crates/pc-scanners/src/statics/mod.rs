@@ -314,48 +314,111 @@ pub struct StaticScan {
     pub skipped: Vec<(String, String)>,
 }
 
-/// Sets `Finding.endpoint_id` where this analysis can actually tell which
-/// route a finding's handler belongs to: the nearest route registration at
-/// or before the finding's own line, in the same file. A file with no
-/// route registered at all (a shared helper such as `db.js`) leaves every
-/// finding in it with no endpoint, as does a route-analysis failure --
-/// `endpoint_id` stays `None` whenever this is not sure, rather than
-/// guessing. The server already drops a finding that names a different
-/// endpoint than the one being tested, so a wrong guess here would hide a
-/// real finding, not merely mislabel it.
-///
-/// Known limit: this has no handler span from `pc_analyzer`, only each
-/// route's own registration line, so "nearest preceding registration" is
-/// an approximation of "which handler the finding's line is inside", not
-/// the thing itself. It is exact for the common shape every fixture here
-/// uses (one handler's body between its own registration and the next
-/// one's), but a helper function defined between two registrations and
-/// called from a *later* one, not the nearer one, would be attributed to
-/// the wrong route. Fixing that needs `pc_analyzer` to expose where a
-/// handler (or a traced call chain into a shared helper) actually starts
-/// and ends, not just where it is registered.
-fn attribute_routes(root: &Path, findings: &mut [Finding]) {
+/// The known HTTP-verb-like method names a route can be registered under,
+/// matching `pc_analyzer`'s own `METHODS` (plus `use`, which never becomes
+/// an `Endpoint`, so it needs no span here -- middleware's own body never
+/// matches any endpoint's span, which already keeps a finding inside it
+/// unattributed).
+const ROUTE_METHODS: [&str; 8] = [
+    "get", "post", "put", "delete", "patch", "options", "head", "all",
+];
+
+/// One `X.verb(...)` registration call found in the syntax tree: `line` is
+/// the verb token's own start line -- `router.route(p).get(h)` reports the
+/// line of `get`, not of `route`, the same convention `pc_analyzer` itself
+/// uses for `Endpoint.line` -- and `span` is the call's *arguments* alone
+/// (`(h)`, not `router.route(p).get(h)`), so a chained
+/// `.route(p).get(h1).post(h2)` gives GET and POST non-overlapping spans,
+/// instead of POST's naive span (which starts at `router`) swallowing
+/// GET's handler too.
+struct Registration {
+    method: String,
+    line: u32,
+    span: (u32, u32),
+}
+
+fn find_registrations(file: &SourceFile) -> Vec<Registration> {
+    let mut found = Vec::new();
+    pc_js::walk(file.root(), &mut |node| {
+        if node.kind() != "call_expression" {
+            return;
+        }
+        let Some(function) = node.child_by_field_name("function") else {
+            return;
+        };
+        let Some(property) = function.child_by_field_name("property") else {
+            return;
+        };
+        let method = file.text(property).to_ascii_lowercase();
+        if !ROUTE_METHODS.contains(&method.as_str()) {
+            return;
+        }
+        let Some(arguments) = node.child_by_field_name("arguments") else {
+            return;
+        };
+        found.push(Registration {
+            method,
+            line: file.line(property),
+            span: (
+                file.line(arguments),
+                arguments.end_position().row as u32 + 1,
+            ),
+        });
+    });
+    found
+}
+
+/// Sets `Finding.endpoint_id` only when its line is known to lie inside
+/// that specific route's own registration call -- never a guess from
+/// "the nearest route registered before it", which a helper function
+/// defined between two routes and called from the *later* one, not the
+/// nearer one, would get wrong, hiding the finding from the route that
+/// really has it (the server drops a finding that names a different
+/// endpoint than the one being tested). A file with no route registered
+/// at all (a shared helper such as `db.js`), a registration this syntax
+/// walk could not resolve to a span, or two registrations whose spans
+/// both cover the line (two verbs sharing one line, the same handler
+/// registered under two routes) all leave `endpoint_id` as `None`.
+fn attribute_routes(files: &[SourceFile], root: &Path, findings: &mut [Finding]) {
     let Ok(endpoints) = pc_analyzer::list_endpoints(root) else {
         return;
     };
-    // Per file, route registration lines in descending order, so the first
-    // one at or before a finding's line is its nearest enclosing route --
-    // `None` when more than one distinct endpoint registers on that exact
-    // line (an array of routes built in one expression, say), since there
-    // is then no single right answer and guessing one could hide the
-    // finding from whichever endpoint it was not attributed to: the server
-    // only shows a finding under the endpoint it names.
-    let mut by_file: HashMap<&str, Vec<(u32, Option<&str>)>> = HashMap::new();
-    for endpoint in &endpoints {
-        let lines = by_file.entry(endpoint.file.as_str()).or_default();
-        match lines.iter_mut().find(|(line, _)| *line == endpoint.line) {
-            Some((_, slot)) if *slot != Some(endpoint.id.as_str()) => *slot = None,
-            Some(_) => {}
-            None => lines.push((endpoint.line, Some(endpoint.id.as_str()))),
+    if endpoints.is_empty() {
+        return;
+    }
+    // Every registration call this syntax walk found, per file, keyed by
+    // (method, line) the same way `pc_analyzer` itself identifies one --
+    // `None` once a second call lands on the same key, since there is then
+    // no single span to trust for it.
+    // (file) -> (method, line) -> that registration's own span, or None once
+    // a second one lands on the same key.
+    type Span = (u32, u32);
+    type ByKey = HashMap<(String, u32), Option<Span>>;
+    let mut by_file: HashMap<&str, ByKey> = HashMap::new();
+    for file in files {
+        if !endpoints.iter().any(|e| e.file == file.path) {
+            continue;
+        }
+        let registrations = by_file.entry(file.path.as_str()).or_default();
+        for found in find_registrations(file) {
+            let key = (found.method, found.line);
+            registrations
+                .entry(key)
+                .and_modify(|span| *span = None)
+                .or_insert(Some(found.span));
         }
     }
-    for lines in by_file.values_mut() {
-        lines.sort_by_key(|(line, _)| std::cmp::Reverse(*line));
+    // Each endpoint's own span, resolved through that map -- `None` when
+    // this walk never found a matching, unambiguous registration for it.
+    let mut spans: Vec<(&str, &str, (u32, u32))> = Vec::new();
+    for endpoint in &endpoints {
+        let key = (endpoint.method.to_ascii_lowercase(), endpoint.line);
+        if let Some(Some(span)) = by_file
+            .get(endpoint.file.as_str())
+            .and_then(|r| r.get(&key))
+        {
+            spans.push((endpoint.file.as_str(), endpoint.id.as_str(), *span));
+        }
     }
     for found in findings.iter_mut() {
         if found.endpoint_id.is_some() {
@@ -364,10 +427,10 @@ fn attribute_routes(root: &Path, findings: &mut [Finding]) {
         let (Some(file), Some(line)) = (found.file.as_deref(), found.line) else {
             continue;
         };
-        let Some(routes) = by_file.get(file) else {
-            continue;
-        };
-        if let Some((_, Some(id))) = routes.iter().find(|(route_line, _)| *route_line <= line) {
+        let mut matches = spans
+            .iter()
+            .filter(|(f, _, (start, end))| *f == file && *start <= line && line <= *end);
+        if let (Some((_, id, _)), None) = (matches.next(), matches.next()) {
             found.endpoint_id = Some((*id).to_owned());
         }
     }
@@ -376,8 +439,16 @@ fn attribute_routes(root: &Path, findings: &mut [Finding]) {
 /// Reads a source file as text even when it is not valid UTF-8, instead of
 /// dropping it: a scan that silently skips a file must never read as having
 /// passed it.
-fn read_lossy(root: &Path, path: &str) -> std::io::Result<String> {
-    let bytes = std::fs::read(root.join(path))?;
+/// `Err` names why this source file was not read: an I/O error, or (the same
+/// check `read_other` uses) that it looks like UTF-16, which decoding
+/// lossily as UTF-8 regardless would turn into replacement characters --
+/// hiding whatever it actually contains behind a scan that reads as having
+/// checked it and found nothing.
+fn read_lossy(root: &Path, path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(root.join(path)).map_err(|e| format!("could not read it: {e}"))?;
+    if looks_like_utf16(&bytes) {
+        return Err("it looks like UTF-16, not UTF-8".into());
+    }
     Ok(match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
@@ -408,8 +479,8 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
     for path in pc_js::source_files(root) {
         let source = match read_lossy(root, &path) {
             Ok(source) => source,
-            Err(e) => {
-                skipped.push((path, format!("could not read it: {e}")));
+            Err(reason) => {
+                skipped.push((path, reason));
                 continue;
             }
         };
@@ -527,7 +598,7 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
         out.push(found);
     }
 
-    attribute_routes(root, &mut out);
+    attribute_routes(&files, root, &mut out);
 
     out.sort_by(|a, b| {
         b.severity

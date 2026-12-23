@@ -144,8 +144,17 @@ async fn another_users_order() {
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn admin_route_without_a_role_check() {
+    // requireAuth reads the sign-in header itself, so the analyzer reports
+    // it as this endpoint's only input -- matching that here is what makes
+    // this test exercise the credential-header exclusion in `establish`.
     twins(
-        endpoint("GET", "/admin/stats", "server.js", &["requireAuth"], &[]),
+        endpoint(
+            "GET",
+            "/admin/stats",
+            "server.js",
+            &["requireAuth"],
+            &["header:authorization"],
+        ),
         &["authz.role-bypass"],
     )
     .await;
