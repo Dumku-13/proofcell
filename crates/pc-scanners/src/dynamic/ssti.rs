@@ -25,13 +25,12 @@ fn computed_product() -> (u32, u32, u64) {
 }
 
 pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
+    if base.inputs.is_empty() {
+        r.skip(META, "the endpoint has no input that analysis could find");
+        return Ok(());
+    }
     r.begin(META);
-    let result = if base.inputs.is_empty() {
-        r.inconclusive("the endpoint has no input that analysis could find");
-        Ok(())
-    } else {
-        template_injection(r, base).await
-    };
+    let result = template_injection(r, base).await;
     r.finish(result)
 }
 
@@ -73,7 +72,7 @@ async fn template_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), S
             recommendation: "Never put request input into the template text itself. Pass it only as data to a fixed, pre-written template.".into(),
             request: reply.request.clone(),
             response: reply.response.clone(),
-            note: Some("computed result appeared where only the unevaluated expression was sent, repeated".into()),
+            note: Some("Computed result appeared where only the unevaluated expression was sent, repeated".into()),
             highlights: vec![proof],
         });
         return Ok(());

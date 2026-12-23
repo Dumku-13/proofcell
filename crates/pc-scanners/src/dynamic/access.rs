@@ -13,22 +13,22 @@ use std::collections::BTreeMap;
 
 const NO_AUTH: Meta = Meta {
     rule_id: "auth.missing",
-    title: "Protected endpoint answers without credentials",
+    title: "Access without credentials",
     suite: Suite::Authentication,
 };
 const BAD_CREDENTIALS: Meta = Meta {
     rule_id: "auth.invalid-credentials",
-    title: "Invalid credentials are accepted",
+    title: "Invalid credentials",
     suite: Suite::Authentication,
 };
 const IDOR: Meta = Meta {
     rule_id: "authz.idor",
-    title: "One user can reach another user's resource",
+    title: "Another user's resource",
     suite: Suite::Authorization,
 };
 const ROLE: Meta = Meta {
     rule_id: "authz.role-bypass",
-    title: "A lower role can use a restricted endpoint",
+    title: "Role restriction",
     suite: Suite::Authorization,
 };
 
@@ -208,16 +208,22 @@ async fn authentication(
     }
     r.finish(Ok(()))?;
 
-    r.begin(BAD_CREDENTIALS);
     if open {
         // Same root cause as above: there is no check to get past.
-        r.finish(Ok(()))?;
         r.skip(
             BAD_CREDENTIALS,
             "no credentials are needed at all, reported by auth.missing",
         );
         return Ok(open);
     }
+    if credentials(r, base).is_empty() {
+        r.skip(
+            BAD_CREDENTIALS,
+            "no identity with credentials is configured in proofcell.json",
+        );
+        return Ok(open);
+    }
+    r.begin(BAD_CREDENTIALS);
     let result = invalid_credentials(r, base).await;
     r.finish(result)?;
     Ok(open)
@@ -267,10 +273,6 @@ async fn invalid_credentials(r: &mut Runner<'_>, base: &Baseline) -> Result<(), 
         return Ok(());
     }
     let real = credentials(r, base);
-    if real.is_empty() {
-        r.inconclusive("no identity with credentials is configured in proofcell.json");
-        return Ok(());
-    }
     r.mark_exercised();
     type Forger = fn(&str) -> String;
     let forgeries: [(&str, Forger); 3] = [

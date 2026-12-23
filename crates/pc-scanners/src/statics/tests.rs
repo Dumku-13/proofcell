@@ -114,27 +114,20 @@ fn code_and_require() {
     );
     quiet(r#"const r = new RegExp(req.query.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));"#);
     quiet(r#"JSON.parse(req.body.text);"#);
-    // Object.keys() returns property *names*, which come from the object's
-    // own literal structure here, not from its (tainted) values: passing
-    // them as parameter names to `new Function` is not what makes that
-    // call dangerous, and must not be reported as though it were.
-    quiet(
+    // Object.keys()/values() conservatively carry the object's own taint,
+    // deliberately: see the long comment on this in calls.rs. A fixture
+    // that builds new Function's parameter names this way (templates.js)
+    // is given a genuinely different, safe renderer instead of asking the
+    // taint engine to tell this case apart from a spread of req.body.
+    found(
         r#"const data = { name: req.query.name };
         const fn = new Function(...Object.keys(data), "return 1;");
         fn(...Object.values(data));"#,
+        "static.code-injection",
     );
-    // Object.keys(req.body) directly -- not an object literal at all --
-    // must still carry taint: the *keys* are then the caller's own choice.
     found(
         r#"db.query(Object.keys(req.body).join(","));"#,
         "static.sqli",
-    );
-    // The same safe case, but the object literal is passed through a
-    // parameter rather than written inline at the Object.keys() call site
-    // -- the actual shape this was found from, in the templates.js fixture.
-    quiet(
-        r#"function run(data) { new Function(...Object.keys(data), "return 1;"); }
-        run({ name: req.query.name });"#,
     );
 }
 
@@ -438,5 +431,33 @@ fn an_oversized_config_file_is_skipped_with_a_reason_not_silently_dropped() {
             .any(|(f, reason)| f == "huge.json" && reason.contains("512")),
         "expected huge.json to be reported as skipped: {:?}",
         scan.skipped
+    );
+}
+
+#[test]
+fn a_utf16_config_file_is_skipped_not_garbled_into_a_false_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.js"), "require('express')();").unwrap();
+    // UTF-16LE with a BOM: plain ASCII-looking JSON, but every other byte is 0.
+    let text = r#"{"token":"sk_live_51FixtureOnlyNotARealKey9Qx7"}"#;
+    let mut utf16 = vec![0xFFu8, 0xFE];
+    for unit in text.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(dir.path().join("config.json"), &utf16).unwrap();
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    assert!(
+        scan.skipped
+            .iter()
+            .any(|(f, reason)| f == "config.json" && reason.contains("UTF-16")),
+        "expected config.json to be reported as skipped: {:?}",
+        scan.skipped
+    );
+    assert!(
+        scan.findings
+            .iter()
+            .all(|f| f.file.as_deref() != Some("config.json")),
+        "a garbled decode must not quietly pass either: {:?}",
+        scan.findings
     );
 }
