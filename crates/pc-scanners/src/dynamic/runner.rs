@@ -246,7 +246,8 @@ impl<'a> Runner<'a> {
             self.inconclusive(format!("a payload in {input} got no answer from the app"));
         }
         if let Some(c) = &mut self.current {
-            if silent || reply.status() == 401 {
+            // The same answers `send` does not count as reaching the handler.
+            if silent || matches!(reply.status(), 401 | 403) {
                 c.unanswered.insert(input.clone());
             }
             c.probed.insert(input);
@@ -558,7 +559,7 @@ impl<'a> Runner<'a> {
             fingerprint,
             description: draft.description,
             evidence: Evidence {
-                highlights: Vec::new(),
+                highlights: draft.highlights,
                 request: Some(draft.request),
                 response,
                 trace: Vec::new(),

@@ -129,6 +129,8 @@ async function everythingFixed() {
     const endpoints = ["GET /users/search", "GET /debug"];
     const before = {};
     for (const e of endpoints) before[e] = await run(e);
+    const marked = (await api("GET", `/findings?session=${before["GET /debug"].id}`)).find((f) => f.rule_id === "canary.leak");
+    check(marked?.evidence.highlights?.length > 0 && marked.evidence.response.body.includes(marked.evidence.highlights[0]), "the evidence marks the proof inside the response");
     use("fixed-express");
     await api("POST", `/projects/${project.id}/sync`);
     for (const e of endpoints) {
