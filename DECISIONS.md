@@ -30,3 +30,4 @@
 | A redirect check must also refuse backslashes | Express 5.3 sends `/\host` as it is and browsers go to `host`. The source scan and the fixed sample app used to accept a check for `//` alone |
 | Installed packages are an image of their own, named after their content | The same packages are installed once, also after a project is deleted, synced or imported again. Without a lockfile the versions stay those of the first install |
 | The server keeps the last project it analysed in memory | Reading a large project takes seconds and was repeated for every endpoint. One at a time: Juice Shop takes about 120 MB. Dropped when the copy is replaced or deleted |
+| An uploaded file is an input of its own kind, `file`, whose value is the name the client gives it | The name is what upload flaws are about, and every existing check works on it. The content is one line of text; checks that need JSON are skipped, with the reason |

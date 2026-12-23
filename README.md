@@ -42,6 +42,8 @@ packages is a separate build step that does use the network, with install script
 An optional `proofcell.json` in the project root makes tests sharper: identities for the
 authorization matrix, which role may reach what, and example requests. See
 [fixtures/vuln-express/proofcell.json](fixtures/vuln-express/proofcell.json). Use fake values only.
+For an upload, name the file under `samples` like any other body field, for example `"photo": "cat.png"`; its type
+follows the ending.
 
 The same settings can be kept in Proofcell itself, so that the project needs no extra file. They then take the
 place of the project's own `proofcell.json`, also after copying the project again, until you give them up.

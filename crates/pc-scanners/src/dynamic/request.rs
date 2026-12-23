@@ -32,6 +32,7 @@ impl Input {
             ParamLocation::Body => "body",
             ParamLocation::Header => "header",
             ParamLocation::Cookie => "cookie",
+            ParamLocation::File => "file",
         }
     }
 
@@ -50,6 +51,8 @@ pub(crate) struct Spec {
     pub headers: BTreeMap<String, String>,
     pub cookies: BTreeMap<String, String>,
     pub body: Option<Value>,
+    /// The name of the file in each upload field. The endpoint then gets a form, not JSON.
+    pub files: Option<BTreeMap<String, String>>,
     /// Sent instead of `body`, with this content type.
     pub raw_body: Option<(String, String)>,
     /// Key of the input that was replaced or left out last.
@@ -161,7 +164,55 @@ fn text_of(value: &Value) -> String {
     }
 }
 
+const BOUNDARY: &str = "----proofcell-form-7d1f0c52";
+/// The name of an uploaded file where the sample gives none.
+const FILE_NAME: &str = "test.txt";
+
+/// A form as a browser sends it. The files hold a line of text; their type follows their name.
+fn multipart(fields: Option<&Value>, files: &BTreeMap<String, String>) -> String {
+    let quoted = |name: &str| {
+        name.replace('"', "%22")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A")
+    };
+    let mut form = String::new();
+    let fields = fields.and_then(Value::as_object).into_iter().flatten();
+    for (name, value) in fields {
+        form.push_str(&format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
+            quoted(name),
+            text_of(value)
+        ));
+    }
+    for (name, file) in files {
+        let extension = file.rsplit('.').next().unwrap_or_default();
+        let kind = match extension.to_ascii_lowercase().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            "pdf" => "application/pdf",
+            "json" => "application/json",
+            "xml" => "application/xml",
+            "csv" => "text/csv",
+            _ => "text/plain",
+        };
+        form.push_str(&format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {kind}\r\n\r\nproofcell test file\n\r\n",
+            quoted(name),
+            quoted(file)
+        ));
+    }
+    form.push_str(&format!("--{BOUNDARY}--\r\n"));
+    form
+}
+
 impl Spec {
+    /// Whether the endpoint gets an upload form, so that JSON would say nothing about it.
+    pub fn is_form(&self) -> bool {
+        self.files.is_some()
+    }
+
     pub fn method(&self) -> &str {
         &self.method
     }
@@ -187,6 +238,11 @@ impl Spec {
             headers.insert("cookie".into(), cookies.join("; "));
         }
         let body = match (&self.raw_body, &self.body) {
+            (None, fields) if let Some(files) = &self.files => {
+                let kind = format!("multipart/form-data; boundary={BOUNDARY}");
+                headers.insert("content-type".into(), kind);
+                Some(multipart(fields.as_ref(), files))
+            }
             (Some((kind, text)), _) => {
                 headers.insert("content-type".into(), kind.clone());
                 Some(text.clone())
@@ -223,6 +279,11 @@ impl Spec {
                 .map(text_of),
             ParamLocation::Header => self.headers.get(&input.name.to_ascii_lowercase()).cloned(),
             ParamLocation::Cookie => self.cookies.get(&input.name).cloned(),
+            ParamLocation::File => self
+                .files
+                .as_ref()
+                .and_then(|f| f.get(&input.name))
+                .cloned(),
         }
         .unwrap_or_else(|| guess(&input.name))
     }
@@ -251,6 +312,10 @@ impl Spec {
             ParamLocation::Cookie => {
                 spec.cookies.insert(input.name.clone(), text_of(&value));
             }
+            ParamLocation::File => {
+                let files = spec.files.get_or_insert_default();
+                files.insert(input.name.clone(), text_of(&value));
+            }
         }
         spec
     }
@@ -272,6 +337,11 @@ impl Spec {
             }
             ParamLocation::Cookie => {
                 spec.cookies.remove(&input.name);
+            }
+            ParamLocation::File => {
+                if let Some(files) = &mut spec.files {
+                    files.remove(&input.name);
+                }
             }
         }
         spec
@@ -434,7 +504,11 @@ pub(crate) fn inputs(endpoint: &Endpoint, sample: &Sample) -> Vec<Input> {
         add(name, ParamLocation::Query);
     }
     if let Some(Value::Object(map)) = &sample.body {
-        for name in map.keys() {
+        let is_file = |name: &str| {
+            let mut params = endpoint.params.iter();
+            params.any(|p| p.location == ParamLocation::File && p.name == name)
+        };
+        for name in map.keys().filter(|name| !is_file(name)) {
             add(name, ParamLocation::Body);
         }
     }
@@ -496,6 +570,16 @@ pub(crate) fn spec_for(
             }
             ParamLocation::Cookie => {
                 spec.cookies.insert(input.name.clone(), guess(&input.name));
+            }
+            // The sample names a file like any other field of the body.
+            ParamLocation::File => {
+                let mut given = None;
+                if let Some(Value::Object(fields)) = &mut spec.body {
+                    given = fields.remove(&input.name);
+                }
+                let name = given.map_or_else(|| FILE_NAME.to_owned(), |name| text_of(&name));
+                let files = spec.files.get_or_insert_default();
+                files.insert(input.name, name);
             }
             ParamLocation::Path => {}
         }
@@ -751,6 +835,72 @@ mod tests {
             .map(|i| i.name)
             .collect();
         assert_eq!(names, ["email", "origin", "x-shop"]);
+    }
+
+    #[test]
+    fn an_upload_is_sent_as_a_form_and_its_file_name_is_an_input() {
+        let param = |name: &str, location| pc_core::Param {
+            name: name.into(),
+            location,
+            file: "server.js".into(),
+            line: 1,
+        };
+        let endpoint = Endpoint {
+            id: "POST /upload".into(),
+            method: "POST".into(),
+            path: "/upload".into(),
+            file: "server.js".into(),
+            line: 1,
+            handler: None,
+            handler_file: None,
+            handler_line: None,
+            middlewares: vec![],
+            params: vec![
+                param("photo", ParamLocation::File),
+                param("title", ParamLocation::Body),
+            ],
+        };
+        let mut config = ProjectConfig::default();
+        let spec = spec_for(&endpoint, &config, None);
+        let sent = spec.build();
+        let boundary = sent.headers["content-type"]
+            .strip_prefix("multipart/form-data; boundary=")
+            .unwrap();
+        let form = sent.body.unwrap();
+        assert_eq!(form.matches(&format!("--{boundary}\r\n")).count(), 2);
+        assert!(form.ends_with(&format!("\r\n--{boundary}--\r\n")));
+        assert!(form.contains("name=\"title\"\r\n\r\ntest\r\n"));
+        assert!(form.contains("name=\"photo\"; filename=\"test.txt\"\r\nContent-Type: text/plain"));
+
+        // The name is what a check changes, and cannot break out of its place.
+        let photo = Input {
+            name: "photo".into(),
+            location: ParamLocation::File,
+        };
+        assert_eq!(
+            (spec.value(&photo), photo.key()),
+            ("test.txt".into(), "file:photo".into())
+        );
+        let changed = spec.with(&photo, "a\"\r\nb.svg").build().body.unwrap();
+        assert!(changed.contains("filename=\"a%22%0D%0Ab.svg\"\r\nContent-Type: image/svg+xml"));
+        // Without the file it is still a form.
+        let left_out = spec.without(&photo);
+        assert!(left_out.is_form());
+        assert!(!left_out.build().body.unwrap().contains("photo"));
+
+        // A sample names the file among the fields.
+        let body = serde_json::json!({ "photo": "cat.png", "title": "Cat" });
+        let sample = Sample {
+            body: Some(body),
+            ..Sample::default()
+        };
+        let names: Vec<_> = inputs(&endpoint, &sample).iter().map(Input::key).collect();
+        assert_eq!(names, ["file:photo", "body:title"]);
+        config.samples.insert(endpoint.id.clone(), sample);
+        let form = spec_for(&endpoint, &config, None).build().body.unwrap();
+        assert!(form.contains("filename=\"cat.png\"\r\nContent-Type: image/png"));
+        assert!(form.contains("name=\"title\"\r\n\r\nCat\r\n"));
+        assert_eq!(form.matches("name=\"photo\"").count(), 1);
     }
 
     #[test]

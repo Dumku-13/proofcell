@@ -39,6 +39,10 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
             r.skip(meta, "this method has no body to send one in");
             continue;
         }
+        if needs_body && base.spec.is_form() {
+            r.skip(meta, "the endpoint takes an upload form, not JSON");
+            continue;
+        }
         r.begin(meta);
         let result = match meta.rule_id {
             "validation.stack-trace" => stack_trace_leak(r, base).await,
