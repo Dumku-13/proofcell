@@ -4,7 +4,7 @@ import { matchesExchange } from "../features/run/exchangeFilter";
 import { countOutcomes, sortChecks } from "./checks";
 import { filterEndpoints, filterFindings, filterSessions, severityList } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
-import { layoutGraph } from "./graph";
+import { bigFolders, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup } from "./graph";
 import { toGrid } from "./matrix";
 import { phases } from "./phases";
 import { proofNeedles, segments } from "./proof";
@@ -289,5 +289,96 @@ describe("error headline", () => {
     const text = "app stopped while starting (exit code 1):\n/app/server.js:4\nthrow new Error(1);\n^\n\nError: cannot start\n    at x";
     expect(errorHeadline(text)).toBe("app stopped while starting (exit code 1): Error: cannot start");
     expect(errorHeadline("Docker is not running")).toBe("Docker is not running");
+  });
+
+  it("skips the lines that only say where, and completes a line that announces", () => {
+    expect(errorHeadline("node:internal/loader:1228\n  throw err;\n  ^\n\nError: no module\n    at x")).toBe("Error: no module");
+    expect(errorHeadline("the app stopped with exit code 1 while handling this request:\nout of memory")).toBe(
+      "the app stopped with exit code 1 while handling this request: out of memory",
+    );
+    expect(errorHeadline("    at only\n    at frames")).toBe("at only");
+  });
+});
+
+describe("dependency map", () => {
+  type Spec = { used?: boolean; status?: "real" | "mocked" | "missing"; file?: string | null };
+  const node = (id: string, { used, status = "real", file = id }: Spec = {}) => ({
+    id,
+    kind: "file" as const,
+    label: id,
+    status,
+    file,
+    note: null,
+    ...(used === undefined ? {} : { used_by_endpoint: used }),
+  });
+  const edge = (from: string, to: string, kind = "imports") => ({ from, to, kind });
+
+  it("leaves out what only loads at start, and nothing when that is not said", () => {
+    const plain = { nodes: [node("a"), node("b")], edges: [edge("a", "b")] };
+    expect(withoutStartup(plain)).toBe(plain);
+    expect(startupOnly(node("x", { used: false, status: "mocked" }))).toBe(true);
+    // A missing one can be what stops the app from starting.
+    expect(startupOnly(node("x", { used: false, status: "missing" }))).toBe(false);
+  });
+
+  it("keeps what is left attached through what is left out", () => {
+    const graph = withoutStartup({
+      nodes: [node("a", { used: true }), node("setup", { used: false }), node("deeper", { used: false }), node("b", { used: true })],
+      edges: [edge("a", "setup"), edge("setup", "deeper"), edge("deeper", "setup"), edge("deeper", "b")],
+    });
+    expect(graph.nodes.map((n) => n.id)).toEqual(["a", "b"]);
+    expect(graph.edges).toEqual([edge("a", "b", THROUGH)]);
+  });
+
+  it("closes a folder of more than eight files into one node, except the handler's file", () => {
+    const files = Array.from({ length: 10 }, (_, i) => node(`routes/${i}.js`, { status: i === 3 ? "mocked" : "real" }));
+    const few = Array.from({ length: 8 }, (_, i) => node(`lib/${i}.js`));
+    const graph = {
+      nodes: [node("e"), ...files, ...few, node("./gone", { status: "missing", file: null })],
+      edges: [edge("e", "routes/0.js", "handles"), edge("routes/0.js", "routes/1.js"), edge("e", "routes/2.js"), edge("routes/2.js", "lib/0.js")],
+    };
+    const folders = bigFolders(graph);
+    expect(folders.map((f) => [f.label, f.members.length, f.status])).toEqual([["routes/", 9, "mocked"]]);
+    const closed = collapseFolders(graph, folders, new Set());
+    expect(closed.nodes).toHaveLength(1 + 1 + 8 + 1 + 1);
+    expect(closed.edges).toEqual([
+      edge("e", "routes/0.js", "handles"),
+      edge("routes/0.js", "folder:routes"),
+      edge("e", "folder:routes"),
+      edge("folder:routes", "lib/0.js"),
+    ]);
+    expect(collapseFolders(graph, folders, new Set(["folder:routes"]))).toBe(graph);
+  });
+
+  it("draws a large graph as a compact grid with no line behind a box", () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `n${i}`);
+    const graph = {
+      nodes: [{ ...node("root", { file: null }), kind: "endpoint" as const }, ...ids.map((id) => node(id))],
+      // A star, chains further down, one line upwards and one along a row.
+      edges: [
+        ...ids.slice(0, 20).map((id) => edge("root", id)),
+        ...ids.slice(20).map((id, i) => edge(`n${i % 7}`, id)),
+        edge("n40", "n2"),
+        edge("n3", "n4"),
+      ],
+    };
+    const drawing = fitLayout(graph, 855);
+    expect(drawing.width).toBeLessThanOrEqual(800);
+    expect(drawing.height).toBeLessThanOrEqual(Math.ceil(61 / 4 + 3) * 80);
+    for (const { points } of drawing.edges) {
+      for (let i = 1; i < points.length; i += 1) {
+        const [a, b] = [points[i - 1], points[i]] as [{ x: number; y: number }, { x: number; y: number }];
+        const behind = drawing.nodes.filter(
+          (n) => Math.max(a.x, b.x) > n.x && Math.min(a.x, b.x) < n.x + NODE_WIDTH && Math.max(a.y, b.y) > n.y && Math.min(a.y, b.y) < n.y + NODE_HEIGHT,
+        );
+        expect(behind).toEqual([]);
+      }
+    }
+  });
+
+  it("opens a drawing that does not fit at its top", () => {
+    const drawing = { width: 900, height: 3000, nodes: [] };
+    expect(topView(drawing, { width: 1000, height: 600 })).toMatchObject({ y: 32, zoom: 1 });
+    expect(topView({ ...drawing, height: 400 }, { width: 1000, height: 600 })).toBeNull();
   });
 });

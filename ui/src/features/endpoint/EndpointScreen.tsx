@@ -8,7 +8,7 @@ import { Empty, ErrorNote, Loading, Page, PageHeader, Panel } from "../../compon
 import { SUITES } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
 import { FileView } from "../project/FileBrowser";
-import { DependencyMap, DependencyTable } from "./DependencyMap";
+import { DependencyView } from "./DependencyMap";
 
 export function EndpointScreen() {
   const { projectId } = useParams({ from: "/projects/$projectId/endpoint" });
@@ -104,10 +104,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
             ) : graph.isError ? (
               <ErrorNote className="m-3" error={graph.error} onRetry={() => void graph.refetch()} />
             ) : (
-              <>
-                <DependencyMap graph={graph.data} selected={node?.id ?? null} onSelect={select} />
-                <DependencyTable graph={graph.data} selected={node?.id ?? null} onSelect={select} />
-              </>
+              <DependencyView graph={graph.data} map selected={node?.id ?? null} onSelect={select} />
             )}
           </Panel>
           <Panel

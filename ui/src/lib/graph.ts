@@ -82,6 +82,8 @@ export function layoutGraph(graph: DependencyGraph, perRow = PER_ROW): { nodes: 
 function route(from: Point, to: Point, via: Point[], rows: number[]): Point[] {
   const half = NODE_HEIGHT / 2;
   const stub = 10;
+  // Two folders can import each other: that line runs upwards, along dagre's own route.
+  if (to.y < from.y) return [{ x: from.x, y: from.y - half }, ...via.slice(1, -1), { x: to.x, y: to.y + half }];
   const between = via.slice(1, -1).flatMap((p) => {
     const row = rows.find((y) => Math.abs(y - p.y) < half);
     if (row === undefined) return [p];
@@ -100,8 +102,83 @@ function route(from: Point, to: Point, via: Point[], rows: number[]): Point[] {
   ];
 }
 
+/** Above this many nodes a tree drawing gets too wide to read, and a grid is drawn. */
+const LARGE = 24;
+const COLUMN = NODE_WIDTH + 20;
+const ROW = NODE_HEIGHT + 32;
+const EDGE = 16;
+/** A grid takes as many columns as stay legible, without zooming out further than this. */
+const GRID_ZOOM = 0.85;
+
+/**
+ * Rows of equal columns, one group of rows for each step away from the endpoint. Lines
+ * run only in the gaps between rows and columns, so none passes behind a box.
+ */
+export function gridLayout(graph: DependencyGraph, columns: number): { nodes: Placed[]; edges: Routed[]; width: number; height: number } {
+  const known = new Set(graph.nodes.map((n) => n.id));
+  const edges = graph.edges.filter((e) => known.has(e.from) && known.has(e.to));
+  const children = new Map<string, string[]>();
+  for (const edge of edges) {
+    const list = children.get(edge.from);
+    if (list) list.push(edge.to);
+    else children.set(edge.from, [edge.to]);
+  }
+  const roots = graph.nodes.filter((n) => n.kind === "endpoint").map((n) => n.id);
+  const depth = new Map(roots.map((id) => [id, 0]));
+  const queue = [...roots];
+  for (let i = 0; i < queue.length; i += 1) {
+    const id = queue[i] as string;
+    for (const child of children.get(id) ?? []) {
+      if (depth.has(child)) continue;
+      depth.set(child, (depth.get(id) ?? 0) + 1);
+      queue.push(child);
+    }
+  }
+  const layers: GraphNode[][] = [];
+  const last = Math.max(0, ...depth.values()) + 1;
+  for (const node of [...graph.nodes].sort(byStatus)) (layers[depth.get(node.id) ?? last] ??= []).push(node);
+
+  const width = columns * COLUMN - (COLUMN - NODE_WIDTH) + 2 * EDGE;
+  const placed = new Map<string, Placed>();
+  let row = 0;
+  for (const layer of layers.filter(Boolean)) {
+    for (let at = 0; at < layer.length; at += columns) {
+      const line = layer.slice(at, at + columns);
+      const first = Math.floor((columns - line.length) / 2);
+      line.forEach((node, i) => {
+        // The endpoint has its row to itself and nothing runs past it: exactly in the middle.
+        const x = row === 0 && line.length === 1 ? (width - NODE_WIDTH) / 2 : EDGE + (first + i) * COLUMN;
+        placed.set(node.id, { node, x, y: EDGE + row * ROW });
+      });
+      row += 1;
+    }
+  }
+
+  const gap = (ROW - NODE_HEIGHT) / 2;
+  const route = (from: Placed, to: Placed): Point[] => {
+    const start = { x: from.x + NODE_WIDTH / 2, y: from.y + NODE_HEIGHT };
+    const end = { x: to.x + NODE_WIDTH / 2, y: to.y };
+    const below = start.y + gap;
+    const above = end.y - gap;
+    // Further than the next row, the line goes down (or up) the gap beside the target's column.
+    const beside = end.x + (end.x < start.x ? COLUMN / 2 : -COLUMN / 2);
+    const across = below === above ? [{ x: end.x, y: below }] : [{ x: beside, y: below }, { x: beside, y: above }, { x: end.x, y: above }];
+    return [start, { x: start.x, y: below }, ...across, end];
+  };
+  return {
+    nodes: graph.nodes.map((n) => placed.get(n.id) as Placed),
+    edges: edges.map((edge) => ({ ...edge, points: route(placed.get(edge.from) as Placed, placed.get(edge.to) as Placed) })),
+    width,
+    height: row * ROW - (ROW - NODE_HEIGHT) + 2 * EDGE,
+  };
+}
+
 /** The fullest rows that still fit a panel this wide, else the narrowest drawing there is. */
 export function fitLayout(graph: DependencyGraph, width: number) {
+  if (graph.nodes.length > LARGE) {
+    const columns = Math.min(6, Math.max(2, Math.floor((width - 2 * MAP_MARGIN) / (COLUMN * GRID_ZOOM))));
+    return { ...gridLayout(graph, columns), perRow: columns };
+  }
   const most = perRowFor(width);
   let narrowest = { ...layoutGraph(graph, most), perRow: most };
   for (let perRow = most; perRow >= 2; perRow -= 1) {
@@ -112,8 +189,112 @@ export function fitLayout(graph: DependencyGraph, width: number) {
   return narrowest;
 }
 
+/**
+ * Where to look first at a drawing that does not fit its box: its top, centred on the
+ * endpoint, and no smaller than still reads. `null` when the whole of it fits.
+ */
+export function topView(drawing: { width: number; height: number; nodes: Placed[] }, box: { width: number; height: number }) {
+  const room = { width: box.width - 2 * MAP_MARGIN, height: box.height - 2 * MAP_MARGIN };
+  const zoom = Math.max(MIN_ZOOM, Math.min(1, room.width / drawing.width));
+  if (drawing.width * zoom <= room.width && drawing.height * zoom <= room.height) return null;
+  const root = drawing.nodes.find((n) => n.node.kind === "endpoint");
+  const middle = drawing.width * zoom <= room.width || !root ? drawing.width / 2 : root.x + NODE_WIDTH / 2;
+  return { x: box.width / 2 - middle * zoom, y: MAP_MARGIN, zoom };
+}
+
 const ORDER = { missing: 0, mocked: 1, real: 2 } as const;
 
 /** Problems first: what is missing, then what is faked. */
 export const byStatus = (a: GraphNode, b: GraphNode) =>
   ORDER[a.status] - ORDER[b.status] || a.kind.localeCompare(b.kind) || a.label.localeCompare(b.label);
+
+/** A folder with more files than this is drawn as one box until it is opened. */
+export const FOLDER_LIMIT = 8;
+
+/** The kind of the line that stands for a chain through nodes that are not shown. */
+export const THROUGH = "through";
+
+/**
+ * Loaded only so that the app starts. A missing one stays in view all the same: it
+ * is what can stop the app from starting. A mocked one has its stand-in.
+ */
+export const startupOnly = (node: GraphNode) => node.used_by_endpoint === false && node.status !== "missing";
+
+/** The graph without what only loads at start. What that cuts off is joined by a `through` line. */
+export function withoutStartup(graph: DependencyGraph): DependencyGraph {
+  const nodes = graph.nodes.filter((n) => !startupOnly(n));
+  if (nodes.length === graph.nodes.length) return graph;
+  const kept = new Set(nodes.map((n) => n.id));
+  const edges = graph.edges.filter((e) => kept.has(e.from) && kept.has(e.to));
+  const reached = new Set(edges.map((e) => e.to));
+  const parents = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    const list = parents.get(edge.to);
+    if (list) list.push(edge.from);
+    else parents.set(edge.to, [edge.from]);
+  }
+  for (const node of nodes) {
+    if (node.kind === "endpoint" || reached.has(node.id)) continue;
+    const seen = new Set([node.id]);
+    let layer = [node.id];
+    let found: string[] = [];
+    while (layer.length && !found.length) {
+      const above = layer.flatMap((id) => parents.get(id) ?? []).filter((id) => !seen.has(id));
+      layer = [...new Set(above)];
+      for (const id of layer) seen.add(id);
+      found = layer.filter((id) => kept.has(id));
+    }
+    const [from] = found;
+    if (from !== undefined) edges.push({ from, to: node.id, kind: THROUGH });
+  }
+  return { nodes, edges };
+}
+
+export type Folder = { id: string; dir: string; label: string; status: GraphNode["status"]; members: GraphNode[] };
+
+/** Folders with too many files to draw one by one. The handler's own file always stays out. */
+export function bigFolders(graph: DependencyGraph): Folder[] {
+  const handler = new Set(graph.edges.filter((e) => e.kind === "handles").map((e) => e.to));
+  const byDir = new Map<string, GraphNode[]>();
+  for (const node of graph.nodes) {
+    // A file that was not found has no path, and stays on its own where it can be seen.
+    if (node.kind !== "file" || node.file === null || node.status === "missing") continue;
+    const dir = node.file.slice(0, Math.max(node.file.lastIndexOf("/"), 0));
+    const list = byDir.get(dir);
+    if (list) list.push(node);
+    else byDir.set(dir, [node]);
+  }
+  return [...byDir]
+    .filter(([, files]) => files.length > FOLDER_LIMIT)
+    .map(([dir, files]) => {
+      const members = files.filter((n) => !handler.has(n.id)).sort(byStatus);
+      return {
+        id: `folder:${dir}`,
+        dir,
+        label: dir ? `${dir}/` : "top-level files",
+        status: members[0]?.status ?? "real",
+        members,
+      };
+    });
+}
+
+/** Each folder that is not open becomes one node, and the lines to its files lead to it. */
+export function collapseFolders(graph: DependencyGraph, folders: Folder[], open: ReadonlySet<string>): DependencyGraph {
+  const into = new Map<string, string>();
+  const boxes: GraphNode[] = [];
+  for (const folder of folders) {
+    if (open.has(folder.id)) continue;
+    for (const member of folder.members) into.set(member.id, folder.id);
+    boxes.push({ id: folder.id, kind: "file", label: folder.label, status: folder.status, file: null, note: null });
+  }
+  if (!boxes.length) return graph;
+  const edges = new Map<string, DependencyGraph["edges"][number]>();
+  for (const edge of graph.edges) {
+    const from = into.get(edge.from) ?? edge.from;
+    const to = into.get(edge.to) ?? edge.to;
+    const key = `${from}>${to}`;
+    // A direct line says more than one through hidden nodes.
+    if (from !== to && (!edges.has(key) || edges.get(key)?.kind === THROUGH)) edges.set(key, { from, to, kind: edge.kind });
+  }
+  return { nodes: [...graph.nodes.filter((n) => !into.has(n.id)), ...boxes], edges: [...edges.values()] };
+}

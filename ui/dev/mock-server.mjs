@@ -25,9 +25,9 @@ const count = (findings) =>
   findings.reduce((c, f) => ((c[f.severity] += 1), c), zero());
 
 let db;
-function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories" } = {}) {
+function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
-  db = { docker, flood, deps, checked: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  db = { docker, flood, deps, map, crash, checked: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
 }
 
@@ -204,8 +204,66 @@ function graph(endpoint) {
     add("f:server.js", "reads", node("e:APP_SECRET", "env", "APP_SECRET", "mocked", null, "Fake value from proofcell.json."));
     add("f:server.js", "reads", node("s:mail", "service", "SMTP server", "missing", null, "No stand-in exists for this service."));
   }
+  if (db.map === "unsure") {
+    for (const n of nodes) n.used_by_endpoint = true;
+    nodes[0].note = "everything the app loads is counted as used by this endpoint: its handler could not be followed";
+  }
+  return db.map === "large" ? largeGraph(endpoint) : { nodes, edges };
+}
+
+/**
+ * The shape of a large real app: far more is loaded to start than the endpoint uses.
+ * 282 nodes are only loaded to start; a package that is missing is among what starts too.
+ */
+function largeGraph(endpoint) {
+  const nodes = [{ id: "endpoint", kind: "endpoint", label: endpoint.id, status: "real", file: endpoint.file, note: null, used_by_endpoint: true }];
+  const edges = [];
+  const add = (from, edge, kind, label, used, { status = "real", file = kind === "file" ? label : null, note = null } = {}) => {
+    const id = `${kind}:${label}`;
+    nodes.push({ id, kind, label, status, file, note, used_by_endpoint: used });
+    edges.push({ from, to: id, kind: edge });
+    return id;
+  };
+  const many = (count, folder) => Array.from({ length: count }, (_, i) => `${folder}/mock-${String(i + 1).padStart(3, "0")}.js`);
+
+  const handler = add("endpoint", "handles", "file", endpoint.file, true, { note: "Defines the handler." });
+  const entry = add("endpoint", "imports", "file", "server.js", true, { note: "entry file" });
+  edges.push({ from: entry, to: handler, kind: "imports" });
+  const lib = many(6, "lib").map((label) => add(handler, "imports", "file", label, true));
+  const models = many(22, "models").map((label, i) => add(lib[i % lib.length], "imports", "file", label, true));
+  // The folders import each other, which real code does.
+  edges.push({ from: models[0], to: lib[5], kind: "imports" });
+  many(14, "data").forEach((label, i) => add(models[i], "imports", "file", label, true));
+  many(5, "views").forEach((label) => add(handler, "reads", "file", label, true));
+  for (const name of ["express", "sequelize", "mock-logger", "mock-config", "mock-jwt"]) add(handler, "imports", "package", name, true);
+  add(models[1], "queries", "database", "SQLite", true, { note: "runs inside the app, starting from what the code creates" });
+  add(handler, "reads", "env", "PORT", true, { status: "mocked", note: "value from proofcell.json" });
+
+  const setup = many(30, "setup").map((label) => add(entry, "imports", "file", label, false));
+  // Used by the endpoint, but reached only through a file that is loaded to start.
+  add(setup[0], "imports", "package", "mock-sanitizer", true);
+  many(240, "routes").forEach((label) => add(entry, "imports", "file", label, false, { status: "mocked", note: "other routes: replaced by an empty router" }));
+  for (let i = 1; i <= 12; i += 1) add(setup[i], "imports", "package", `mock-startup-${i}`, false);
+  add(setup[1], "imports", "package", "mock-undeclared", false, { status: "missing", note: "imported but not declared in package.json, so not installed" });
   return { nodes, edges };
 }
+
+/** What a tested app prints when it cannot start. */
+const CRASH = [
+  "app stopped while starting (exit code 1):",
+  "node:internal/modules/cjs/loader:1228",
+  "  throw err;",
+  "  ^",
+  "",
+  "Error: Cannot find module 'mock-missing-module'",
+  "Require stack:",
+  "- /app/server.js",
+  ...Array.from({ length: 12 }, (_, i) => `    at Module._mock${i} (node:internal/modules/cjs/loader:${1200 + i}:15)`),
+  "  code: 'MODULE_NOT_FOUND', markup: '<img src=x onerror=alert(1)>'",
+  "}",
+  "",
+  "Node.js v22.0.0",
+].join("\n");
 
 // ------------------------------------------------------------------- findings
 
@@ -494,6 +552,10 @@ async function simulate(run, project, endpoint) {
     emit(run, "graph", run.graph);
     setStatus(run, "building");
     update({ state: "building" });
+    if (db.crash) {
+      await pause(run, 300);
+      throw new Error(CRASH);
+    }
     audit(`build sandbox for ${endpoint.id}`, true, null, sandbox.id);
     for (const line of [
       "Copying 4 source files",

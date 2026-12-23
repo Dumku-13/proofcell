@@ -99,7 +99,8 @@ export function RequestStream({ exchanges, running }: { exchanges: Exchange[]; r
           onScroll={onScroll}
           onKeyDown={onKeyDown}
           tabIndex={0}
-          role="listbox"
+          // A list with nothing in it has no options to be a listbox of.
+          role={shown.length ? "listbox" : "group"}
           aria-label="Requests sent. Use the arrow keys to inspect one."
           aria-activedescendant={chosenAt >= 0 ? `request-${selected}` : undefined}
           className="h-[22rem] overflow-auto [scrollbar-gutter:stable] focus-visible:-outline-offset-2"

@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode, useCallba
 import { ApiError } from "../api/client";
 import type { CheckOutcome, NodeStatus, SessionStatus, Severity, SeverityCounts } from "../api/types";
 import { isFinal, STATUS_LABEL } from "../lib/format";
-import { inlineCode, reveal } from "../lib/text";
+import { errorHeadline, inlineCode, reveal, stripAnsi } from "../lib/text";
 import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../lib/severity";
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
@@ -104,6 +104,34 @@ export function Empty({
       <Title className="text-base font-medium">{title}</Title>
       {children && <p className="mx-auto mt-1 max-w-[52ch] text-sm text-ink-3">{children}</p>}
       {action && <div className="mt-3 flex justify-center gap-2">{action}</div>}
+    </div>
+  );
+}
+
+/** Why a run failed. It can carry the tested app's own stack trace: the line that matters, the rest folded. */
+export function FailureNote({ message, className }: { message: string; className?: string }) {
+  const full = stripAnsi(message).trim();
+  const headline = errorHeadline(full, 240);
+  return (
+    <div role="alert" className={cx("rounded-md border border-danger/60 bg-danger/10 px-3 py-2 text-sm", className)}>
+      <p className="flex items-start gap-2 [overflow-wrap:anywhere]">
+        <WarningOctagonIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
+        <span className="min-w-0">
+          <Prose text={headline} />
+        </span>
+      </p>
+      {headline !== full && (
+        <details className="mt-1 pl-6">
+          <summary className="min-h-6 w-fit cursor-pointer py-0.5 pr-2 text-ink-2">Details</summary>
+          <pre
+            tabIndex={0}
+            aria-label="Full error"
+            className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap font-mono text-xs text-ink-2 [overflow-wrap:anywhere]"
+          >
+            {reveal(full)}
+          </pre>
+        </details>
+      )}
     </div>
   );
 }

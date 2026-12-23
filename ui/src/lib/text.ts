@@ -28,12 +28,18 @@ export function inlineCode(text: string): Span[] {
   return spans;
 }
 
-/** A stack trace in one line for a table cell: what happened, and the error itself. */
+// Lines of a stack trace that say where, not what.
+const NOISE = /^(at\s|\^+$|~+$|throw\b|node:|file:\/\/|\/\S+:\d+|Node\.js v|[{}[\]()]+,?$)/;
+
+/** A stack trace in one line: what happened, and the error itself. */
 export function errorHeadline(text: string, max = 200): string {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  const [first = ""] = lines;
-  const cause = lines.slice(1).find((l) => /^\w*Error\b/.test(l));
-  const headline = cause ? `${first} ${cause}` : first;
+  const telling = lines.filter((l) => !NOISE.test(l));
+  const [first = lines[0] ?? "", second] = telling;
+  const cause = telling.slice(1).find((l) => /^(\w*Error\b|error:)/.test(l));
+  // A first line that ends in a colon only announces what follows.
+  const rest = cause ?? (first.endsWith(":") ? second : undefined);
+  const headline = rest ? `${first} ${rest}` : first;
   return headline.length > max ? `${headline.slice(0, max)}...` : headline;
 }
 
