@@ -8,7 +8,17 @@ import { countOutcomes, OUTCOME_ORDER } from "../../lib/checks";
 import { buildLanes } from "../../lib/lanes";
 import { applyEvents, emptyState } from "../../live/reducer";
 
-export function Checks({ sessionId, checks, live }: { sessionId: string; checks: CheckResult[]; live: boolean }) {
+export function Checks({
+  sessionId,
+  checks,
+  live,
+  completed,
+}: {
+  sessionId: string;
+  checks: CheckResult[];
+  live: boolean;
+  completed: boolean;
+}) {
   const [only, setOnly] = useState<CheckOutcome | null>(null);
   const counts = countOutcomes(checks);
   // The single requests are not part of the result; they are in the stored events.
@@ -51,7 +61,7 @@ export function Checks({ sessionId, checks, live }: { sessionId: string; checks:
           {events.isError && (
             <ErrorNote className="mx-4 mb-2" error={events.error} onRetry={() => void events.refetch()} />
           )}
-          <Lanes groups={shown} />
+          <Lanes groups={shown} completed={completed} />
         </>
       )}
     </div>

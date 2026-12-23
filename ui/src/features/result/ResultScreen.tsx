@@ -9,6 +9,7 @@ import { RESULT_TABS } from "../../lib/resultTabs";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
 import { SandboxCell } from "../../components/SandboxCell";
 import { cx, Empty, ErrorNote, Loading, Page, Panel, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
+import { sandboxLeft } from "../../lib/failure";
 import { countOutcomes } from "../../lib/checks";
 import { formatDateTime, formatDuration, isFinal, plural } from "../../lib/format";
 import { countSeverities } from "../../lib/severity";
@@ -149,12 +150,12 @@ function Result({ result }: { result: SessionResult }) {
                 : "The run has not completed, so this says nothing about the endpoint yet."}
             </Empty>
           ))}
-        {tab === "checks" && <Checks sessionId={session.id} checks={checks} live={!done} />}
+        {tab === "checks" && <Checks sessionId={session.id} checks={checks} live={!done} completed={session.status === "completed"} />}
         {tab === "matrix" && <Matrix matrix={result.matrix} />}
         {tab === "changes" && <Changes sessionId={session.id} />}
         {tab === "environment" && (
           <div className="grid items-start lg:grid-cols-[24rem_minmax(0,1fr)]">
-            <SandboxCell sandbox={result.sandbox} />
+            <SandboxCell sandbox={result.sandbox} over={done} left={sandboxLeft(session.warnings)} />
             {result.graph && (
               <Panel title="What it was built from" className="border-line max-lg:border-t lg:border-l">
                 <DependencyView graph={result.graph} />

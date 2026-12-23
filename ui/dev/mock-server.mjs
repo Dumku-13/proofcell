@@ -337,7 +337,7 @@ const PROBLEMS = {
       recommendation: "Use a bound parameter:\ndb.prepare(\"SELECT id, name FROM users WHERE name LIKE ?\").all(`%${q}%`)",
     },
     {
-      rule: "error.stack-trace",
+      rule: "validation.stack-trace",
       suite: "validation",
       title: "Stack trace returned to the client",
       severity: "medium",
@@ -393,7 +393,7 @@ const PROBLEMS = {
   ],
   "POST /tools/ping": [
     {
-      rule: "cmd.injection",
+      rule: "cmdi.marker",
       suite: "injection",
       title: "Command injection in host",
       severity: "critical",
@@ -414,7 +414,7 @@ const PROBLEMS = {
   ],
   "GET /orders/:id": [
     {
-      rule: "authz.bola",
+      rule: "authz.idor",
       suite: "authorization",
       title: "Any signed-in user can read another user's order",
       severity: "high",
@@ -432,7 +432,7 @@ const PROBLEMS = {
   ],
   "GET /admin/stats": [
     {
-      rule: "authz.function-level",
+      rule: "authz.role-bypass",
       suite: "authorization",
       title: "Ordinary users reach the admin statistics",
       severity: "high",
@@ -450,7 +450,7 @@ const PROBLEMS = {
   ],
   "GET /debug": [
     {
-      rule: "leak.canary",
+      rule: "canary.leak",
       suite: "canary",
       title: "Environment variables returned to anyone",
       severity: "critical",
@@ -666,50 +666,79 @@ async function simulate(run, project, endpoint) {
         ? req(endpoint.method, path, { "content-type": "application/json" }, JSON.stringify({ [param.name]: value }))
         : req(endpoint.method, param?.location === "query" ? `${path}?${param.name}=${enc(value)}` : path);
 
-    for (const suite of suites) {
-      if (suite === "static") continue;
+    // How many requests each check sent, so that what it reports is what was seen.
+    const sent = {};
+    const send = (suite, rule, identity, request, response, ms) => {
+      sent[rule] = (sent[rule] ?? 0) + 1;
+      return exchange(suite, rule, identity, request, response, ms);
+    };
+    const ok = res(200, "[]", "application/json", 12);
+    const denied = res(401, '{"error":"unauthorized"}');
+    const guarded = endpoint.middlewares.includes("requireAuth");
+    const dynamic = suites.filter((s) => s !== "static");
+    if (dynamic.length) {
+      await send(dynamic[0], "baseline", "anonymous", probe("1"), ok, 60);
+      check("baseline", "Baseline request", dynamic[0], "passed", 1);
+    }
+    // Both sign-in suites start from one anonymous request.
+    const signIn = dynamic.find((s) => s === "authentication" || s === "authorization");
+
+    for (const suite of dynamic) {
       log("system", `Running ${suite} checks`);
-      for (const p of found.filter((x) => x.suite === suite)) {
-        await exchange(suite, p.rule, "anonymous", p.request, p.response, 180);
+      const failed = found.filter((x) => x.suite === suite);
+      const hit = (rule) => failed.some((x) => x.rule === rule);
+      /** A check that found nothing; one that did is reported with its finding below. */
+      const verdict = (rule, title, outcome, note = null) => hit(rule) || check(rule, title, suite, outcome, sent[rule] ?? 0, note);
+      if (suite === signIn) {
+        await send(suite, "access.probe", "anonymous", req(endpoint.method, path), guarded ? denied : ok, 60);
+        check("access.probe", "Anonymous request", suite, "passed", 1);
+      }
+      for (const p of failed) {
+        await send(suite, p.rule, "anonymous", p.request, p.response, 180);
         const f = finding(project.id, run.session.id, endpoint, p);
         run.findings.push(f);
         run.session.counts = count(run.findings);
         emit(run, "finding", f);
-        check(p.rule, p.title, suite, "failed", 1);
       }
       if (suite === "injection") {
         for (const value of payloads) {
-          await exchange(suite, "injection.probe", "anonymous", probe(value), res(200, "[]", "application/json", 3 + Math.floor(Math.random() * 30)), 70);
+          await send(suite, "sqli.error-based", "anonymous", probe(value), res(200, "[]", "application/json", 3 + Math.floor(Math.random() * 30)), 70);
         }
         for (let i = 0; i < db.flood; i += 1) {
           n += 1;
           run.requestCount = n;
-          emit(run, "request", { n, suite, rule_id: "injection.fuzz", identity: "anonymous", request: probe(`fuzz-${i}`) });
+          sent["sqli.error-based"] += 1;
+          emit(run, "request", { n, suite, rule_id: "sqli.error-based", identity: "anonymous", request: probe(`fuzz-${i}`) });
           emit(run, "response", { n, response: res(i % 37 === 0 ? 400 : 200, "[]", "application/json", i % 50) });
           if (i % 250 === 249) await pause(run, 120);
         }
-        if (!found.some((p) => p.rule === "sqli.error-based")) check("sqli.error-based", "Error-based SQL injection", suite, "passed", payloads.length);
-        check("ssrf.callback", "Server-side request forgery", suite, "skipped", 0, "No input of this endpoint is used as a URL.");
-        check("sqli.time-based", "Time-based SQL injection", suite, "inconclusive", 6, "Response times varied too much to judge.");
-        check("template.injection", "Template injection", suite, "passed", 2);
+        for (let i = 0; i < 6; i += 1) await send(suite, "sqli.boolean", "anonymous", probe(i % 2 ? "1 AND 1=2" : "1 AND 1=1"), ok, 30);
+        for (const value of ["{{191*7}}", "<%= 191*7 %>"]) await send(suite, "ssti.computed", "anonymous", probe(value), ok, 30);
+        verdict("sqli.error-based", "SQL injection (database errors)", "passed");
+        verdict("sqli.boolean", "SQL injection (true/false conditions)", "inconclusive", "The answers changed between identical requests, so they could not be compared.");
+        verdict("ssti.computed", "Server-side template injection", "passed");
+        verdict("ssrf.callback", "Server-side request forgery", "skipped", "No input of this endpoint is used as a URL.");
       } else if (suite === "validation") {
-        await exchange(suite, "validation.oversized", "anonymous", probe("x".repeat(400)), res(400, '{"error":"too long"}'), 90);
-        await exchange(suite, "validation.type", "anonymous", probe("[object]"), res(200, "[]"), 90);
-        check("validation.oversized", "Oversized input is handled", suite, "passed", 1);
-        check("validation.type", "Wrong types are handled", suite, "passed", 1);
+        await send(suite, "validation.stack-trace", "anonymous", probe("[object]"), ok, 60);
+        await send(suite, "validation.missing-field", "anonymous", req(endpoint.method, path), res(400, '{"error":"missing"}'), 60);
+        verdict("validation.stack-trace", "Error details in responses", "passed");
+        verdict("validation.missing-field", "Missing required input", "passed");
+        verdict("validation.malformed-body", "Malformed body", "skipped", "This method has no body to send one in.");
       } else if (suite === "authentication") {
-        const guarded = endpoint.middlewares.includes("requireAuth");
-        if (!guarded) check("authn.forged-token", "Forged token is refused", suite, "skipped", 0, "The endpoint has no authentication to test.");
-        else {
-          await exchange(suite, "authn.missing", "anonymous", req(endpoint.method, path), res(401, '{"error":"unauthorized"}'), 90);
-          await exchange(suite, "authn.forged-token", "anonymous", req(endpoint.method, path, { authorization: "Bearer forged" }), res(401, '{"error":"unauthorized"}'), 90);
-          check("authn.missing", "Missing credentials are refused", suite, "passed", 1);
-          check("authn.forged-token", "Forged token is refused", suite, "passed", 1);
+        if (!guarded) {
+          for (const [rule, title] of [["auth.missing", "Access without credentials"], ["auth.invalid-credentials", "Invalid credentials"]]) {
+            verdict(rule, title, "skipped", "Nothing says this endpoint requires a sign-in.");
+          }
+        } else {
+          await send(suite, "auth.invalid-credentials", "anonymous", req(endpoint.method, path, { authorization: "Bearer pc-not-a-real-credential" }), denied, 60);
+          // Judged from the anonymous request, so it sends nothing of its own.
+          verdict("auth.missing", "Access without credentials", "passed");
+          verdict("auth.invalid-credentials", "Invalid credentials", "passed");
         }
       } else if (suite === "authorization") {
         const owned = endpoint.path.includes(":id");
         const admin = endpoint.path.startsWith("/admin");
-        const guarded = endpoint.middlewares.includes("requireAuth");
+        const rule = owned ? "authz.idor" : "authz.role-bypass";
         const cells = [];
         for (const identity of ["anonymous", "user", "other", "admin"]) {
           for (const owner of owned ? ["user", "other"] : [null]) {
@@ -717,17 +746,24 @@ async function simulate(run, project, endpoint) {
             const actual = !guarded ? "allow" : identity === "anonymous" ? "deny" : "allow";
             const status = actual === "allow" ? 200 : 401;
             const target = owned ? endpoint.path.replace(":id", owner === "other" ? "2" : "1") : path;
-            await exchange(suite, "authz.matrix", identity, req(endpoint.method, target), res(status, status === 200 ? '{"ok":true}' : '{"error":"unauthorized"}'), 60);
+            await send(suite, rule, identity, req(endpoint.method, target), res(status, status === 200 ? '{"ok":true}' : '{"error":"unauthorized"}'), 60);
             cells.push({ identity, resource_owner: owner, expected, actual, status, violation: expected === "deny" && actual === "allow" });
           }
         }
         run.matrix = { endpoint_id: endpoint.id, cells, basis: owned || admin ? "guessed from the path" : "proofcell.json" };
         emit(run, "matrix", run.matrix);
-        if (!found.some((p) => p.suite === suite)) check("authz.matrix", "Access matches the expected roles", suite, "passed", cells.length);
+        if (owned) {
+          verdict("authz.idor", "Another user's resource", "passed");
+          verdict("authz.role-bypass", "Role restriction", "skipped", "The endpoint requires no role above user.");
+        } else {
+          verdict("authz.role-bypass", "Role restriction", "passed");
+          verdict("authz.idor", "Another user's resource", "skipped", "The route has no parameter that an identity owns.");
+        }
       } else if (suite === "canary") {
-        await exchange(suite, "leak.canary", "anonymous", req(endpoint.method, path), res(200, "{}"), 90);
-        if (!found.some((p) => p.suite === suite)) check("leak.canary", "Planted secrets stay inside", suite, "passed", 1);
+        // Sends nothing: it judges every response, log line and callback of the run.
+        verdict("canary.leak", "Planted secrets", "passed");
       }
+      for (const p of failed) check(p.rule, p.title, suite, "failed", sent[p.rule]);
     }
     if (suites.includes("static")) {
       const before = run.findings.length;
@@ -737,12 +773,19 @@ async function simulate(run, project, endpoint) {
         run.session.counts = count(run.findings);
         emit(run, "finding", f);
       }
-      check("static.taint", "Input does not reach dangerous calls", "static", run.findings.length > before ? "failed" : "passed", 0);
+      const added = run.findings.length - before;
+      check("static", "Source analysis of the files this endpoint uses", "static", added ? "failed" : "passed", 0, `4 files read, ${added} findings`);
     }
 
     setStatus(run, "cleaning");
     clearInterval(metrics);
     await pause(run, 600);
+    if (db.leftBehind) {
+      leave(run);
+      run.session.error = "The tests ended, but the run was not closed properly";
+      setStatus(run, "failed");
+      return;
+    }
     update({ state: "destroyed", containers: [] });
     audit(`destroy sandbox for ${endpoint.id}`, true, null, sandbox.id);
     setStatus(run, "completed");
@@ -752,14 +795,16 @@ async function simulate(run, project, endpoint) {
       run.session.error = String(error.message);
       emit(run, "error", { message: run.session.error });
     }
-    if (run.sandbox) update({ state: "destroyed", containers: [] });
-    // As the real server: a failed clean-up is appended to whatever stopped the run.
-    if (db.leftBehind) {
-      run.session.warnings = ["the sandbox could not be removed: could not remove everything: mock network is in use"];
-      emit(run, "error", { message: run.session.warnings[0] });
-    }
+    if (db.leftBehind) leave(run);
+    else if (run.sandbox) update({ state: "destroyed", containers: [] });
     setStatus(run, error.message === "cancelled" ? "cancelled" : "failed");
   }
+}
+
+/** The sandbox stays: no "destroyed" is ever reported for it. */
+function leave(run) {
+  run.session.warnings = ["the sandbox could not be removed: could not remove everything: mock network is in use"];
+  emit(run, "error", { message: run.session.warnings[0] });
 }
 
 function result(run) {
@@ -937,7 +982,7 @@ async function route(method, url, body) {
     if (!db.docker) throw new Problem(503, "Docker is not running.");
     await sleep(1500);
     audit(`replay ${f.rule_id}`);
-    return { request: f.evidence.request, response: f.evidence.response, reproduced: f.rule_id === "cmd.injection" ? null : true };
+    return { request: f.evidence.request, response: f.evidence.response, reproduced: f.rule_id === "cmdi.marker" ? null : true };
   }
   if (head === "audit") return db.audit.slice(0, Number(q.get("limit") ?? 200));
   if (head === "kill" && method === "POST") {

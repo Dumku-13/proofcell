@@ -201,6 +201,23 @@ describe("phases", () => {
   });
 });
 
+describe("phases after a failed clean-up", () => {
+  const history = ["queued", "testing", "cleaning", "failed"].map((status, i) => ({
+    status: status as Session["status"],
+    ts: new Date(i * 1000).toISOString(),
+  }));
+  const states = (onlyCleanup: boolean) =>
+    Object.fromEntries(phases(history, 9000, { onlyCleanup }).map((p) => [p.id, p.state]));
+
+  it("marks the clean-up as the step that failed, and not the testing before it", () => {
+    expect(states(true)).toMatchObject({ testing: "done", cleaning: "stopped" });
+  });
+
+  it("marks both when the tests had failed as well", () => {
+    expect(states(false)).toMatchObject({ testing: "stopped", cleaning: "stopped" });
+  });
+});
+
 describe("structures", () => {
   it("builds a tree with folders first from a flat list", () => {
     const tree = buildTree([

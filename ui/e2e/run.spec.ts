@@ -42,6 +42,22 @@ test("a clean-up failure stays in sight, also after a cancelled run", async ({ p
   await expect(page.getByText("The sandbox could not be removed")).toBeVisible();
 });
 
+test("a sandbox that could not be removed is never called destroyed", async ({ page }) => {
+  await reset(page, { leftBehind: true });
+  const id = await startRun(page, "GET /users/search");
+  await page.goto(`/runs/${id}`);
+  await expect(page.getByRole("alert").filter({ hasText: "The sandbox could not be removed" })).toBeVisible();
+  const sandbox = page.getByRole("region", { name: "Sandbox", exact: true });
+  await expect(sandbox).toContainText("Not removed. Its containers or network may still exist.");
+  await expect(sandbox).not.toContainText("Destroyed");
+  const steps = page.getByRole("list", { name: "Run progress" }).getByRole("listitem");
+  await expect(steps.filter({ hasText: "Cleaning up" })).toContainText("stopped here");
+  await expect(steps.filter({ hasText: "Testing" })).toContainText("done");
+
+  await page.goto(`/runs/${id}/result?tab=environment`);
+  await expect(sandbox).toContainText("Not removed.");
+});
+
 test("stand-ins are named in the result and listed with the sandbox", async ({ page }) => {
   await reset(page, { standins: true });
   const id = await finishedRun(page, "GET /users/search");

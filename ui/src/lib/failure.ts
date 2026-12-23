@@ -25,3 +25,9 @@ export function describeWarning(detail: string): Warning {
     ? { title: known.title, advice: known.advice, detail }
     : { title: "Something else went wrong", advice: "Read the message below before trusting this run.", detail };
 }
+
+/** The server reports the sandbox as destroyed only when removing it worked; this is when it did not. */
+export const sandboxLeft = (warnings: string[]) => warnings.some((w) => w.startsWith("the sandbox could not be removed"));
+
+/** A run whose tests ended and that failed only afterwards, as `pc-server/src/run.rs` words it. */
+export const failedOnlyAtTheEnd = (error: string | null) => !!error?.startsWith("The tests ended");

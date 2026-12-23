@@ -15,15 +15,34 @@ const STATE: Record<SandboxInfo["state"], string> = {
   failed: "Failed to start",
 };
 
-export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null; metrics?: SandboxMetrics[] }) {
+/** What can be said about the sandbox now. "Destroyed" only where removing it is known to have worked. */
+function stateText(sandbox: SandboxInfo, over: boolean, left: boolean): string {
+  if (left) return "Not removed. Its containers or network may still exist.";
+  if (over && sandbox.state !== "destroyed" && sandbox.state !== "failed") return "Not known whether it was removed.";
+  return STATE[sandbox.state];
+}
+
+export function SandboxCell({
+  sandbox,
+  metrics,
+  over,
+  left,
+}: {
+  sandbox: SandboxInfo | null;
+  metrics?: SandboxMetrics[];
+  /** The run has ended. */
+  over: boolean;
+  /** Removing it failed. */
+  left: boolean;
+}) {
   if (!sandbox) {
     return (
       <section aria-label="Sandbox" className="m-3 rounded-md border-2 border-dashed border-line p-3 text-sm text-ink-3">
-        No sandbox yet.
+        {left ? "It could not be removed, and may still exist." : over ? "No sandbox was reported for this run." : "No sandbox yet."}
       </section>
     );
   }
-  const live = sandbox.state === "ready";
+  const live = sandbox.state === "ready" && !over;
   const current = live ? metrics?.[metrics.length - 1] : undefined;
   // Isolation and limits are read back from Docker once the containers exist.
   // Until then they are unknown, and saying anything about them would be a guess.
@@ -34,14 +53,14 @@ export function SandboxCell({ sandbox, metrics }: { sandbox: SandboxInfo | null;
       aria-label="Sandbox"
       className={cx(
         "m-3 min-w-0 rounded-md border-2 p-1",
-        sandbox.internet_access ? "border-danger" : live ? "border-ink-2" : "border-dashed border-edge",
+        sandbox.internet_access || left ? "border-danger" : live ? "border-ink-2" : "border-dashed border-edge",
       )}
     >
       <div className="rounded-sm border border-line bg-surface">
         <div className="border-b border-line px-2.5 py-1.5">
           <h2 className="text-base">Sandbox</h2>
-          <p className={cx("text-sm", live ? "text-running" : sandbox.state === "failed" ? "text-danger" : "text-ink-3")}>
-            {STATE[sandbox.state]}
+          <p className={cx("text-sm", left || sandbox.state === "failed" ? "font-semibold text-danger" : live ? "text-running" : "text-ink-3")}>
+            {stateText(sandbox, over, left)}
           </p>
         </div>
         {!measured && (

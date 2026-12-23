@@ -106,10 +106,23 @@ export function laneSummary(lane: Lane): string {
   return `${plural(lane.answers.length, "request")}: ${parts.join(", ")}`;
 }
 
+/** Checks that judge what others sent, and on what. */
+const JUDGED: Record<string, string> = {
+  "canary.leak": "Judged from every response, log line and callback of the run.",
+  "auth.missing": "Judged from the anonymous request.",
+};
+
+/** A check that reports nothing was tried: its lane is drawn as not tested. */
+export const untried = (lane: Lane) =>
+  !lane.answers.length && !lane.requests && (lane.outcome === "skipped" || lane.outcome === "inconclusive" || lane.outcome === null);
+
 /** Why a lane is empty or how to read its outcome, in words. */
 export function laneNote(lane: Lane): string | null {
   if (lane.note) return lane.note;
-  if (lane.answers.length || lane.requests || lane.outcome === null) return null;
+  if (lane.answers.length || lane.outcome === null) return null;
+  // Sent, but not in what was kept: an empty lane must not read as "nothing was tried".
+  if (lane.requests) return `${plural(lane.requests, "request")}, not recorded.`;
   if (lane.suite === "static") return "Reads the source and sends nothing.";
-  return lane.outcome === "passed" ? "Covered by another check." : null;
+  if (lane.outcome === "passed" || lane.outcome === "failed") return JUDGED[lane.rule] ?? "Judged from requests other checks sent.";
+  return null;
 }

@@ -71,4 +71,9 @@ describe("lanes", () => {
     expect(drawn.marks[1]).toBe("none");
     expect(drawn.marks[50]).toBe("turned");
   });
+
+  it("says when a check's requests were not kept, so the lane does not read as untried", () => {
+    const lane = buildLanes([], [{ rule_id: "r", title: "R", suite: "injection", outcome: "passed", requests: 2, note: null, covered: [] }])[0]?.lanes[0];
+    expect(lane && laneNote(lane)).toBe("2 requests, not recorded.");
+  });
 });

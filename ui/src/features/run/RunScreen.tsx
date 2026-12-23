@@ -6,6 +6,7 @@ import type { Session } from "../../api/types";
 import { Lanes } from "../../components/Lanes";
 import { SandboxCell } from "../../components/SandboxCell";
 import { cx, ErrorNote, Loading, Page, Panel, RunError, Screen, SeverityTag, StatusTag, Prose } from "../../components/ui";
+import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { formatDuration, isFinal, plural } from "../../lib/format";
 import { buildLanes } from "../../lib/lanes";
 import { phases } from "../../lib/phases";
@@ -103,7 +104,9 @@ function Run({ session }: { session: Session }) {
     >
       {cancel.isError && <ErrorNote error={cancel.error} className="mx-4 my-2" />}
       <RunError error={failure} warnings={session.warnings} failed={status === "failed"} className="mx-4 my-2 shrink-0 lg:max-h-[40%] lg:overflow-auto" />
-      <PhaseTrack phases={phases(state.phases, now)} />
+      <PhaseTrack
+        phases={phases(state.phases, now, sandboxLeft(session.warnings) ? { onlyCleanup: failedOnlyAtTheEnd(session.error) } : undefined)}
+      />
 
       <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_21rem] lg:overflow-hidden">
         <div className="flex min-w-0 flex-col lg:min-h-0 lg:overflow-hidden">
@@ -117,6 +120,7 @@ function Run({ session }: { session: Session }) {
                 <Lanes
                   groups={groups}
                   running={current}
+                  completed={status === "completed"}
                   picked={rule}
                   onPick={(next) => {
                     setRule(next === rule ? undefined : next);
@@ -136,7 +140,7 @@ function Run({ session }: { session: Session }) {
           </div>
         </div>
         <div role="region" aria-label="Sandbox and findings" tabIndex={0} className="min-w-0 border-line focus-visible:-outline-offset-2 max-lg:border-t lg:min-h-0 lg:overflow-auto lg:border-l">
-          <SandboxCell sandbox={state.sandbox} metrics={state.metrics} />
+          <SandboxCell sandbox={state.sandbox} metrics={state.metrics} over={!running} left={sandboxLeft(session.warnings)} />
           <Panel title={`Findings (${findings.length})`} className="border-t border-line">
             {!findings.length ? (
               <p className="px-4 py-3 text-sm text-ink-3">{running ? "None so far." : "None were found."}</p>

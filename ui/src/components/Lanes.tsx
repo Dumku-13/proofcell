@@ -4,7 +4,7 @@
  */
 import type { ReactNode } from "react";
 import { suiteLabel, plural } from "../lib/format";
-import { ANSWER_LABEL, laneNote, laneSummary, marks, MAX_MARKS, type Answer, type Lane, type SuiteLanes } from "../lib/lanes";
+import { ANSWER_LABEL, laneNote, laneSummary, marks, MAX_MARKS, untried, type Answer, type Lane, type SuiteLanes } from "../lib/lanes";
 import { cx, OutcomeTag, Prose } from "./ui";
 
 /** Position and height of a mark in a lane 16 units high. */
@@ -26,7 +26,7 @@ function Track({ lane }: { lane: Lane }) {
       preserveAspectRatio="none"
       className="block h-4 w-full"
     >
-      {/* The lane itself, so an empty one is visibly empty. */}
+      {/* The lane itself, dashed where nothing was tried. */}
       <line
         x1="0"
         x2={MAX_MARKS}
@@ -34,7 +34,7 @@ function Track({ lane }: { lane: Lane }) {
         y2="15.5"
         stroke="var(--color-line)"
         vectorEffect="non-scaling-stroke"
-        {...(lane.answers.length ? {} : { strokeDasharray: "3 4", stroke: "var(--color-edge)" })}
+        {...(untried(lane) ? { strokeDasharray: "3 4", stroke: "var(--color-edge)" } : {})}
       />
       {drawn.marks.map((answer, i) => (
         <rect key={i} data-answer={answer} x={i} width="0.68" y={SHAPE[answer].y} height={SHAPE[answer].h} fill={SHAPE[answer].fill} />
@@ -70,8 +70,11 @@ export function Lanes({
   running,
   onPick,
   picked,
+  completed,
 }: {
   groups: SuiteLanes[];
+  /** The run went to its end, so nothing in it is still to come. */
+  completed?: boolean;
   /** The rule whose requests are being sent now. */
   running?: string | undefined;
   /** Lane names become buttons that show the lane's requests. */
@@ -87,7 +90,7 @@ export function Lanes({
           <h3 className="border-y border-line bg-surface px-4 py-0.5 text-xs text-ink-2">{suiteLabel(group.suite)}</h3>
           <ul className="divide-y divide-line/60">
             {group.lanes.map((lane) => (
-              <LaneRow key={lane.rule} lane={lane} running={lane.rule === running} onPick={onPick} picked={lane.rule === picked} />
+              <LaneRow key={lane.rule} lane={lane} running={lane.rule === running} completed={completed ?? false} onPick={onPick} picked={lane.rule === picked} />
             ))}
           </ul>
         </section>
@@ -99,11 +102,13 @@ export function Lanes({
 function LaneRow({
   lane,
   running,
+  completed,
   onPick,
   picked,
 }: {
   lane: Lane;
   running: boolean;
+  completed: boolean;
   onPick: ((rule: string) => void) | undefined;
   picked: boolean;
 }) {
@@ -154,7 +159,7 @@ function LaneRow({
             Running
           </span>
         ) : (
-          !lane.baseline && <span className="text-xs text-ink-3">Not finished</span>
+          <span className="text-xs text-ink-3">{completed ? "No verdict of its own" : "Not finished"}</span>
         )}
       </div>
     </li>
