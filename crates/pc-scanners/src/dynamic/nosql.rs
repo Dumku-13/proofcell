@@ -57,7 +57,7 @@ async fn nosql_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop
     // endpoint actually rejects a plain wrong value for.
     if base.reply.ok() {
         r.inconclusive(
-            "the baseline request already succeeds, so there is nothing for an operator to bypass",
+            "this check only shows a refusal turning into a success, and the ordinary request already succeeds. It says nothing about searches: see the source findings for those",
         );
         return Ok(());
     }
