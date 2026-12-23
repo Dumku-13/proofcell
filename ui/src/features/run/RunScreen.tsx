@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { projectQuery, sessionQuery, useCancelSession } from "../../api/queries";
 import type { Session } from "../../api/types";
 import { SandboxCell } from "../../components/SandboxCell";
-import { cx, ErrorNote, Loading, OutcomeTag, Page, PageHeader, Panel, SeverityTag, StatusTag, Prose } from "../../components/ui";
+import { cx, ErrorNote, FailureNote, Loading, OutcomeTag, Page, PageHeader, Panel, SeverityTag, StatusTag, Prose } from "../../components/ui";
 import { formatDuration, isFinal, plural } from "../../lib/format";
 import { phases } from "../../lib/phases";
 import { bySeverity } from "../../lib/severity";
@@ -93,7 +93,7 @@ function Run({ session }: { session: Session }) {
         }
       />
       {cancel.isError && <ErrorNote error={cancel.error} className="mb-3" />}
-      {status === "failed" && failure && <ErrorNote error={new Error(failure)} className="mb-3" />}
+      {status === "failed" && failure && <FailureNote message={failure} className="mb-3" />}
       <PhaseTrack phases={phases(state.phases, now)} />
 
       <div className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_23rem]">

@@ -10,15 +10,35 @@ import {
   type EdgeProps,
   type Node,
   type NodeProps,
+  type ReactFlowInstance,
 } from "@xyflow/react";
+import { CaretDownIcon, CaretRightIcon, FolderSimpleIcon } from "@phosphor-icons/react";
 import "@xyflow/react/dist/base.css";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState } from "react";
 import type { DependencyGraph, GraphNode, NodeStatus } from "../../api/types";
 import { cx, NODE_STATUS, NodeStatusTag, Prose } from "../../components/ui";
-import { byStatus, fitLayout, MAP_MARGIN, MIN_ZOOM, NODE_HEIGHT, NODE_WIDTH, type Point } from "../../lib/graph";
+import { reveal } from "../../lib/text";
+import {
+  bigFolders,
+  byStatus,
+  collapseFolders,
+  fitLayout,
+  MAP_MARGIN,
+  MIN_ZOOM,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  startupOnly,
+  THROUGH,
+  topView,
+  withoutStartup,
+  type Folder,
+  type Point,
+} from "../../lib/graph";
+import { plural } from "../../lib/format";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 
-type MapNode = Node<{ node: GraphNode }, "dependency">;
+type MapNode = Node<{ node: GraphNode; folder: Folder | undefined }, "dependency">;
+type RoutedFlowEdge = Edge<{ points: Point[] }, "routed">;
 
 const KIND: Record<GraphNode["kind"], string> = {
   endpoint: "endpoint",
@@ -29,28 +49,52 @@ const KIND: Record<GraphNode["kind"], string> = {
   service: "service",
 };
 
+const counted = (folder: Folder) => {
+  const mocked = folder.members.filter((n) => n.status === "mocked").length;
+  return `${plural(folder.members.length, "file")}${mocked ? `, ${mocked} mocked` : ""}`;
+};
+
 function DependencyNode({ data, selected }: NodeProps<MapNode>) {
-  const { node } = data;
+  const { node, folder } = data;
   const style = NODE_STATUS[node.status];
   return (
     <div
       style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
-      className={cx("flex flex-col justify-center rounded-sm border-2 bg-surface px-2", style.border, selected && "outline outline-2 outline-focus")}
+      className={cx(
+        "flex flex-col justify-center rounded-sm bg-surface px-2",
+        folder ? "cursor-pointer border-4 border-double" : "border-2",
+        style.border,
+        selected && "outline outline-2 outline-focus",
+      )}
     >
       <Handle type="target" position={Position.Top} className="opacity-0" />
-      <span className="truncate font-mono text-sm font-medium text-ink">{node.label}</span>
+      <span className="flex items-center gap-1 font-mono text-sm font-medium text-ink">
+        {folder && <FolderSimpleIcon aria-hidden weight="fill" className="size-3.5 shrink-0 text-ink-3" />}
+        <span className="truncate">{node.label}</span>
+      </span>
       <span className="truncate text-xs leading-4 text-ink-3">
-        {KIND[node.kind]}
-        {node.kind !== "endpoint" && <span className={style.text}>, {style.label.toLowerCase()}</span>}
+        {folder ? (
+          counted(folder)
+        ) : node.used_by_endpoint === false ? (
+          // Shorter wording, so that it fits the box.
+          <>
+            <span className={style.text}>{style.label.toLowerCase()}</span> {node.kind === "package" ? "package" : KIND[node.kind]}, at start
+          </>
+        ) : (
+          <>
+            {KIND[node.kind]}
+            {node.kind !== "endpoint" && <span className={style.text}>, {style.label.toLowerCase()}</span>}
+          </>
+        )}
       </span>
       <Handle type="source" position={Position.Bottom} className="opacity-0" />
     </div>
   );
 }
 
-function RoutedEdge({ id, data, markerEnd }: EdgeProps<Edge<{ points: Point[] }, "routed">>) {
+function RoutedEdge({ id, data, markerEnd, style }: EdgeProps<RoutedFlowEdge>) {
   const path = (data?.points ?? []).map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ");
-  return <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} />;
+  return <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} {...(style ? { style } : {})} />;
 }
 
 /** Room around the drawing, so no box sits against the panel edge. */
@@ -59,14 +103,78 @@ const FIT = { padding: `${MAP_MARGIN}px`, minZoom: MIN_ZOOM, maxZoom: 1 } as con
 const nodeTypes = { dependency: DependencyNode };
 const edgeTypes = { routed: RoutedEdge };
 
-export function DependencyMap({
+type Folding = { folders: Folder[]; open: ReadonlySet<string>; onToggle: (id: string) => void };
+
+/**
+ * The map and the table of one graph, with the same things shown in both: what the
+ * app only loads to start is left out until asked for, and big folders are closed.
+ */
+export function DependencyView({
   graph,
+  map,
   selected,
   onSelect,
 }: {
   graph: DependencyGraph;
+  map?: boolean;
+  selected?: string | null;
+  onSelect?: (node: GraphNode) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const hidden = graph.nodes.filter(startupOnly).length;
+  const shown = useMemo(() => (all ? graph : withoutStartup(graph)), [graph, all]);
+  const folders = useMemo(() => bigFolders(shown), [shown]);
+  const drawn = useMemo(() => collapseFolders(shown, folders, open), [shown, folders, open]);
+  // Set on the endpoint only when what it uses could not be told apart.
+  const unsure = graph.nodes.find((n) => n.kind === "endpoint")?.note;
+  const folding: Folding = {
+    folders,
+    open,
+    onToggle: (id) => {
+      const next = new Set(open);
+      if (!next.delete(id)) next.add(id);
+      setOpen(next);
+    },
+  };
+
+  return (
+    <>
+      {(hidden > 0 || unsure) && (
+        <div className="border-b border-line px-3 py-2 text-sm">
+          {hidden > 0 && (
+            <label className="flex min-h-6 cursor-pointer items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 shrink-0 accent-[var(--color-ink)]"
+                checked={all}
+                onChange={() => setAll(!all)}
+              />
+              <span>
+                Show what the app only loads to start (<span className="tabular-nums">{hidden}</span>)
+              </span>
+            </label>
+          )}
+          {unsure && <p className="text-ink-2 first-letter:uppercase">{reveal(unsure)}</p>}
+        </div>
+      )}
+      {map && <DependencyMap graph={drawn} {...folding} selected={selected ?? null} onSelect={onSelect} />}
+      <DependencyTable graph={shown} {...folding} selected={selected ?? null} onSelect={onSelect} />
+    </>
+  );
+}
+
+function DependencyMap({
+  graph,
+  folders,
+  open,
+  onToggle,
+  selected,
+  onSelect,
+}: Folding & {
+  graph: DependencyGraph;
   selected: string | null;
-  onSelect: (node: GraphNode) => void;
+  onSelect: ((node: GraphNode) => void) | undefined;
 }) {
   const [panel, setPanel] = useState(0);
   const refit = useRef<() => void>(undefined);
@@ -80,33 +188,59 @@ export function DependencyMap({
     observer.observe(box);
     return () => observer.disconnect();
   }, []);
-  const { nodes, edges, height, perRow } = useMemo(() => fitLayout(graph, panel), [graph, panel]);
+  const layout = useMemo(() => fitLayout(graph, panel), [graph, panel]);
+  const { nodes, edges, height, perRow } = layout;
+  const canvas = useRef<HTMLDivElement>(null);
+  const frame = (instance: ReactFlowInstance<MapNode, RoutedFlowEdge>) => {
+    const box = canvas.current;
+    const top = box && topView(layout, { width: box.clientWidth, height: box.clientHeight });
+    void (top ? instance.setViewport(top) : instance.fitView(FIT));
+  };
   // On a phone the drawing is unreadable; the table below says the same.
   const wide = useMediaQuery("(min-width: 700px)");
   const flowNodes: MapNode[] = nodes.map(({ node, x, y }) => ({
     id: node.id,
     type: "dependency",
     position: { x, y },
-    data: { node },
+    data: { node, folder: folders.find((f) => f.id === node.id) },
     selected: node.id === selected,
     ariaLabel: `${node.label}, ${KIND[node.kind]}, ${NODE_STATUS[node.status].label}`,
     width: NODE_WIDTH,
     height: NODE_HEIGHT,
   }));
-  const flowEdges = edges.map((edge) => ({
+  // Lines share gaps, so those of the selected box are drawn over the others.
+  const touches = (edge: { from: string; to: string }) => edge.from === selected || edge.to === selected;
+  const flowEdges: RoutedFlowEdge[] = [...edges].sort((a, b) => Number(touches(a)) - Number(touches(b))).map((edge) => ({
     id: `${edge.from}>${edge.to}:${edge.kind}`,
     source: edge.from,
     target: edge.to,
     type: "routed" as const,
     data: { points: edge.points },
-    markerEnd: { type: MarkerType.ArrowClosed, color: "#6b788c" },
+    markerEnd: { type: MarkerType.ArrowClosed, color: touches(edge) ? "#8cbcff" : "#6b788c" },
+    style: {
+      ...(edge.kind === THROUGH ? { strokeDasharray: "4 4" } : {}),
+      ...(touches(edge) ? { stroke: "var(--color-focus)", strokeWidth: 2 } : {}),
+    },
     ariaLabel: edge.kind,
   }));
   const legend: NodeStatus[] = ["real", "mocked", "missing"];
 
+  const opened = folders.filter((f) => open.has(f.id));
+
   return (
     <>
+      {wide && opened.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs">
+          <span className="text-ink-3">Open folders</span>
+          {opened.map((folder) => (
+            <button key={folder.id} type="button" className="btn font-mono text-xs" onClick={() => onToggle(folder.id)}>
+              Close {folder.label}
+            </button>
+          ))}
+        </div>
+      )}
       {wide && (
+      <div ref={canvas}>
       <div ref={measure} className="border-b border-line" style={{ height: Math.min(Math.max(height + 80, 240), 680) }}>
         <ReactFlow
           key={`${perRow}:${graph.nodes.map((n) => n.id).join("|")}`}
@@ -114,11 +248,10 @@ export function DependencyMap({
           edges={flowEdges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
-          onNodeClick={(_, node) => onSelect(node.data.node)}
-          fitView
-          fitViewOptions={FIT}
+          onNodeClick={(_, node) => (node.data.folder ? onToggle(node.id) : onSelect?.(node.data.node))}
           onInit={(instance) => {
-            refit.current = () => void instance.fitView(FIT);
+            refit.current = () => frame(instance);
+            frame(instance);
           }}
           minZoom={0.3}
           nodesDraggable={false}
@@ -131,6 +264,7 @@ export function DependencyMap({
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
+      </div>
       )}
       <ul className="flex flex-wrap gap-x-5 gap-y-1 px-3 py-2 text-xs text-ink-3">
         {legend.map((status) => (
@@ -139,22 +273,55 @@ export function DependencyMap({
             {NODE_STATUS[status].means}
           </li>
         ))}
+        {wide && edges.some((e) => e.kind === THROUGH) && <li>A dashed line passes through something that is not shown.</li>}
       </ul>
     </>
   );
 }
 
 /** The same facts as the drawing, problems first, readable by keyboard and on a phone. */
-export function DependencyTable({
+function DependencyTable({
   graph,
+  folders,
+  open,
+  onToggle,
   selected,
   onSelect,
-}: {
+}: Folding & {
   graph: DependencyGraph;
   selected: string | null;
-  onSelect: (node: GraphNode) => void;
+  onSelect: ((node: GraphNode) => void) | undefined;
 }) {
-  const rows = [...graph.nodes].filter((n) => n.kind !== "endpoint").sort(byStatus);
+  const grouped = new Set(folders.flatMap((f) => f.members.map((n) => n.id)));
+  // A folder sorts where its worst file would.
+  const rows = [
+    ...graph.nodes.filter((n) => n.kind !== "endpoint" && !grouped.has(n.id)).map((node) => ({ node, folder: undefined })),
+    ...folders.map((folder) => ({ node: { ...folder, kind: "file" as const, file: null, note: null }, folder })),
+  ].sort((a, b) => byStatus(a.node, b.node));
+
+  const row = (node: GraphNode, inside = false) => (
+    <tr key={node.id} className={cx(selected === node.id && "bg-raised")}>
+      <td className={cx(inside && "!pl-8")}>
+        {onSelect ? (
+          <button type="button" className="link link-target cursor-pointer text-left font-mono text-xs [overflow-wrap:anywhere]" onClick={() => onSelect(node)}>
+            {node.label}
+          </button>
+        ) : (
+          <span className="block font-mono text-xs [overflow-wrap:anywhere]">{node.label}</span>
+        )}
+        <span className="block text-xs text-ink-3">
+          {KIND[node.kind]}
+          {node.used_by_endpoint === false && ", loaded at start"}
+        </span>
+        <span className="block text-xs text-ink-2 sm:hidden">{node.note && <Prose text={node.note} />}</span>
+      </td>
+      <td>
+        <NodeStatusTag status={node.status} />
+      </td>
+      <td className="hidden text-ink-2 sm:table-cell"><Prose text={node.note ?? "-"} /></td>
+    </tr>
+  );
+
   return (
     <div className="overflow-x-auto border-t border-line">
       <table className="data">
@@ -168,21 +335,44 @@ export function DependencyTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((node) => (
-            <tr key={node.id} className={cx(selected === node.id && "bg-raised")}>
-              <td>
-                <button type="button" className="link link-target cursor-pointer text-left font-mono text-xs [overflow-wrap:anywhere]" onClick={() => onSelect(node)}>
-                  {node.label}
-                </button>
-                <span className="block text-xs text-ink-3">{KIND[node.kind]}</span>
-                <span className="block text-xs text-ink-2 sm:hidden">{node.note && <Prose text={node.note} />}</span>
-              </td>
-              <td>
-                <NodeStatusTag status={node.status} />
-              </td>
-              <td className="hidden text-ink-2 sm:table-cell"><Prose text={node.note ?? "-"} /></td>
-            </tr>
-          ))}
+          {rows.map(({ node, folder }) => {
+            if (!folder) return row(node);
+            const expanded = open.has(folder.id);
+            const Caret = expanded ? CaretDownIcon : CaretRightIcon;
+            return (
+              <Fragment key={folder.id}>
+                <tr>
+                  <td>
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      className="flex min-h-6 cursor-pointer items-center gap-1.5 text-left font-mono text-xs font-medium [overflow-wrap:anywhere]"
+                      onClick={() => onToggle(folder.id)}
+                    >
+                      <Caret aria-hidden className="size-3.5 shrink-0" />
+                      {folder.label}
+                    </button>
+                    <span className="block text-xs text-ink-3">folder, {plural(folder.members.length, "file")}</span>
+                  </td>
+                  <td>
+                    {(["missing", "mocked", "real"] as const).map((status) => {
+                      const count = folder.members.filter((n) => n.status === status).length;
+                      return (
+                        count > 0 && (
+                          <span key={status} className="mr-3 inline-flex items-center gap-1 whitespace-nowrap">
+                            <NodeStatusTag status={status} />
+                            <span className="text-xs tabular-nums text-ink-3">{count}</span>
+                          </span>
+                        )
+                      );
+                    })}
+                  </td>
+                  <td className="hidden text-ink-3 sm:table-cell">-</td>
+                </tr>
+                {expanded && folder.members.map((member) => row(member, true))}
+              </Fragment>
+            );
+          })}
         </tbody>
       </table>
     </div>

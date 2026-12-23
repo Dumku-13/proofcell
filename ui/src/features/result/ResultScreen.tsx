@@ -8,12 +8,12 @@ import type { SessionResult } from "../../api/types";
 import { RESULT_TABS } from "../../lib/resultTabs";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
 import { SandboxCell } from "../../components/SandboxCell";
-import { Empty, ErrorNote, Loading, Page, PageHeader, Panel, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
+import { Empty, ErrorNote, FailureNote, Loading, Page, PageHeader, Panel, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
 import { countOutcomes } from "../../lib/checks";
 import { formatDateTime, formatDuration, isFinal, plural } from "../../lib/format";
 import { countSeverities } from "../../lib/severity";
 import { useTitle } from "../../lib/useTitle";
-import { DependencyTable } from "../endpoint/DependencyMap";
+import { DependencyView } from "../endpoint/DependencyMap";
 import { Changes } from "./Changes";
 import { Checks } from "./Checks";
 import { Matrix } from "./Matrix";
@@ -72,7 +72,7 @@ function Result({ result }: { result: SessionResult }) {
         }
         actions={<Actions result={result} />}
       />
-      {session.status === "failed" && <ErrorNote className="mb-3" error={new Error(session.error ?? "The run failed.")} />}
+      {session.status === "failed" && <FailureNote className="mb-3" message={session.error ?? "The run failed."} />}
       {session.status === "cancelled" && (
         <p className="hatch mb-3 rounded-md border border-dashed border-medium px-3 py-2 text-sm text-medium">
           This run was cancelled. What follows is only what finished before that.
@@ -140,7 +140,7 @@ function Result({ result }: { result: SessionResult }) {
             <SandboxCell sandbox={result.sandbox} />
             {result.graph && (
               <Panel title="What it was built from">
-                <DependencyTable graph={result.graph} selected={null} onSelect={() => undefined} />
+                <DependencyView graph={result.graph} />
               </Panel>
             )}
           </div>

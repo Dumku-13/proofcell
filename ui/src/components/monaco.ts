@@ -15,7 +15,8 @@ monaco.editor.defineTheme("proofcell", {
   base: "vs-dark",
   inherit: true,
   rules: [
-    { token: "comment", foreground: "8592a3", fontStyle: "italic" },
+    // Light enough to read on the marked line too.
+    { token: "comment", foreground: "9aa6b8", fontStyle: "italic" },
     { token: "keyword", foreground: "9fc1f5" },
     { token: "string", foreground: "c9d8b0" },
     { token: "number", foreground: "e3c48f" },

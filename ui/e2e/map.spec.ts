@@ -1,0 +1,124 @@
+import type { Page } from "@playwright/test";
+import { expect, expectNoViolations, firstProject, reset, smallTargets, startRun, test } from "./support";
+
+const SWITCH = "Show what the app only loads to start (282)";
+
+async function open(page: Page, map = "large") {
+  await reset(page, { map });
+  const project = await firstProject(page);
+  await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /users/search")}`);
+  await expect(page.locator(".react-flow__node").first()).toBeVisible();
+}
+
+const node = (page: Page, id: string) => page.locator(`.react-flow__node[data-id="${id}"]`);
+const row = (page: Page, name: string) => page.getByRole("row").filter({ has: page.getByRole("button", { name, exact: true }) });
+
+test("what the app only loads to start is out of the map until asked for", async ({ page }) => {
+  await open(page);
+  const box = page.getByRole("checkbox", { name: SWITCH });
+  await expect(box).not.toBeChecked();
+  await expect(node(page, "file:routes/mock-001.js")).toHaveCount(0);
+  await expect(node(page, "folder:routes")).toHaveCount(0);
+  await expect(node(page, "package:mock-startup-1")).toHaveCount(0);
+  await expect(row(page, "setup/")).toHaveCount(0);
+  // Missing stays in view: it can be what stops the app from starting.
+  await expect(node(page, "package:mock-undeclared")).toContainText("missing package, at start");
+  await expect(row(page, "mock-undeclared")).toBeVisible();
+  await expect(page.getByText("A dashed line passes through something that is not shown.")).toBeVisible();
+
+  await box.check();
+  await expect(node(page, "folder:routes")).toContainText("240 files, 240 mocked");
+  await expect(node(page, "folder:setup")).toContainText("30 files");
+  await expect(node(page, "package:mock-startup-1")).toBeVisible();
+  await expect(row(page, "routes/")).toBeVisible();
+  await expect(page.getByText("A dashed line passes through")).toHaveCount(0);
+
+  await box.uncheck();
+  await expect(node(page, "folder:routes")).toHaveCount(0);
+});
+
+test("a folder of more than eight files is one box until it is opened", async ({ page }) => {
+  await open(page);
+  await expect(node(page, "folder:models")).toContainText("models/");
+  await expect(node(page, "folder:models")).toContainText("22 files");
+  await expect(node(page, "file:models/mock-001.js")).toHaveCount(0);
+  // Six files stay as they are.
+  await expect(node(page, "file:lib/mock-001.js")).toBeVisible();
+
+  // From the drawing, and closed again above it.
+  await node(page, "folder:data").click();
+  await expect(node(page, "file:data/mock-001.js")).toHaveCount(1);
+  await page.getByRole("button", { name: "Close data/" }).click();
+  await expect(node(page, "folder:data")).toHaveCount(1);
+
+  // From the table, by keyboard.
+  const toggle = page.getByRole("button", { name: "models/", exact: true });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(row(page, "models/mock-022.js")).toBeVisible();
+  await expect(node(page, "file:models/mock-022.js")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(row(page, "models/mock-022.js")).toHaveCount(0);
+});
+
+test("the map of a large app opens at the endpoint and reads at desktop width", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  await page.getByRole("checkbox", { name: SWITCH }).check();
+  await page.getByRole("checkbox", { name: SWITCH }).uncheck();
+  await expect(node(page, "endpoint")).toBeInViewport();
+  // Never shrunk below the size at which a label reads.
+  const width = await node(page, "endpoint").evaluate((el) => el.getBoundingClientRect().width);
+  expect(width).toBeGreaterThanOrEqual(168 * 0.7 - 1);
+  await expectNoViolations(page);
+  expect(await smallTargets(page)).toEqual([]);
+});
+
+test("on a phone the same choices apply to the list", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await reset(page, { map: "large" });
+  const project = await firstProject(page);
+  await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /users/search")}`);
+  await expect(row(page, "models/")).toBeVisible();
+  await expect(row(page, "setup/")).toHaveCount(0);
+  await page.getByRole("checkbox", { name: SWITCH }).check();
+  await expect(row(page, "setup/")).toBeVisible();
+  await page.getByRole("button", { name: "setup/", exact: true }).click();
+  await expect(row(page, "setup/mock-001.js")).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  await expectNoViolations(page);
+  expect(await smallTargets(page)).toEqual([]);
+});
+
+test("a graph that does not tell them apart has no switch", async ({ page }) => {
+  await open(page, "small");
+  await expect(page.getByRole("checkbox", { name: /only loads to start/ })).toHaveCount(0);
+});
+
+test("when what the endpoint uses cannot be told, it says so", async ({ page }) => {
+  await open(page, "unsure");
+  await expect(page.getByText("Everything the app loads is counted as used by this endpoint", { exact: false })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /only loads to start/ })).toHaveCount(0);
+});
+
+test("a failed run shows the line that matters, with the trace folded under Details", async ({ page }) => {
+  await reset(page, { crash: true });
+  const id = await startRun(page, "GET /users/search");
+  const headline = "app stopped while starting (exit code 1): Error: Cannot find module 'mock-missing-module'";
+  for (const path of [`/runs/${id}`, `/runs/${id}/result`]) {
+    await page.goto(path);
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText(headline);
+    const trace = alert.getByLabel("Full error");
+    await expect(trace).toBeHidden();
+    await alert.getByText("Details").click();
+    await expect(trace).toContainText("at Module._mock11");
+    // The app's own words are text, never markup.
+    await expect(trace).toContainText("<img src=x onerror=alert(1)>");
+    await expect(alert.locator("img")).toHaveCount(0);
+    await expectNoViolations(page);
+  }
+});
