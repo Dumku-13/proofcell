@@ -929,6 +929,30 @@ fn an_endpoint_uses_what_its_handler_and_middleware_reach_and_no_more() {
 }
 
 #[test]
+fn a_name_declared_thousands_of_times_gives_up_and_counts_everything() {
+    let many = 4000;
+    let declared = "var x = 1;\n".repeat(many);
+    let used = "x;".repeat(many);
+    let server = format!(
+        "const app = require('express')();
+         const other = require('./other');
+         {declared}
+         app.get('/heavy', (req, res) => {{ {used} res.end() }});
+         app.listen(3000);"
+    );
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
+        ("server.js", &server),
+        ("other.js", "module.exports = 1"),
+    ]);
+    let started = std::time::Instant::now();
+    let (used, only_startup) = split(dir.path(), "GET /heavy");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    assert!(only_startup.is_empty(), "{only_startup:?}");
+    assert!(used.iter().any(|l| l == "other.js"), "{used:?}");
+}
+
+#[test]
 fn only_addresses_that_are_requested_are_services() {
     let dir = project(&[
         (

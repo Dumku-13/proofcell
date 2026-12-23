@@ -10,7 +10,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::Node;
 
-/// Syntax nodes that may be looked at before giving up and counting everything.
+/// Syntax nodes and declarations that may be looked at before giving up and counting
+/// everything.
 const MAX_VISITS: usize = 5_000_000;
 const NO_HANDLER: &str = "its handler could not be followed";
 const HIDDEN_LOAD: &str = "it loads modules by a name that cannot be read from the source";
@@ -52,7 +53,9 @@ struct Walker<'a> {
     function_files: BTreeSet<usize>,
     bindings: HashMap<usize, Bindings>,
     queue: Vec<Work>,
+    /// What has been queued, so that nothing is held twice.
     seen: HashSet<(Span, bool)>,
+    queued: HashSet<String>,
     opened: BTreeSet<usize>,
     visits: usize,
     usage: Usage,
@@ -160,7 +163,7 @@ impl Walker<'_> {
                     .id_of(&target)
                     .is_some_and(|id| self.function_files.contains(&id));
                 if !(registration && holds_a_function) {
-                    self.queue.push(Work::File(target));
+                    self.queue_file(target);
                 }
             }
             Import::Package(name) => {
@@ -171,6 +174,28 @@ impl Walker<'_> {
             }
             Import::Missing(_) => {}
         }
+    }
+
+    fn queue_file(&mut self, path: String) {
+        if self.queued.insert(path.clone()) {
+            self.queue.push(Work::File(path));
+        }
+    }
+
+    fn queue_part(&mut self, span: Span, registration: bool) {
+        if self.seen.insert((span, registration)) {
+            self.queue.push(Work::Part(span, registration));
+        }
+    }
+
+    /// Counts work done. Once there has been too much, everything counts as used.
+    fn charge(&mut self, work: usize) -> bool {
+        self.visits = self.visits.saturating_add(work);
+        if self.visits <= MAX_VISITS {
+            return true;
+        }
+        self.usage.unknown = Some(TOO_LARGE);
+        false
     }
 
     /// Marks a file as used in part. What it imports only for effect runs either way.
@@ -204,16 +229,28 @@ impl Walker<'_> {
         self.open(file);
         let mut nodes = Vec::new();
         pc_js::walk(node, &mut |n| nodes.push(n));
-        self.visits += nodes.len();
+        if !self.charge(nodes.len()) {
+            return;
+        }
         self.bindings
             .entry(file)
             .or_insert_with(|| bindings(source));
+        // Loads already followed from here.
+        let mut loads: HashSet<String> = HashSet::new();
         for node in nodes {
+            if self.visits > MAX_VISITS {
+                return;
+            }
             match node.kind() {
                 "identifier" | "shorthand_property_identifier" => {
                     let at = node.start_byte();
+                    let name = source.text(node);
+                    let declared = self.bindings[&file].get(name).map_or(0, Vec::len);
+                    if !self.charge(declared) {
+                        return;
+                    }
                     let found: Vec<(Option<String>, usize, usize)> = self.bindings[&file]
-                        .get(source.text(node))
+                        .get(name)
                         .into_iter()
                         .flatten()
                         .filter(|((from, to), _)| (*from..*to).contains(&at))
@@ -222,21 +259,25 @@ impl Walker<'_> {
                             Bound::Declaration(from, to) => (None, *from, *to),
                         })
                         .collect();
-                    self.visits += found.len();
                     for (spec, from, to) in found {
                         match spec {
-                            Some(spec) => self.import(file, &spec, registration),
+                            Some(spec) => {
+                                if loads.insert(spec.clone()) {
+                                    self.import(file, &spec, registration);
+                                }
+                            }
                             // Not the declaration being read.
                             None if (from, to) != (start, end) => {
-                                let part = (file, from, to);
-                                self.queue.push(Work::Part(part, registration));
+                                self.queue_part((file, from, to), registration);
                             }
                             None => {}
                         }
                     }
                 }
                 "call_expression" => {
-                    if let Some(spec) = loaded(source, node) {
+                    if let Some(spec) = loaded(source, node)
+                        && loads.insert(spec.clone())
+                    {
                         self.import(file, &spec, registration);
                     }
                 }
@@ -275,8 +316,9 @@ impl Walker<'_> {
         let Some(facts) = id.map(|id| &analysis.facts[id]) else {
             return;
         };
-        self.queue
-            .extend(facts.files.iter().cloned().map(Work::File));
+        for file in &facts.files {
+            self.queue_file(file.clone());
+        }
         self.usage.packages.extend(facts.packages.iter().cloned());
         self.usage.builtins.extend(facts.builtins.iter().cloned());
         self.usage.env.extend(facts.env.keys().cloned());
@@ -288,16 +330,11 @@ impl Walker<'_> {
     fn drain(&mut self) {
         while let Some(work) = self.queue.pop() {
             if self.visits > MAX_VISITS {
-                self.usage.unknown = Some(TOO_LARGE);
                 self.queue.clear();
                 return;
             }
             match work {
-                Work::Part(span, registration) => {
-                    if self.seen.insert((span, registration)) {
-                        self.part(span, registration);
-                    }
-                }
+                Work::Part(span, registration) => self.part(span, registration),
                 Work::File(path) => self.whole(path),
             }
         }
@@ -312,6 +349,7 @@ pub(crate) fn usage(root: &Path, analysis: &Analysis, route: &Route) -> Usage {
         bindings: HashMap::new(),
         queue: Vec::new(),
         seen: HashSet::new(),
+        queued: HashSet::new(),
         opened: BTreeSet::new(),
         visits: 0,
         usage: Usage::default(),
@@ -330,12 +368,12 @@ pub(crate) fn usage(root: &Path, analysis: &Analysis, route: &Route) -> Usage {
             walker.usage.unknown = Some(NO_HANDLER);
         }
     }
-    walker
-        .queue
-        .extend(route.functions.iter().map(|s| Work::Part(*s, false)));
-    walker
-        .queue
-        .extend(route.registrations.iter().map(|s| Work::Part(*s, true)));
+    for span in &route.functions {
+        walker.queue_part(*span, false);
+    }
+    for span in &route.registrations {
+        walker.queue_part(*span, true);
+    }
     walker.drain();
     // Whatever the route does, the framework serves it.
     walker.usage.packages.insert("express".to_owned());
