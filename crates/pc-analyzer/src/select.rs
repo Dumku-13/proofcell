@@ -648,7 +648,7 @@ pub(crate) fn fake_env(analysis: &Analysis, selection: &Selection) -> BTreeMap<S
         .filter_map(|p| analysis.id_of(p))
         .flat_map(|id| analysis.facts[id].env.keys());
     let port = analysis.config.port.unwrap_or(3000);
-    for name in read {
+    for name in read.filter(|name| !from_system(name)) {
         env.insert(name.clone(), fake_value(name, port, &selection.services));
     }
     env.insert("PORT".to_owned(), port.to_string());
@@ -659,6 +659,67 @@ pub(crate) fn fake_env(analysis: &Analysis, selection: &Selection) -> BTreeMap<S
     }
     env.extend(analysis.config.env.clone());
     env
+}
+
+/// Variables that the system or Node sets. A made-up value in one of them can stop an app
+/// that would otherwise run, so they are left as the sandbox has them, mostly unset, unless
+/// proofcell.json gives them.
+pub(crate) fn from_system(name: &str) -> bool {
+    const SYSTEM: [&str; 39] = [
+        // The shell and the account.
+        "HOME",
+        "PATH",
+        "PWD",
+        "OLDPWD",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "HOSTNAME",
+        "OSTYPE",
+        "TERM",
+        "TZ",
+        "COLUMNS",
+        "LINES",
+        "NO_COLOR",
+        "FORCE_COLOR",
+        // Temporary folders and the language.
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "LANG",
+        "LANGUAGE",
+        // Node and what runs it.
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "NODE_DEBUG",
+        "NODE_EXTRA_CA_CERTS",
+        "UV_THREADPOOL_SIZE",
+        "CI",
+        // A made-up proxy would catch the app's own calls.
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        // Windows only, so never there in the sandbox.
+        "USERPROFILE",
+        "USERNAME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "COMPUTERNAME",
+        "COMSPEC",
+        "SYSTEMROOT",
+        "WINDIR",
+        "PROGRAMFILES",
+        "OS",
+    ];
+    let upper = name.to_ascii_uppercase();
+    // Windows and proxy variables are written in either case; the rest only as here.
+    let either_case = upper.ends_with("_PROXY")
+        || matches!(
+            upper.as_str(),
+            "COMSPEC" | "SYSTEMROOT" | "WINDIR" | "PROGRAMFILES"
+        );
+    let written = if either_case { upper.as_str() } else { name };
+    SYSTEM.contains(&written) || ["LC_", "npm_", "XDG_"].iter().any(|p| name.starts_with(p))
 }
 
 // The sandbox creates its databases with exactly these hosts and credentials.
@@ -716,7 +777,7 @@ fn fake_value(name: &str, port: u16, services: &[ServiceSpec]) -> String {
         port.to_string()
     } else if upper == "NODE_ENV" {
         "development".to_owned()
-    } else if upper == "HOST" || upper == "HOSTNAME" {
+    } else if upper == "HOST" {
         "0.0.0.0".to_owned()
     } else if has(&["SECRET", "KEY", "TOKEN", "PASSWORD", "SALT"]) {
         format!(

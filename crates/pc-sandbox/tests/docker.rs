@@ -1536,7 +1536,8 @@ async fn the_kill_switch_ends_the_wait_for_an_app() {
 #[ignore = "needs Docker"]
 async fn made_up_environment_values_are_named() {
     let _shared = EVERYONE.read().await;
-    // Reads two variables the user sets nowhere, and one that proofcell.json sets.
+    // Reads two variables the user sets nowhere, one that proofcell.json sets, and some
+    // that the system, Node or Proofcell itself decides.
     let dir = project(&[
         ("package.json", r#"{"dependencies":{"express":"^5.1.0"}}"#),
         ("proofcell.json", r#"{"env":{"REGION":"here"}}"#),
@@ -1546,6 +1547,9 @@ async fn made_up_environment_values_are_named() {
              const { API_BASE_URL, API_TOKEN, REGION } = process.env;\n\
              app.get('/x', (req, res) => res.json({ host: new URL(API_BASE_URL).host }));\n\
              if (!API_TOKEN || !REGION) process.exit(1);\n\
+             const { HOME, PATH, NODE_OPTIONS, NODE_ENV } = process.env;\n\
+             const made = [HOME, PATH, NODE_OPTIONS].some((v) => /pc-fake/.test(v));\n\
+             if (made || NODE_ENV !== 'development') process.exit(1);\n\
              app.listen(3000);",
         ),
     ]);

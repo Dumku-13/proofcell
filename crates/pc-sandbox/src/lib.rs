@@ -614,12 +614,13 @@ async fn launch(
 }
 
 /// The names of the variables the app reads that neither the user nor a service of the
-/// sandbox gives a value, so one was made up.
+/// sandbox gives a value, so one was made up. `NODE_ENV=development` is a choice, not a
+/// stand-in for anything.
 fn made_up(spec: &SandboxSpec) -> Option<String> {
     const SHOWN: usize = 20;
     let given = |name: &str| {
         let services = &spec.plan.services;
-        name == "PORT"
+        matches!(name, "PORT" | "NODE_ENV")
             || spec.config.env.contains_key(name)
             || services.iter().any(|s| s.env == name)
     };
