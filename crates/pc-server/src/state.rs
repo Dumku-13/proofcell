@@ -3,7 +3,7 @@ use anyhow::Result;
 use pc_core::{DependencyGraph, Endpoint, Guard, Project};
 use pc_store::Store;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, Semaphore, watch};
@@ -157,6 +157,7 @@ impl AppState {
     }
 
     pub fn forget_workspace(&self, path: &str) {
+        self.engine.forget(Path::new(path));
         lock(&self.endpoints).remove(path);
         lock(&self.graphs).retain(|(of, _), _| of != path);
     }

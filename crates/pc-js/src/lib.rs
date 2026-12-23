@@ -3,6 +3,7 @@
 
 use anyhow::{Context, Result};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tree_sitter::{Language, Node, Parser, Tree};
 
 const EXTENSIONS: [&str; 8] = ["js", "cjs", "mjs", "jsx", "ts", "cts", "mts", "tsx"];
@@ -76,6 +77,56 @@ pub fn parse_file(root: &Path, path: &str) -> Result<SourceFile> {
     let source =
         std::fs::read_to_string(root.join(path)).with_context(|| format!("read {path}"))?;
     parse(path, source)
+}
+
+/// Reading many files is mostly waiting, but a machine that builds and runs sandboxes has
+/// other things to do.
+const THREADS: usize = 4;
+/// As much as a program's first thread has, so that nothing that works there fails here.
+const THREAD_STACK: usize = 8 * 1024 * 1024;
+
+/// `work` on each of `items`, on a few threads. The results are in the order of `items`.
+pub fn on_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(THREADS)
+        .min(items.len());
+    let next = AtomicUsize::new(0);
+    // Each takes the next item that nobody has, so one slow file holds up one thread.
+    let take = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, work(item)));
+        }
+    };
+    let mut done = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                let thread = std::thread::Builder::new().stack_size(THREAD_STACK);
+                // Without another thread, this one does it all.
+                thread.spawn_scoped(scope, take).ok()
+            })
+            .collect();
+        let mut done = take();
+        for other in others {
+            match other.join() {
+                Ok(more) => done.extend(more),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// [`parse_file`] for each path, on a few threads, in the order given.
+pub fn parse_files(root: &Path, paths: &[String]) -> Vec<Result<SourceFile>> {
+    on_threads(paths, |path| parse_file(root, path))
 }
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
@@ -275,6 +326,37 @@ const BUILTINS: [&str; 42] = [
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn work_done_on_threads_comes_back_in_order() {
+        let items: Vec<usize> = (0..500).collect();
+        // The first ones take longest, so they finish last.
+        let found = super::on_threads(&items, |&i| {
+            std::thread::sleep(std::time::Duration::from_micros(500 - i as u64));
+            i * 2
+        });
+        assert_eq!(found, (0..1000).step_by(2).collect::<Vec<_>>());
+        assert_eq!(super::on_threads::<usize, usize>(&[], |_| 0), []);
+        assert_eq!(super::on_threads(&[7], |&i| i), [7]);
+    }
+
+    #[test]
+    fn parsed_files_keep_their_places_and_a_failed_one_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.js"), "a()").unwrap();
+        std::fs::write(dir.path().join("c.ts"), "const c: number = 1").unwrap();
+        let paths = ["a.js", "b.js", "c.ts"].map(str::to_owned);
+        let parsed = super::parse_files(dir.path(), &paths);
+        let of: Vec<Result<&str, String>> = parsed
+            .iter()
+            .map(|p| match p {
+                Ok(file) => Ok(file.path.as_str()),
+                Err(e) => Err(format!("{e:#}")),
+            })
+            .collect();
+        assert_eq!((&of[0], &of[2]), (&Ok("a.js"), &Ok("c.ts")));
+        assert!(of[1].as_ref().is_err_and(|e| e.starts_with("read b.js")));
+    }
+
     use super::*;
     use std::fs;
 

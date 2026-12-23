@@ -3,29 +3,57 @@
 use crate::engine::{DynamicRun, Engine, SandboxRequest};
 use anyhow::Result;
 use async_trait::async_trait;
+use pc_analyzer::Workspace;
 use pc_core::{
     BuildPlan, DependencyGraph, Endpoint, EventSink, Finding, Guard, HttpResponse, ProjectConfig,
     Target,
 };
 use pc_sandbox::{Sandbox, SandboxSpec};
 use pc_scanners::DynamicContext;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use uuid::Uuid;
 
 pub struct RealEngine {
     /// Marks our sandboxes, so that several servers can share one Docker.
-    pub instance: String,
+    instance: String,
+    /// The project asked about last. Reading a large one takes seconds and 100 MB, so one is
+    /// kept. A copy never changes in place, so its path says which it is.
+    opened: Mutex<Option<(PathBuf, Arc<Workspace>)>>,
+}
+
+impl RealEngine {
+    pub fn new(instance: String) -> Self {
+        Self {
+            instance,
+            opened: Mutex::default(),
+        }
+    }
+
+    /// Whoever asks while the project is being read waits for it instead of reading it too.
+    fn open(&self, root: &Path) -> Result<Arc<Workspace>> {
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((path, workspace)) = opened.as_ref()
+            && path == root
+        {
+            return Ok(workspace.clone());
+        }
+        // Not both in memory.
+        *opened = None;
+        let workspace = Arc::new(Workspace::open(root)?);
+        *opened = Some((root.to_owned(), workspace.clone()));
+        Ok(workspace)
+    }
 }
 
 #[async_trait]
 impl Engine for RealEngine {
     fn endpoints(&self, root: &Path) -> Result<Vec<Endpoint>> {
-        pc_analyzer::list_endpoints(root)
+        Ok(self.open(root)?.endpoints())
     }
 
     fn trace(&self, root: &Path, endpoint: &Endpoint) -> Result<DependencyGraph> {
-        pc_analyzer::trace(root, endpoint)
+        self.open(root)?.trace(endpoint)
     }
 
     fn config(&self, root: &Path) -> Result<ProjectConfig> {
@@ -33,7 +61,14 @@ impl Engine for RealEngine {
     }
 
     fn plan(&self, root: &Path, endpoint: &Endpoint) -> Result<BuildPlan> {
-        pc_analyzer::plan(root, endpoint)
+        self.open(root)?.plan(endpoint)
+    }
+
+    fn forget(&self, root: &Path) {
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        if opened.as_ref().is_some_and(|(path, _)| path == root) {
+            *opened = None;
+        }
     }
 
     fn scan(&self, root: &Path, project_id: Uuid) -> Result<pc_scanners::StaticScan> {
@@ -103,5 +138,38 @@ impl Engine for RealEngine {
             sink: run.sink,
         };
         pc_scanners::run_dynamic(context).await.map(drop)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_is_read_once_until_it_is_forgotten() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let (one, other) = (
+            fixtures.join("vuln-express"),
+            fixtures.join("fixed-express"),
+        );
+        let engine = RealEngine::new("test".into());
+        let first = engine.open(&one).unwrap();
+        assert!(Arc::ptr_eq(&first, &engine.open(&one).unwrap()));
+
+        engine.forget(&other);
+        assert!(Arc::ptr_eq(&first, &engine.open(&one).unwrap()));
+        engine.forget(&one);
+        assert!(!Arc::ptr_eq(&first, &engine.open(&one).unwrap()));
+
+        // Another project takes its place, and is not mistaken for it.
+        let endpoint = &engine.endpoints(&one).unwrap()[0];
+        assert!(!Arc::ptr_eq(
+            &engine.open(&one).unwrap(),
+            &engine.open(&other).unwrap()
+        ));
+        let graph = engine.trace(&one, endpoint).unwrap();
+        assert!(graph.nodes.iter().any(|n| n.id.contains("server.js")));
+        assert!(engine.open(&fixtures.join("no-such-app")).is_err());
     }
 }

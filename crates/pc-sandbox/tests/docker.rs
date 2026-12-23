@@ -1430,6 +1430,16 @@ async fn refused_dependencies_do_not_stop_the_build() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_pnpm_lockfile_decides_the_versions_that_are_installed() {
+    let _shared = EVERYONE.read().await;
+    let run = start(&fixture("engine-pnpm"), "GET /version").await;
+    // The range in package.json allows newer 4.x releases, which npm alone would take.
+    let body = get(&run.sandbox, "/version").await.body;
+    assert_eq!(body, r#"{"express":"4.18.2","minute":60000}"#);
+}
+
 /// Every database container of a running sandbox is read-only outside its tmpfs mounts.
 async fn assert_services_cannot_fill_the_disk(run: &str, roles: &[&str]) {
     for role in roles {
