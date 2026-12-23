@@ -6,4 +6,10 @@ export type GraphNode = { id: string, kind: NodeKind, label: string, status: Nod
 /**
  * Why it has this status, shown to the user.
  */
-note: string | null, };
+note: string | null, 
+/**
+ * Whether this endpoint uses it, through its handler or the middleware in front of
+ * it. `false` means the app only loads it in order to start. Absent where that is
+ * not told apart.
+ */
+used_by_endpoint?: boolean, };

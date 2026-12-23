@@ -74,6 +74,8 @@ pub(crate) struct List<'a> {
 pub(crate) struct Item<'a> {
     pub name: Option<Rc<str>>,
     pub value: Value<'a>,
+    /// The argument it was written as.
+    pub source: Option<(FileId, Node<'a>)>,
 }
 
 impl<'a> Item<'a> {
@@ -879,7 +881,11 @@ impl<'a> Interp<'a> {
             let value = self.eval(file, *arg, scope);
             size += 1 + elements(&value);
             let name = self.name_of(file, *arg);
-            out.push(Item { name, value });
+            out.push(Item {
+                name,
+                value,
+                source: Some((file, *arg)),
+            });
         }
         out
     }
@@ -1182,7 +1188,11 @@ impl<'a> Interp<'a> {
                     if let Value::Func(f) = self.eval(file, *callback, scope) {
                         for item in list.items.iter().take(100) {
                             let value = self.invoke(f, vec![item.clone()]);
-                            results.push(Item { name: None, value });
+                            results.push(Item {
+                                name: None,
+                                value,
+                                source: None,
+                            });
                         }
                     }
                     return self.array(results);

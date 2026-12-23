@@ -96,6 +96,12 @@ pub struct GraphNode {
     pub file: Option<String>,
     /// Why it has this status, shown to the user.
     pub note: Option<String>,
+    /// Whether this endpoint uses it, through its handler or the middleware in front of
+    /// it. `false` means the app only loads it in order to start. Absent where that is
+    /// not told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub used_by_endpoint: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

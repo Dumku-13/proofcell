@@ -16,7 +16,11 @@ pub(crate) struct Analysis {
     pub package: PackageJson,
     /// Project source paths, indexed by `FileId`.
     pub paths: Vec<String>,
+    /// The parsed files, indexed like `paths`.
+    pub files: Vec<SourceFile>,
     pub facts: Vec<Facts>,
+    /// Files that register routes or middleware.
+    pub registrars: BTreeSet<FileId>,
     pub routes: Vec<Route>,
     /// Modules that only export one router, with the files that mount it.
     pub router_modules: BTreeMap<FileId, BTreeSet<FileId>>,
@@ -65,16 +69,20 @@ impl Analysis {
 
         let routes = routes::flatten(&interp);
         let router_modules = router_modules(&mut interp, files.len());
+        let registrars = registrars(&interp);
+        drop(interp);
         let facts = files
             .iter()
             .map(|f| deps::facts(root, f, &aliases))
             .collect();
-        let paths = files.into_iter().map(|f| f.path).collect();
+        let paths = files.iter().map(|f| f.path.clone()).collect();
         Ok(Self {
             config,
             package,
             paths,
+            files,
             facts,
+            registrars,
             routes,
             router_modules,
             aliases,
@@ -91,6 +99,18 @@ impl Analysis {
             .find(|r| r.endpoint.id == endpoint_id)
             .with_context(|| format!("no endpoint {endpoint_id:?} in this project"))
     }
+}
+
+fn registrars(interp: &Interp<'_>) -> BTreeSet<FileId> {
+    let mut found = BTreeSet::new();
+    for object in &interp.objects {
+        if let Object::Router(router) = object {
+            found.extend(router.layers.iter().map(|layer| match layer {
+                Layer::Use { file, .. } | Layer::Route { file, .. } => *file,
+            }));
+        }
+    }
+    found
 }
 
 /// Modules whose whole export is a mounted router: these can be replaced by an empty one.
