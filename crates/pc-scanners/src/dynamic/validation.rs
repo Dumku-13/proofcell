@@ -79,6 +79,11 @@ async fn stack_trace_leak(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Sto
             }
             let again = probe(r, base, base.spec.with(input, broken)).await?;
             if !crashed(&again) {
+                r.inconclusive(format!(
+                    "a payload in {} `{}` succeeded once and not again",
+                    input.place(),
+                    input.name
+                ));
                 continue;
             }
             let trace = stack_trace(reply.body()).unwrap_or_default();
@@ -116,6 +121,11 @@ async fn missing_field(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
         }
         let again = probe(r, base, spec).await?;
         if !crashed(&again) {
+            r.inconclusive(format!(
+                "leaving out {} `{}` crashed once and not again",
+                input.place(),
+                input.name
+            ));
             continue;
         }
         r.report(Draft {

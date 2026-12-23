@@ -116,6 +116,11 @@ async fn sql_error_based(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop
             }
             let again = probe(r, base, base.spec.with(input, format!("{value}{quote}"))).await?;
             if database_error(&again).is_none() {
+                r.inconclusive(format!(
+                    "a payload in {} `{}` succeeded once and not again",
+                    input.place(),
+                    input.name
+                ));
                 continue;
             }
             let place = if in_body {
@@ -191,6 +196,11 @@ async fn sql_boolean(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
             if !same_answer(&true_again, &yes, &true_reply, &yes)
                 || !same_answer(&false_again, &no, &false_reply, &no)
             {
+                r.inconclusive(format!(
+                    "a payload in {} `{}` succeeded once and not again",
+                    input.place(),
+                    input.name
+                ));
                 continue;
             }
             r.report(sql_draft(
