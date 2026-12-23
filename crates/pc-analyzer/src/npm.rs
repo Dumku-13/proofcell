@@ -191,7 +191,7 @@ pub fn refused_packages<'a>(
                     // private scope's name may be somebody else's.
                     let alias = spec.and_then(|s| s.strip_prefix("npm:"));
                     let real = alias.map_or(name.as_str(), |a| name_and_spec(a).0);
-                    (registries.private_scope(real) && !addressed.contains(name))
+                    (registries.unsafe_to_guess(real) && !addressed.contains(name))
                         .then_some(ELSEWHERE)
                 })
         };
@@ -538,6 +538,8 @@ fn clean_yarn(
         let (mut bad_source, mut bad_header, mut bad_need) = (false, false, false);
         let mut package = String::new();
         let mut addressed = false;
+        // Whether any package the block stands for must not be fetched by name alone.
+        let mut guarded = false;
         // Names this block also gives by version.
         let mut by_version = Vec::new();
         for line in block.lines().filter(|l| !l.trim_start().starts_with('#')) {
@@ -547,6 +549,10 @@ fn clean_yarn(
                     let key = unquote(key);
                     let (name, spec) = name_and_spec(&key);
                     if let Some(spec) = spec {
+                        // An alias says which package it really is.
+                        let alias = spec.strip_prefix("npm:");
+                        let real = alias.map_or(name, |a| name_and_spec(a).0);
+                        guarded |= registries.unsafe_to_guess(real);
                         if package.is_empty() {
                             package = name.to_owned();
                         }
@@ -570,7 +576,7 @@ fn clean_yarn(
                 bad_need |= refused_spec(&unquote(value)).is_some();
             }
         }
-        let private = !addressed && registries.private_scope(&package);
+        let private = !addressed && guarded;
         bad_source |= private;
         if !(bad_source || bad_header || bad_need) {
             kept.push(block);
