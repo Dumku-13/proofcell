@@ -3,12 +3,14 @@
 
 mod aliases;
 mod analysis;
+mod bindings;
 mod config;
 mod deps;
 mod graph;
 mod hosts;
 mod interp;
 pub mod npm;
+mod outline;
 mod params;
 mod routes;
 mod select;
@@ -18,6 +20,8 @@ mod testing;
 #[cfg(test)]
 mod tests;
 mod usage;
+#[cfg(test)]
+mod usage_tests;
 
 pub use config::load_config;
 

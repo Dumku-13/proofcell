@@ -838,9 +838,12 @@ fn an_endpoint_uses_what_its_handler_and_middleware_reach_and_no_more() {
             "models/index.ts",
             "import { Sequelize } from 'sequelize'
              import { product } from './product'
-             export const db = new Sequelize('sqlite::memory:')",
+             import { coupon } from './coupon'
+             export const db = new Sequelize('sqlite::memory:')
+             product(db)",
         ),
-        ("models/product.ts", "export const product = 1"),
+        ("models/product.ts", "export const product = (db) => db"),
+        ("models/coupon.ts", "export const coupon = 1"),
         (
             "routes/verify.ts",
             "import { log } from '../lib/log'
@@ -893,6 +896,8 @@ fn an_endpoint_uses_what_its_handler_and_middleware_reach_and_no_more() {
         "routes/login.ts",
         "lib/sign.ts",
         "lib/roles.ts",
+        // Imported by a file that is used, but nothing names it.
+        "models/coupon.ts",
         "services/report.ts",
         "pdfkit",
         "JWT_SECRET",
