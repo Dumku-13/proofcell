@@ -25,6 +25,9 @@ const SAME_REGISTRY: [&str; 3] = [
 ];
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_LOCKFILE_BYTES: u64 = 20 * 1024 * 1024;
+/// Longer than any spec that could be allowed. It is the first thing looked at: a lockfile
+/// may hold a version of many megabytes, and be asked about it again and again.
+const MAX_SPEC: usize = 512;
 const BAD_SPEC: &str = "it is not a version from the npm registry (a git, URL or file dependency can run code while it is installed)";
 const BAD_SOURCE: &str = "the lockfile takes it from somewhere other than registry.npmjs.org";
 
@@ -110,6 +113,10 @@ pub fn valid_name(name: &str) -> bool {
 
 /// Why a dependency written as `spec` is not installed, if it is not.
 pub fn refused_spec(spec: &str) -> Option<&'static str> {
+    // Before `trim`, which reads as far as the spaces go.
+    if spec.len() > MAX_SPEC {
+        return Some(BAD_SPEC);
+    }
     let spec = spec.trim();
     let allowed = match spec.strip_prefix("npm:") {
         Some(alias) => {
@@ -124,9 +131,11 @@ pub fn refused_spec(spec: &str) -> Option<&'static str> {
 
 /// No `/`, `:` or `#`, so no path, URL or repository.
 fn is_version_or_tag(spec: &str) -> bool {
+    if spec.len() > 256 {
+        return false;
+    }
     let lower = spec.to_ascii_lowercase();
-    spec.len() <= 256
-        && spec
+    spec
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || " .*^~<>=|+-_".contains(c))
         // A folder or an archive next to `package.json`.

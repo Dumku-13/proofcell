@@ -20,7 +20,11 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
 const BATCH: usize = 500;
 /// How many times a list of results may be continued.
 const MAX_PAGES: usize = 20;
+/// More packages than this are not checked at all.
+pub const MAX_PACKAGES: usize = 20_000;
 const MAX_ADVISORIES: usize = 3000;
+/// How often an advisory may touch a package, over the whole check.
+const MAX_FINDINGS: usize = 10_000;
 const PARALLEL: usize = 8;
 const MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ADVISORY_BYTES: usize = 2 * 1024 * 1024;
@@ -103,51 +107,97 @@ fn rating(severity: Option<&Value>) -> Option<Severity> {
     }
 }
 
-/// What one advisory says about one installed package; `None` if it was withdrawn.
-fn advisory(id: &str, detail: &Value, package: &PackageVersion) -> Option<Advisory> {
-    if detail.get("withdrawn").is_some_and(|w| !w.is_null()) {
-        return None;
-    }
+/// What is kept of one advisory. The rest of the answer is dropped as it arrives.
+struct Record {
+    withdrawn: bool,
+    summary: String,
+    aliases: Vec<String>,
+    severity: Option<Severity>,
+    /// The versions that fix it, for each of the packages asked about.
+    fixed: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn list(value: Option<&Value>) -> &[Value] {
+    value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// Known malware, by the ids of the malicious packages database.
+fn is_malware(id: &str) -> bool {
+    id.starts_with("MAL-")
+}
+
+fn record(id: &str, detail: &Value, wanted: &BTreeSet<String>) -> Record {
     let text = |key: &str| detail.get(key).and_then(Value::as_str).map(plain);
     let summary = text("summary")
         .filter(|s| !s.is_empty())
         .or_else(|| text("details").filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "No summary is published".to_owned());
-    let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
-    let aliases = list(detail.get("aliases"))
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|a| valid_id(a))
-        .take(MAX_LIST)
-        .map(str::to_owned)
-        .collect();
-    let fixed: BTreeSet<String> = list(detail.get("affected"))
-        .iter()
-        .filter(|a| {
-            a.pointer("/package/ecosystem").and_then(Value::as_str) == Some("npm")
-                && a.pointer("/package/name").and_then(Value::as_str) == Some(&package.name)
-        })
-        .flat_map(|a| list(a.get("ranges")))
-        // A `GIT` range holds commits, not versions.
-        .filter(|r| r.get("type").and_then(Value::as_str) != Some("GIT"))
-        .flat_map(|r| list(r.get("events")))
-        .filter_map(|e| e.get("fixed").and_then(Value::as_str).map(str::to_owned))
-        .filter(|v| {
-            v.len() <= 100
-                && v.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
-        })
-        .collect();
-    Some(Advisory {
+    let aliases = || {
+        list(detail.get("aliases"))
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|a| valid_id(a))
+    };
+    // Malware is critical whether or not anyone has rated it.
+    let severity = if is_malware(id) || aliases().any(is_malware) {
+        Some(Severity::Critical)
+    } else {
+        rating(detail.pointer("/database_specific/severity"))
+    };
+    let mut fixed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for affected in list(detail.get("affected")) {
+        let Some(name) = affected.pointer("/package/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let ecosystem = affected
+            .pointer("/package/ecosystem")
+            .and_then(Value::as_str);
+        if ecosystem != Some("npm") || !wanted.contains(name) {
+            continue;
+        }
+        let versions = list(affected.get("ranges"))
+            .iter()
+            // A `GIT` range holds commits, not versions.
+            .filter(|r| r.get("type").and_then(Value::as_str) != Some("GIT"))
+            .flat_map(|r| list(r.get("events")))
+            .filter_map(|e| e.get("fixed").and_then(Value::as_str))
+            .filter(|v| {
+                v.len() <= 100
+                    && v.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+            });
+        let kept = fixed.entry(name.to_owned()).or_default();
+        for version in versions {
+            if kept.len() < MAX_LIST {
+                kept.insert(version.to_owned());
+            }
+        }
+    }
+    Record {
+        withdrawn: detail.get("withdrawn").is_some_and(|w| !w.is_null()),
+        summary,
+        aliases: aliases().take(MAX_LIST).map(str::to_owned).collect(),
+        severity,
+        fixed,
+    }
+}
+
+/// What one advisory says about one installed package.
+fn advisory(id: &str, record: &Record, package: &PackageVersion) -> Advisory {
+    Advisory {
         id: id.to_owned(),
-        aliases,
+        aliases: record.aliases.clone(),
         package: package.name.clone(),
         version: package.version.clone(),
-        summary,
-        severity: rating(detail.pointer("/database_specific/severity")),
-        fixed_in: fixed.into_iter().take(MAX_LIST).collect(),
+        summary: record.summary.clone(),
+        severity: record.severity,
+        fixed_in: record
+            .fixed
+            .get(&package.name)
+            .map(|versions| versions.iter().cloned().collect())
+            .unwrap_or_default(),
         url: format!("https://osv.dev/vulnerability/{id}"),
-    })
+    }
 }
 
 /// The body of an answer, if it is no larger than `limit`.
@@ -186,6 +236,10 @@ impl Osv {
     }
 
     async fn ask(&self, packages: &[PackageVersion]) -> Result<Vec<Advisory>> {
+        ensure!(
+            packages.len() <= MAX_PACKAGES,
+            "more than {MAX_PACKAGES} packages to check"
+        );
         let client = Client::builder()
             .user_agent(USER_AGENT)
             .timeout(REQUEST_TIMEOUT)
@@ -195,19 +249,30 @@ impl Osv {
             .context("set up the connection")?;
         let found = self.matches(&client, packages).await?;
         // Owned values only: borrowed ones would keep this future off other threads.
-        let ids: Vec<String> = found.keys().cloned().collect();
-        let details: BTreeMap<String, Value> = stream::iter(ids)
-            .map(|id| detail(client.clone(), format!("{}/v1/vulns/{id}", self.base), id))
+        let wanted: Vec<(String, BTreeSet<String>)> = found
+            .iter()
+            .map(|(id, affected)| {
+                (
+                    id.clone(),
+                    affected.iter().map(|p| p.name.clone()).collect(),
+                )
+            })
+            .collect();
+        let records: BTreeMap<String, Record> = stream::iter(wanted)
+            .map(|(id, names)| {
+                let url = format!("{}/v1/vulns/{id}", self.base);
+                fetch(client.clone(), url, id, names)
+            })
             .buffer_unordered(PARALLEL)
             .try_collect()
             .await?;
+        // No more than `MAX_FINDINGS`, so this is soon done.
         let mut advisories: Vec<Advisory> = found
             .iter()
-            .flat_map(|(id, affected)| {
-                let detail = &details[id];
-                affected
-                    .iter()
-                    .filter_map(|package| advisory(id, detail, package))
+            .map(|(id, affected)| (id, &records[id], affected))
+            .filter(|(_, record, _)| !record.withdrawn)
+            .flat_map(|(id, record, affected)| {
+                affected.iter().map(|package| advisory(id, record, package))
             })
             .collect();
         advisories.sort_by(|a, b| {
@@ -226,6 +291,7 @@ impl Osv {
         packages: &'a [PackageVersion],
     ) -> Result<BTreeMap<String, BTreeSet<&'a PackageVersion>>> {
         let mut found: BTreeMap<String, BTreeSet<&PackageVersion>> = BTreeMap::new();
+        let mut findings = 0;
         let mut waiting: Vec<(&PackageVersion, Option<String>)> =
             packages.iter().map(|p| (p, None)).collect();
         for _page in 0..MAX_PAGES {
@@ -263,12 +329,18 @@ impl Osv {
                 for ((package, _), result) in batch.iter().zip(answer.results) {
                     for vuln in result.vulns {
                         ensure!(valid_id(&vuln.id), "the answer holds an unusable id");
-                        found.entry(vuln.id).or_default().insert(package);
+                        if found.entry(vuln.id).or_default().insert(package) {
+                            findings += 1;
+                        }
+                        ensure!(
+                            findings <= MAX_FINDINGS,
+                            "more than {MAX_FINDINGS} findings"
+                        );
+                        ensure!(
+                            found.len() <= MAX_ADVISORIES,
+                            "more than {MAX_ADVISORIES} advisories"
+                        );
                     }
-                    ensure!(
-                        found.len() <= MAX_ADVISORIES,
-                        "more than {MAX_ADVISORIES} advisories"
-                    );
                     if let Some(token) = result.next_page_token.filter(|t| !t.is_empty()) {
                         continued.push((*package, Some(token)));
                     }
@@ -283,8 +355,13 @@ impl Osv {
     }
 }
 
-/// One advisory in full, with the id it was asked for.
-async fn detail(client: Client, url: String, id: String) -> Result<(String, Value)> {
+/// One advisory, read down to what is kept.
+async fn fetch(
+    client: Client,
+    url: String,
+    id: String,
+    wanted: BTreeSet<String>,
+) -> Result<(String, Record)> {
     let response = client
         .get(url)
         .send()
@@ -292,16 +369,18 @@ async fn detail(client: Client, url: String, id: String) -> Result<(String, Valu
         .context("ask the vulnerability service")?;
     // Listed but gone: still reported, with what little is known.
     if response.status() == StatusCode::NOT_FOUND {
-        return Ok((id, Value::Null));
+        let gone = record(&id, &Value::Null, &wanted);
+        return Ok((id, gone));
     }
     ensure!(
         response.status() == StatusCode::OK,
         "the vulnerability service answered {}",
         response.status()
     );
-    let detail = serde_json::from_slice(&body(response, MAX_ADVISORY_BYTES).await?)
+    let detail: Value = serde_json::from_slice(&body(response, MAX_ADVISORY_BYTES).await?)
         .context("an advisory of the vulnerability service")?;
-    Ok((id, detail))
+    let kept = record(&id, &detail, &wanted);
+    Ok((id, kept))
 }
 
 #[cfg(test)]
@@ -452,6 +531,105 @@ mod tests {
         );
         let down = failure(down).await;
         assert!(down.contains("503"), "{down}");
+    }
+
+    #[tokio::test]
+    async fn a_check_above_the_caps_fails_as_a_whole() {
+        let asked = Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        // Every package gets the same hundred advisories.
+        let router = Router::new()
+            .route(
+                "/v1/querybatch",
+                post(move |Json(request): Json<Value>| async move {
+                    *count.lock().unwrap() += 1;
+                    let vulns: Vec<Value> = (0..100)
+                        .map(|n| json!({ "id": format!("GHSA-{n}") }))
+                        .collect();
+                    let queries = request["queries"].as_array().unwrap().len();
+                    Json(json!({ "results": vec![json!({ "vulns": vulns }); queries] }))
+                }),
+            )
+            .route("/v1/vulns/{id}", get(|| async { StatusCode::IM_A_TEAPOT }));
+        let osv = serve(router).await;
+        let many = |count: usize| -> Vec<PackageVersion> {
+            (0..count)
+                .map(|n| PackageVersion {
+                    name: format!("p{n}"),
+                    version: "1.0.0".to_owned(),
+                })
+                .collect()
+        };
+        let error = osv.lookup(&many(MAX_PACKAGES + 1)).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("packages to check"),
+            "{error:#}"
+        );
+        assert_eq!(*asked.lock().unwrap(), 0);
+        let findings = MAX_FINDINGS / 100 + 1;
+        let error = osv.lookup(&many(findings)).await.unwrap_err();
+        // Refused before any advisory is fetched.
+        assert!(format!("{error:#}").contains("findings"), "{error:#}");
+    }
+
+    #[test]
+    fn only_what_is_asked_about_is_kept_of_an_advisory() {
+        let affected = |name: &str| {
+            json!({ "package": { "ecosystem": "npm", "name": name },
+                "ranges": [{ "type": "SEMVER", "events": [{ "fixed": "2.0.0" }] }] })
+        };
+        let detail = json!({
+            "affected": [affected("ms"), affected("other")],
+            "details": "x".repeat(100_000),
+            "aliases": vec!["CVE-1"; 1000],
+        });
+        let kept = record("GHSA-x", &detail, &BTreeSet::from(["ms".to_owned()]));
+        assert_eq!(kept.fixed.keys().collect::<Vec<_>>(), ["ms"]);
+        assert_eq!(kept.summary.len(), MAX_SUMMARY);
+        assert_eq!(kept.aliases.len(), MAX_LIST);
+    }
+
+    #[tokio::test]
+    async fn known_malware_is_critical_with_or_without_a_rating() {
+        let router = Router::new()
+            .route(
+                "/v1/querybatch",
+                post(|| async {
+                    Json(json!({ "results": [{ "vulns": [
+                        { "id": "MAL-2025-1" }, { "id": "MAL-2025-gone" },
+                        { "id": "GHSA-alias" }, { "id": "GHSA-plain" }
+                    ]}]}))
+                }),
+            )
+            .route(
+                "/v1/vulns/{id}",
+                get(|Path(id): Path<String>| async move {
+                    match id.as_str() {
+                        "MAL-2025-1" => {
+                            Json(json!({ "summary": "Malicious code" })).into_response()
+                        }
+                        "GHSA-alias" => Json(json!({ "aliases": ["MAL-2025-2"],
+                            "database_specific": { "severity": "LOW" } }))
+                        .into_response(),
+                        "GHSA-plain" => Json(json!({})).into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }),
+            );
+        let osv = serve(router).await;
+        let found = osv.lookup(&packages(&[("ms", "1.0.0")])).await.unwrap();
+        let rated: Vec<(&str, Option<Severity>)> =
+            found.iter().map(|a| (a.id.as_str(), a.severity)).collect();
+        let critical = Some(Severity::Critical);
+        assert_eq!(
+            rated,
+            [
+                ("GHSA-alias", critical),
+                ("MAL-2025-1", critical),
+                ("MAL-2025-gone", critical),
+                ("GHSA-plain", None),
+            ]
+        );
     }
 
     #[tokio::test]
