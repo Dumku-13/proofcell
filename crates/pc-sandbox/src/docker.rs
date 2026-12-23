@@ -279,6 +279,30 @@ pub(crate) async fn inspect(docker: &Docker, name: &str) -> Result<ContainerInsp
 
 /// Writes a small private file inside a running container, as the container's user.
 /// The content goes through an `exec`, so it is in no environment the app can read.
+/// What a command in a running container prints, up to a bound.
+pub(crate) async fn output(docker: &Docker, name: &str, command: &[&str]) -> Result<String> {
+    const MOST: usize = 64 * 1024;
+    let config = ExecConfig {
+        cmd: Some(command.iter().map(|&part| part.to_owned()).collect()),
+        attach_stdout: Some(true),
+        attach_stderr: Some(true),
+        ..Default::default()
+    };
+    let exec = docker.create_exec(name, config).await?;
+    let started = docker
+        .start_exec(&exec.id, None::<StartExecOptions>)
+        .await?;
+    let mut text = String::new();
+    if let StartExecResults::Attached { mut output, .. } = started {
+        while text.len() < MOST
+            && let Some(Ok(chunk)) = output.next().await
+        {
+            text.push_str(&String::from_utf8_lossy(&chunk.into_bytes()));
+        }
+    }
+    Ok(text)
+}
+
 pub(crate) async fn write_file(
     docker: &Docker,
     name: &str,

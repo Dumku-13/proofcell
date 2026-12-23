@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use pc_core::{
     CheckOutcome, CheckResult, EventKind, EventSink, Finding, HttpRequest, HttpResponse, Project,
-    Session, SessionEvent, SessionStatus, SeverityCounts, Suite,
+    SandboxState, Session, SessionEvent, SessionStatus, SeverityCounts, Suite,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -27,6 +27,8 @@ const MAX_EVENT_BODY: usize = 16 * 1024;
 struct SessionSink {
     session_id: Uuid,
     log_lines: AtomicU32,
+    /// The image is built and the app is being started.
+    starting: watch::Sender<bool>,
     inner: Mutex<Queue>,
 }
 
@@ -103,6 +105,9 @@ impl EventSink for SessionSink {
                     data["response"]["truncated"] = true.into();
                 }
             }
+            EventKind::Sandbox if data["state"] == json!(SandboxState::Starting) => {
+                self.starting.send_replace(true);
+            }
             _ => {}
         }
         self.push(kind, data);
@@ -173,6 +178,7 @@ pub async fn start(
     let sink = Arc::new(SessionSink {
         session_id: session.id,
         log_lines: AtomicU32::new(0),
+        starting: watch::Sender::new(false),
         inner: Mutex::new(Queue {
             last_seq: 0,
             counts: SeverityCounts::default(),
@@ -397,18 +403,24 @@ async fn work(
         config: config.clone(),
         plan,
     };
-    let target = state
+    let mut start = state
         .engine
-        .start(request, state.guard.clone(), sink.clone())
-        .await?;
-    set_status(
-        &state,
-        &mut session,
-        &sink,
-        SessionStatus::Running,
-        json!({}),
-    )
-    .await;
+        .start(request, state.guard.clone(), sink.clone());
+    // An app that fails to start did not fail to build.
+    let mut starting = sink.starting.subscribe();
+    let early = tokio::select! {
+        biased;
+        target = &mut start => Some(target),
+        _ = starting.wait_for(|starting| *starting) => None,
+    };
+    if *sink.starting.borrow() || early.as_ref().is_some_and(Result::is_ok) {
+        let running = SessionStatus::Running;
+        set_status(&state, &mut session, &sink, running, json!({})).await;
+    }
+    let target = match early {
+        Some(target) => target?,
+        None => start.await?,
+    };
     set_status(
         &state,
         &mut session,
@@ -554,6 +566,15 @@ async fn scan_files(
         0 => String::new(),
         n => format!(", {n} of them in files the endpoint may not use"),
     };
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let mut summary = format!(
+        "{} read, {}{doubt}",
+        count(read, "file"),
+        count(found, "finding")
+    );
+    if found > 0 && problems == 0 && maybe == 0 {
+        summary.push_str(", for information only");
+    }
     let mut checks = vec![check(
         "static",
         "Source analysis of the files this endpoint uses",
@@ -565,9 +586,9 @@ async fn scan_files(
             CheckOutcome::Passed
         },
         match others.len() {
-            0 => format!("{read} files read, {found} findings{doubt}"),
+            0 => summary,
             n => format!(
-                "{read} files read, {found} findings{doubt}. The app loads {n} more {} that this \
+                "{summary}. The app loads {n} more {} that this \
                  endpoint does not use; the source scan of the project covers the whole app",
                 if n == 1 { "file" } else { "files" }
             ),

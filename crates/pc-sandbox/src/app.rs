@@ -119,6 +119,7 @@ impl App {
             &self.name,
             ("app", self.port),
             self.startup,
+            (&self.guard, self.sink.as_ref()),
         )
         .await?;
         // Its private memory, and the file canary in it, started empty.
