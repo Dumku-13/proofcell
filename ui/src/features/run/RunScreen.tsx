@@ -5,7 +5,7 @@ import { projectQuery, sessionQuery, useCancelSession } from "../../api/queries"
 import type { Session } from "../../api/types";
 import { Lanes } from "../../components/Lanes";
 import { SandboxCell } from "../../components/SandboxCell";
-import { cx, ErrorNote, Loading, Page, Panel, RunError, Screen, SeverityTag, StatusTag, Prose } from "../../components/ui";
+import { cx, ErrorNote, Loading, Page, Panel, RunError, Screen, SeverityTag, StatusTag, Prose, FoundBy } from "../../components/ui";
 import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { formatDuration, isFinal, plural } from "../../lib/format";
 import { buildLanes } from "../../lib/lanes";
@@ -60,6 +60,14 @@ function Run({ session }: { session: Session }) {
   const findings = [...state.findings].sort(bySeverity);
   const failure = session.error ?? state.errors[state.errors.length - 1]?.message ?? null;
   const [rule, setRule] = useState<string | undefined>(undefined);
+  const ranToTheEnd = status === "completed" || failedOnlyAtTheEnd(session.error);
+  const emptyFindings = running
+    ? "None so far."
+    : ranToTheEnd
+      ? "None were found."
+      : state.checks.length
+        ? "None before the run stopped. The checks it did not reach say nothing about the endpoint."
+        : "No check ran, so nothing is known about this endpoint.";
   const groups = useMemo(() => buildLanes(state.exchanges, state.checks), [state.exchanges, state.checks]);
   // The check being sent now: the one of the newest request, until it reports.
   const last = state.exchanges[state.exchanges.length - 1]?.rule_id;
@@ -120,7 +128,7 @@ function Run({ session }: { session: Session }) {
                 <Lanes
                   groups={groups}
                   running={current}
-                  completed={status === "completed"}
+                  completed={ranToTheEnd}
                   picked={rule}
                   onPick={(next) => {
                     setRule(next === rule ? undefined : next);
@@ -143,7 +151,7 @@ function Run({ session }: { session: Session }) {
           <SandboxCell sandbox={state.sandbox} metrics={state.metrics} over={!running} left={sandboxLeft(session.warnings)} />
           <Panel title={`Findings (${findings.length})`} className="border-t border-line">
             {!findings.length ? (
-              <p className="px-4 py-3 text-sm text-ink-3">{running ? "None so far." : "None were found."}</p>
+              <p className="px-4 py-3 text-sm text-ink-3">{emptyFindings}</p>
             ) : (
               <ul className="divide-y divide-line" aria-live="polite">
                 {findings.map((f) => (
@@ -151,7 +159,7 @@ function Run({ session }: { session: Session }) {
                     <Link to="/runs/$sessionId/result" params={{ sessionId: session.id }} search={{ finding: f.id }} className="row-link px-4 py-1.5">
                       <span className="flex items-center justify-between gap-2">
                         <SeverityTag severity={f.severity} className="text-xs" />
-                        <span className="text-xs text-ink-3">{f.source === "static" ? "in source" : "by request"}</span>
+                        <FoundBy source={f.source} />
                       </span>
                       <span className="block text-sm [overflow-wrap:anywhere]"><Prose text={f.title} /></span>
                     </Link>

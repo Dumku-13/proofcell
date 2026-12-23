@@ -4,7 +4,7 @@ import type { KeyboardEvent } from "react";
 import type { Finding } from "../api/types";
 import { bySeverity } from "../lib/severity";
 import { FindingDetail } from "./FindingDetail";
-import { cx, SeverityTag, Prose } from "./ui";
+import { cx, SeverityTag, Prose, FoundBy } from "./ui";
 
 export function FindingsBrowser({
   findings,
@@ -65,7 +65,7 @@ export function FindingsBrowser({
             >
               <span className="flex items-center justify-between gap-2">
                 <SeverityTag severity={finding.severity} className="text-xs" />
-                <span className="text-xs text-ink-3">{finding.source === "static" ? "in source" : "by request"}</span>
+                <FoundBy source={finding.source} />
               </span>
               <span className="block text-sm font-medium [overflow-wrap:anywhere]"><Prose text={finding.title} /></span>
               <span className="block truncate font-mono text-xs text-ink-3">

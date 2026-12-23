@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { PlayIcon } from "@phosphor-icons/react";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { configQuery, endpointsQuery, graphQuery, healthQuery, projectQuery, sessionsQuery, useStartSession } from "../../api/queries";
 import type { Endpoint, GraphNode, Suite } from "../../api/types";
 import { SessionLink } from "../../components/SessionTable";
@@ -81,6 +81,14 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
   const [node, setNode] = useState<GraphNode | null>(null);
   const handler = handlerPlace(endpoint);
   const [file, setFile] = useState<{ path: string; line: number | undefined }>({ path: handler.file, line: handler.line });
+  // Side by side from here up. Below it the screen is one column, with the test first.
+  const columns = useMediaQuery("(min-width: 1024px)");
+  // A phone has no room for a code viewer in the middle of the page until a file is wanted.
+  const roomy = useMediaQuery("(min-width: 640px)");
+  const [opened, setOpened] = useState(false);
+  const viewer = useRef<HTMLDivElement>(null);
+  const [off, setOff] = useState<Set<Suite>>(new Set());
+  const showSource = roomy || opened;
   const marks = useMemo(
     () => endpoint.params.filter((p) => p.file === file.path).map((p) => ({ line: p.line })),
     [endpoint.params, file.path],
@@ -88,8 +96,16 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
 
   const select = (next: GraphNode) => {
     setNode(next);
-    if (next.file) setFile({ path: next.file, line: next.file === handler.file ? handler.line : undefined });
+    if (!next.file) return;
+    setFile({ path: next.file, line: next.file === handler.file ? handler.line : undefined });
+    if (!roomy) {
+      setOpened(true);
+      // The viewer is below the list the file was chosen from.
+      requestAnimationFrame(() => viewer.current?.scrollIntoView({ block: "start" }));
+    }
   };
+
+  const run = <RunPanel projectId={projectId} endpoint={endpoint} off={off} onOff={setOff} />;
 
   return (
     <Screen
@@ -131,6 +147,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
       }
       bodyClass="lg:grid lg:grid-cols-[minmax(0,1fr)_19rem] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
     >
+      {!columns && run}
       <div className="min-w-0 lg:overflow-auto" role="region" aria-label="Map and source" tabIndex={0}>
         <Panel title="Dependency map" className="border-b border-line">
           {graph.isPending ? (
@@ -141,21 +158,30 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
             <DependencyView graph={graph.data} map selected={node?.id ?? null} onSelect={select} />
           )}
         </Panel>
-        <Panel
-          title={<span className="font-mono text-sm font-semibold [overflow-wrap:anywhere]">{file.path}</span>}
-          actions={
-            file.path !== handler.file && (
-              <button type="button" className="btn" onClick={() => setFile({ path: handler.file, line: handler.line })}>
-                Back to handler
-              </button>
-            )
-          }
-        >
-          <FileView projectId={projectId} path={file.path} line={file.line} marks={marks} height="26rem" />
-        </Panel>
+        <div ref={viewer} className="max-lg:border-b max-lg:border-line">
+          <Panel
+            title={<span className="font-mono text-sm font-semibold [overflow-wrap:anywhere]">{file.path}</span>}
+            actions={
+              <>
+                {showSource && file.path !== handler.file && (
+                  <button type="button" className="btn" onClick={() => setFile({ path: handler.file, line: handler.line })}>
+                    Back to handler
+                  </button>
+                )}
+                {!roomy && (
+                  <button type="button" className="btn" aria-expanded={opened} onClick={() => setOpened(!opened)}>
+                    {opened ? "Close source" : "Show source"}
+                  </button>
+                )}
+              </>
+            }
+          >
+            {showSource && <FileView projectId={projectId} path={file.path} line={file.line} marks={marks} height="26rem" />}
+          </Panel>
+        </div>
       </div>
-      <div className="min-w-0 border-line max-lg:order-first max-lg:border-b lg:overflow-auto lg:border-l">
-        <RunPanel projectId={projectId} endpoint={endpoint} />
+      <div className="min-w-0 border-line lg:overflow-auto lg:border-l">
+        {columns && run}
         <Inputs endpoint={endpoint} />
         <Identities projectId={projectId} />
       </div>
@@ -181,11 +207,21 @@ function LastRun({ projectId, endpointId }: { projectId: string; endpointId: str
   );
 }
 
-function RunPanel({ projectId, endpoint }: { projectId: string; endpoint: Endpoint }) {
+function RunPanel({
+  projectId,
+  endpoint,
+  off,
+  onOff,
+}: {
+  projectId: string;
+  endpoint: Endpoint;
+  /** Suites the user has unticked; kept by the caller, which moves this panel on narrow windows. */
+  off: Set<Suite>;
+  onOff: (off: Set<Suite>) => void;
+}) {
   const health = useQuery(healthQuery);
   const start = useStartSession();
   const navigate = useNavigate();
-  const [off, setOff] = useState<Set<Suite>>(new Set());
   // Source analysis only reads files, so it is the one suite that runs without Docker.
   const noDocker = !health.isError && health.data?.docker === false;
   const usable = (suite: Suite) => !noDocker || suite === "static";
@@ -204,7 +240,7 @@ function RunPanel({ projectId, endpoint }: { projectId: string; endpoint: Endpoi
   const toggle = (suite: Suite) => {
     const next = new Set(off);
     if (!next.delete(suite)) next.add(suite);
-    setOff(next);
+    onOff(next);
   };
 
   return (

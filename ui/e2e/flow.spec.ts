@@ -148,6 +148,9 @@ test("a second run is compared with the first, problems first", async ({ page })
   expect(at.every((position) => position >= 0)).toBe(true);
   expect([...at].sort((a, b) => a - b)).toEqual(at);
   await expect(panel.getByRole("button", { name: "Copy again" })).toBeVisible();
+  // Two problems can share a title; how each was found tells them apart.
+  await expect(panel.getByRole("link").filter({ hasText: "by request" }).first()).toBeVisible();
+  await expect(panel.getByRole("link").filter({ hasText: "in source" }).first()).toBeVisible();
 
   // On a phone the strip scrolls so the open tab is in view.
   await page.setViewportSize({ width: 375, height: 780 });

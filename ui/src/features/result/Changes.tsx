@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { diffQuery } from "../../api/queries";
 import type { Finding } from "../../api/types";
 import { SyncProject } from "../../components/SyncProject";
-import { cx, Empty, ErrorNote, Loading, Panel, SeverityTag, Prose } from "../../components/ui";
+import { cx, Empty, ErrorNote, Loading, Panel, SeverityTag, Prose, FoundBy } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { bySeverity } from "../../lib/severity";
 
@@ -52,7 +52,10 @@ export function Changes({ sessionId }: { sessionId: string }) {
               {[...group.findings].sort(bySeverity).map((f) => (
                 <li key={f.id}>
                   <Link to="/runs/$sessionId/result" params={{ sessionId: group.run }} search={{ finding: f.id }} className="row-link px-4 py-1.5">
-                    <SeverityTag severity={f.severity} className="text-xs" />
+                    <span className="flex items-center justify-between gap-2">
+                      <SeverityTag severity={f.severity} className="text-xs" />
+                      <FoundBy source={f.source} />
+                    </span>
                     <span className={cx("block text-sm [overflow-wrap:anywhere]", group.title === "Fixed" && "line-through decoration-ink-3")}>
                       <Prose text={f.title} />
                     </span>

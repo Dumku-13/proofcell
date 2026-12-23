@@ -58,6 +58,15 @@ test("a sandbox that could not be removed is never called destroyed", async ({ p
   await expect(sandbox).toContainText("Not removed.");
 });
 
+test("a run that failed before any check says nothing is known, not that nothing was found", async ({ page }) => {
+  await reset(page, { crash: true });
+  const id = await startRun(page, "GET /users/search");
+  await page.goto(`/runs/${id}/result`);
+  await expect(page.getByRole("region", { name: "Summary" })).toContainText("No check ran");
+  await expect(page.getByRole("region", { name: "Summary" })).not.toContainText("passed");
+  await expect(page.getByRole("tabpanel")).toContainText("The run failed before any check ran, so nothing is known about this endpoint.");
+});
+
 test("stand-ins are named in the result and listed with the sandbox", async ({ page }) => {
   await reset(page, { standins: true });
   const id = await finishedRun(page, "GET /users/search");

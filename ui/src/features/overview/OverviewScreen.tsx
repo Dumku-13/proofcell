@@ -5,7 +5,7 @@ import { endpointsQuery, findingsQuery, healthQuery, projectsQuery, sessionsQuer
 import type { Finding, Health, Project, Session, Stats } from "../../api/types";
 import { Plate, PlateLegend, WellGlyph } from "../../components/Plate";
 import { SessionLink } from "../../components/SessionTable";
-import { cx, ErrorNote, Loading, Page, Prose, Screen, SeveritySummary, SeverityTag, StatusTag } from "../../components/ui";
+import { cx, ErrorNote, Loading, Page, Prose, Screen, SeveritySummary, SeverityTag, StatusTag, FoundBy } from "../../components/ui";
 import { onePerProblem } from "../../lib/filters";
 import { formatAgo, formatDateTime, plural } from "../../lib/format";
 import { buildPlate, type Plate as PlateData, type Well } from "../../lib/plate";
@@ -194,6 +194,9 @@ function Problem({ finding, project }: { finding: Finding; project: string | und
           <SeverityTag severity={finding.severity} className="text-xs" />
           <span className="min-w-0 text-sm [overflow-wrap:anywhere]">
             <Prose text={finding.title} />
+          </span>
+          <span className="ml-auto shrink-0">
+            <FoundBy source={finding.source} />
           </span>
         </span>
         <span className="block font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">

@@ -4,12 +4,12 @@ import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { ArrowClockwiseIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { enc } from "../../api/client";
 import { projectQuery, healthQuery, resultQuery, useStartSession } from "../../api/queries";
-import type { SessionResult } from "../../api/types";
+import type { SessionResult, SessionStatus } from "../../api/types";
 import { RESULT_TABS } from "../../lib/resultTabs";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
 import { SandboxCell } from "../../components/SandboxCell";
 import { cx, Empty, ErrorNote, Loading, Page, Panel, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
-import { sandboxLeft } from "../../lib/failure";
+import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { countOutcomes } from "../../lib/checks";
 import { formatDateTime, formatDuration, isFinal, plural } from "../../lib/format";
 import { countSeverities } from "../../lib/severity";
@@ -51,6 +51,8 @@ function Result({ result }: { result: SessionResult }) {
   const done = isFinal(session.status);
   const project = useQuery(projectQuery(session.project_id));
   const outcomes = countOutcomes(checks);
+  // A run that failed only because of its clean-up still ran every test.
+  const ranToTheEnd = session.status === "completed" || failedOnlyAtTheEnd(session.error);
   const violations = result.matrix?.cells.filter((c) => c.violation).length;
   const counts = { findings: findings.length, checks: checks.length, matrix: violations, changes: undefined, environment: undefined };
   const labels = { findings: "Findings", checks: "Checks", matrix: "Access", changes: "Changes", environment: "Sandbox" };
@@ -101,6 +103,10 @@ function Result({ result }: { result: SessionResult }) {
       )}
 
       <section aria-label="Summary" className="flex shrink-0 flex-wrap items-center gap-x-8 gap-y-1 border-b border-line bg-surface px-4 py-2 text-sm">
+        {done && !checks.length && !findings.length ? (
+          <p className="font-medium">No check ran</p>
+        ) : (
+        <>
         <p className="flex items-center gap-2">
           <span className="text-ink-3">Findings</span>
           <SeveritySummary words counts={countSeverities(findings)} empty={done ? "None" : "None yet"} />
@@ -116,6 +122,8 @@ function Result({ result }: { result: SessionResult }) {
             </Fragment>
           ))}
         </p>
+        </>
+        )}
         {standIns.length > 0 && (
           <p>
             <Link to="/runs/$sessionId/result" params={{ sessionId: session.id }} search={{ tab: "environment" }} className="link link-target text-mocked">
@@ -144,13 +152,9 @@ function Result({ result }: { result: SessionResult }) {
               onSelect={(id) => void navigate({ search: id ? { finding: id } : {}, replace: true })}
             />
           ) : (
-            <Empty title={session.status === "completed" ? "No findings" : "No findings so far"}>
-              {session.status === "completed"
-                ? `${plural(outcomes.passed, "check")} passed, ${outcomes.inconclusive} inconclusive and ${outcomes.skipped} skipped. That is not proof the endpoint is safe.`
-                : "The run has not completed, so this says nothing about the endpoint yet."}
-            </Empty>
+            <NoFindings status={session.status} ranToTheEnd={ranToTheEnd} checks={checks.length} outcomes={outcomes} />
           ))}
-        {tab === "checks" && <Checks sessionId={session.id} checks={checks} live={!done} completed={session.status === "completed"} />}
+        {tab === "checks" && <Checks sessionId={session.id} checks={checks} live={!done} completed={ranToTheEnd} />}
         {tab === "matrix" && <Matrix matrix={result.matrix} />}
         {tab === "changes" && <Changes sessionId={session.id} />}
         {tab === "environment" && (
@@ -219,5 +223,35 @@ function Actions({ result }: { result: SessionResult }) {
       )}
       {start.isError && <ErrorNote error={start.error} />}
     </>
+  );
+}
+
+/** An empty findings list means different things, and only one of them is a result. */
+function NoFindings({
+  status,
+  ranToTheEnd,
+  checks,
+  outcomes,
+}: {
+  status: SessionStatus;
+  ranToTheEnd: boolean;
+  checks: number;
+  outcomes: ReturnType<typeof countOutcomes>;
+}) {
+  if (ranToTheEnd) {
+    return (
+      <Empty title="No findings">
+        {`${plural(outcomes.passed, "check")} passed, ${outcomes.inconclusive} inconclusive and ${outcomes.skipped} skipped. That is not proof the endpoint is safe.`}
+      </Empty>
+    );
+  }
+  if (!isFinal(status)) {
+    return <Empty title="No findings so far">The run is still going, so this says nothing about the endpoint yet.</Empty>;
+  }
+  const how = status === "cancelled" ? "was cancelled" : "failed";
+  return checks ? (
+    <Empty title="The run did not finish">{`It ${how} before every check had run. The checks it did not reach say nothing about the endpoint.`}</Empty>
+  ) : (
+    <Empty title="No check ran">{`The run ${how} before any check ran, so nothing is known about this endpoint.`}</Empty>
   );
 }

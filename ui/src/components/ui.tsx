@@ -539,3 +539,8 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
     </div>
   );
 }
+
+/** How a problem was found. Without it the same title twice reads as a duplicate. */
+export function FoundBy({ source }: { source: "dynamic" | "static" }) {
+  return <span className="text-xs text-ink-3">{source === "static" ? "in source" : "by request"}</span>;
+}
