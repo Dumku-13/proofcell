@@ -27,6 +27,10 @@ pub(crate) struct Facts {
     pub dynamic_require: bool,
     /// An import that looks like a path alias, which we cannot resolve.
     pub aliased_import: bool,
+    /// Reads or serves files by a name that is only known when it runs.
+    pub builds_paths: bool,
+    /// Renders a view.
+    pub renders: bool,
 }
 
 pub(crate) fn facts(root: &Path, file: &SourceFile, aliases: &Aliases) -> Facts {
@@ -90,6 +94,11 @@ pub(crate) fn facts(root: &Path, file: &SourceFile, aliases: &Aliases) -> Facts 
                 let Some(callee) = field(node, "function") else {
                     continue;
                 };
+                match file_access(file, node) {
+                    Some(FileAccess::View) => facts.renders = true,
+                    Some(FileAccess::BuiltPath) => facts.builds_paths = true,
+                    None => {}
+                }
                 let is_require = callee.kind() == "import" || file.text(callee) == "require";
                 if !is_require {
                     continue;
@@ -131,7 +140,84 @@ pub(crate) fn facts(root: &Path, file: &SourceFile, aliases: &Aliases) -> Facts 
     facts
 }
 
-fn is_specifier(file: &SourceFile, node: Node<'_>) -> bool {
+/// How a call gets at files of the project, where the strings in the code do not say which.
+pub(crate) enum FileAccess {
+    View,
+    BuiltPath,
+}
+
+/// Calls whose first argument is a file or folder to read or serve.
+const READS: [&str; 22] = [
+    "readFile",
+    "readFileSync",
+    "createReadStream",
+    "readdir",
+    "readdirSync",
+    "opendir",
+    "open",
+    "openSync",
+    "stat",
+    "statSync",
+    "lstat",
+    "lstatSync",
+    "access",
+    "accessSync",
+    "exists",
+    "existsSync",
+    "sendFile",
+    "sendfile",
+    "download",
+    "static",
+    "serveIndex",
+    "renderFile",
+];
+
+pub(crate) fn file_access(file: &SourceFile, call: Node<'_>) -> Option<FileAccess> {
+    let callee = field(call, "function")?;
+    let arguments = field(call, "arguments").map(named).unwrap_or_default();
+    let method = file.text(field(callee, "property").unwrap_or(callee));
+    if method == "render" && callee.kind() == "member_expression" {
+        return Some(FileAccess::View);
+    }
+    let built = if READS.contains(&method) {
+        arguments.first().is_some_and(|a| !is_fixed(file, *a))
+    } else {
+        // A path put together from parts, whatever then takes it. `resolve` alone is too
+        // often a promise's.
+        matches!(
+            file.text(callee),
+            "path.join" | "path.resolve" | "path.posix.join" | "join"
+        ) && arguments.iter().any(|a| !is_fixed(file, *a))
+    };
+    built.then_some(FileAccess::BuiltPath)
+}
+
+/// Whether what it says can be read off the code.
+fn is_fixed(file: &SourceFile, node: Node<'_>) -> bool {
+    let node = unwrap_expr(node);
+    match node.kind() {
+        "string" => true,
+        "template_string" => !named(node)
+            .iter()
+            .any(|c| c.kind() == "template_substitution"),
+        "identifier" => matches!(file.text(node), "__dirname" | "__filename"),
+        "binary_expression" => ["left", "right"]
+            .iter()
+            .all(|side| field(node, side).is_some_and(|n| is_fixed(file, n))),
+        "call_expression" => {
+            let callee = field(node, "function").map(|f| file.text(f));
+            let joins = matches!(
+                callee,
+                Some("path.join" | "path.resolve" | "path.posix.join" | "join" | "process.cwd")
+            );
+            let arguments = field(node, "arguments").map(named).unwrap_or_default();
+            joins && arguments.iter().all(|a| is_fixed(file, *a))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_specifier(file: &SourceFile, node: Node<'_>) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };
