@@ -30,8 +30,8 @@ export const projectRoute = createRoute({
   getParentRoute: () => root,
   path: "/projects/$projectId",
   component: ProjectScreen,
-  validateSearch: (s: Record<string, unknown>): { tab?: "files" | "scan"; q?: string; file?: string; line?: number; finding?: string } => ({
-    ...optional("tab", oneOf(s.tab, ["files", "scan"] as const)),
+  validateSearch: (s: Record<string, unknown>): { tab?: "files" | "scan" | "dependencies"; q?: string; file?: string; line?: number; finding?: string } => ({
+    ...optional("tab", oneOf(s.tab, ["files", "scan", "dependencies"] as const)),
     ...optional("q", str(s.q)),
     ...optional("file", str(s.file)),
     ...optional("line", positive(s.line)),

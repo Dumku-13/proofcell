@@ -25,9 +25,9 @@ const count = (findings) =>
   findings.reduce((c, f) => ((c[f.severity] += 1), c), zero());
 
 let db;
-function reset({ empty = false, docker = true, flood = FLOOD } = {}) {
+function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories" } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
-  db = { docker, flood, kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  db = { docker, flood, deps, checked: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
 }
 
@@ -35,6 +35,69 @@ function audit(action, allowed = true, reason = null, sandbox = null) {
   db.audit.unshift({ ts: now(), sandbox, action, allowed, reason });
   db.audit.length = Math.min(db.audit.length, 1000);
 }
+
+// ---------------------------------------------------------------- dependencies
+
+/** What the lockfile pins. The scenario `deps` decides what the made-up check then says. */
+async function dependencies(project) {
+  if (db.deps === "badlock") return { lockfile: null, packages: [], checked_at: null, not_checked: [["yarn.lock", "this yarn.lock format is not supported"]], advisories: [] };
+  if (db.deps === "private") {
+    const packages = [{ name: "@acme/ui", version: "1.0.0", direct: true, dev: false, license: null }];
+    return { lockfile: "package-lock.json", packages, checked_at: null, not_checked: [["@acme/ui@1.0.0", "it does not come from the npm registry"]], advisories: [] };
+  }
+  const read = async (name) => JSON.parse(await readFile(join(project.source_path, name), "utf8").catch(() => "null"));
+  const [lock, manifest] = await Promise.all([read("package-lock.json"), read("package.json")]);
+  const empty = { lockfile: null, packages: [], checked_at: null, not_checked: [], advisories: [] };
+  if (!lock || db.deps === "nolock") return empty;
+  const direct = new Set([...Object.keys(manifest?.dependencies ?? {}), ...Object.keys(manifest?.devDependencies ?? {})]);
+  const packages = Object.entries(lock.packages ?? {})
+    .filter(([key]) => key)
+    .map(([key, entry]) => {
+      const name = key.split("node_modules/").pop();
+      return { name, version: entry.version, direct: direct.has(name), dev: entry.dev === true, license: entry.license ?? null };
+    });
+  packages.push({ name: "mock-test-runner", version: "1.0.0", direct: true, dev: true, license: null });
+  if (db.deps === "many") {
+    for (let i = 0; i < 3000; i += 1) {
+      packages.push({ name: `mock-package-${String(i).padStart(4, "0")}`, version: "1.0.0", direct: false, dev: i % 7 === 0, license: "MIT" });
+    }
+  }
+  // As the real server does: what cannot be looked up is known from the lockfile, before any check.
+  const unsent = db.deps === "partial" ? { qs: "the lockfile does not say where it comes from", "mock-test-runner": "it does not come from the npm registry" } : {};
+  const not_checked = packages.filter((p) => unsent[p.name]).map((p) => [`${p.name}@${p.version}`, unsent[p.name]]);
+  return { ...empty, lockfile: "package-lock.json", packages, not_checked, ...db.checked.get(project.id) };
+}
+
+function check(report) {
+  const found = (name, id, severity, summary, fixed_in, url = `https://example.invalid/advisories/${id}`) => ({
+    id,
+    aliases: severity === "critical" ? ["CVE-0000-0001"] : [],
+    package: name,
+    version: report.packages.find((p) => p.name === name)?.version ?? "0.0.0",
+    summary,
+    severity,
+    fixed_in,
+    url,
+  });
+  return {
+    checked_at: now(),
+    advisories: ["clean", "partial"].includes(db.deps)
+      ? []
+      : [
+          found("express", "GHSA-mock-0001", "critical", "Mock advisory: <img src=x onerror=alert(1)> and [a link](https://example.invalid/) stay text.", ["99.0.0"]),
+          found("express", "GHSA-mock-0002", "low", "Mock advisory: a second one for the same package.", []),
+          found("qs", "GHSA-mock-0003", null, "Mock advisory without a rating, linked to an address that is not https.", ["99.1.0", "98.2.0"], "javascript:alert(1)"),
+        ],
+  };
+}
+
+/** CycloneDX, reduced to what a test can look at. */
+const sbom = (report) => ({
+  bomFormat: "CycloneDX",
+  specVersion: "1.6",
+  metadata: { properties: [{ name: "proofcell:mock", value: "true" }] },
+  components: report.packages.map((p) => ({ type: "library", name: p.name, version: p.version })),
+});
 
 // ---------------------------------------------------------------- project data
 
@@ -664,7 +727,17 @@ async function route(method, url, body) {
       audit(`remove project ${p.name}`);
       return null;
     }
-    if (sub === "sync" && method === "POST") return p;
+    if (sub === "sync" && method === "POST") return (db.checked.delete(p.id), p);
+    if (sub === "sbom") return sbom(await dependencies(p));
+    if (sub === "dependencies" && !parts[3] && method === "GET") return dependencies(p);
+    if (sub === "dependencies" && parts[3] === "check" && method === "POST") {
+      if (body.allow_network !== true) throw new Problem(400, "allow_network must be true.");
+      await sleep(600);
+      if (db.deps === "unreachable") throw new Problem(502, "api.osv.dev could not be reached.");
+      db.checked.set(p.id, check(await dependencies(p)));
+      audit(`check dependencies of ${p.name}`);
+      return dependencies(p);
+    }
     if (sub === "tree") return tree(p.source_path);
     if (sub === "file") {
       const full = resolve(p.source_path, q.get("path") ?? "");
