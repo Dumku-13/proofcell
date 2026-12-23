@@ -146,11 +146,19 @@ export const resultQuery = (id: string) =>
     queryFn: ({ signal }) => api<SessionResult>(`/api/sessions/${enc(id)}/result`, { signal }),
   });
 
-/** Everything a run reported, stored. Holds the single requests the result only counts. */
+/**
+ * Everything a run reported, stored. Holds the single requests the result only counts.
+ * A refetch asks only for what is new: a long run has many megabytes of them.
+ */
 export const eventsQuery = (id: string) =>
   queryOptions({
     queryKey: ["session", id, "events"],
-    queryFn: ({ signal }) => api<SessionEvent[]>(`/api/sessions/${enc(id)}/events`, { signal }),
+    queryFn: async ({ signal, client, queryKey }) => {
+      const had = client.getQueryData<SessionEvent[]>(queryKey) ?? [];
+      const last = had[had.length - 1]?.seq ?? 0;
+      const more = await api<SessionEvent[]>(`/api/sessions/${enc(id)}/events?after=${last}`, { signal });
+      return more.length ? had.concat(more) : had;
+    },
   });
 
 /** `null` means there is no earlier completed run of this endpoint to compare with. */

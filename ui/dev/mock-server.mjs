@@ -25,9 +25,9 @@ const count = (findings) =>
   findings.reduce((c, f) => ((c[f.severity] += 1), c), zero());
 
 let db;
-function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, leftBehind = false } = {}) {
+function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, leftBehind = false, endpoints = 0 } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
-  db = { docker, flood, deps, map, crash, standins, leftBehind, checked: new Map(), settings: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  db = { docker, flood, deps, map, crash, standins, leftBehind, endpoints, checked: new Map(), settings: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
 }
 
@@ -525,6 +525,14 @@ function openFindings() {
     return !seen.has(key) && seen.add(key);
   });
 }
+// The scenario `endpoints` pads the list, to see a large project.
+const endpointList = () =>
+  ENDPOINTS.concat(
+    Array.from({ length: Math.max(0, db.endpoints - ENDPOINTS.length) }, (_, i) => {
+      const path = `/api/group${String(i % 14)}/item${String(i)}`;
+      return { id: `GET ${path}`, method: "GET", path, file: "routes/many.js", line: i + 1, handler: null, handler_file: null, handler_line: null, middlewares: [], params: [] };
+    }),
+  );
 const RANK = ["critical", "high", "medium", "low", "info"];
 const sortFindings = (list) => [...list].sort((a, b) => RANK.indexOf(a.severity) - RANK.indexOf(b.severity));
 
@@ -873,7 +881,7 @@ async function route(method, url, body) {
       if (method === "DELETE") return (db.settings.delete(p.id), (p.copied_at = now()), audit(`drop saved settings of ${p.name}`), p);
       return { text: db.settings.get(p.id) ?? (await ownSettings(p)), saved: db.settings.has(p.id) };
     }
-    if (sub === "endpoints") return ENDPOINTS;
+    if (sub === "endpoints") return endpointList();
     if (sub === "graph") return graph(need(ENDPOINTS.find((e) => e.id === q.get("endpoint")), "endpoint"));
     if (sub === "scan" && method === "POST") {
       await sleep(600);

@@ -29,14 +29,17 @@ export function SettingsTab({ projectId }: { projectId: string }) {
 function Editor({ projectId, text, saved }: { projectId: string; text: string | null; saved: boolean }) {
   const base = text ?? SKELETON;
   const kept = drafts.get(projectId);
-  const [draft, setDraft] = useState(kept?.base === base ? kept.text : base);
+  const [state, setState] = useState({ base, draft: kept?.base === base ? kept.text : base });
+  // The file in use changed (saved, or given up): the editor follows it.
+  if (state.base !== base) setState({ base, draft: base });
+  const draft = state.base === base ? state.draft : base;
   const [asking, setAsking] = useState(false);
   const save = useSaveSettings(projectId);
   const revert = useSaveSettings(projectId);
   const changed = draft !== base;
 
   const edit = (next: string) => {
-    setDraft(next);
+    setState({ base, draft: next });
     if (next === base) drafts.delete(projectId);
     else drafts.set(projectId, { base, text: next });
     if (save.isError || save.isSuccess) save.reset();
