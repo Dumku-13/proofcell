@@ -1,12 +1,16 @@
 //! The app image. Dependencies are installed here, with network access, from an
 //! in-memory build context: no folder of the host is ever mounted.
+//!
+//! What gets installed is an image of its own, which holds no file of the project and is
+//! named after its content. The app image is built on it. So the install is done once for
+//! the same packages, also after the project is deleted or synced, or for another project.
 
-use crate::docker::{INSTANCE_LABEL, LABEL, NODE_IMAGE, PROJECT_LABEL};
+use crate::docker::{DEPS_LABEL, INSTANCE_LABEL, LABEL, LAYER_LABEL, NODE_IMAGE, PROJECT_LABEL};
 use anyhow::{Context, Result, bail, ensure};
 use bollard::Docker;
 use bollard::query_parameters::{
     BuildImageOptionsBuilder, InspectImageOptions, ListImagesOptionsBuilder,
-    RemoveImageOptionsBuilder,
+    RemoveImageOptionsBuilder, TagImageOptionsBuilder,
 };
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -14,10 +18,11 @@ use pc_analyzer::npm;
 use pc_core::{BuildPlan, EventSink, Guard, GuardError};
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, PoisonError};
 use std::time::Duration;
+use tokio::sync::{Mutex, RwLock};
 
 const TSX_VERSION: &str = "4.23.16";
 /// The files of each stand-in named in `pc_analyzer::STAND_INS`.
@@ -47,6 +52,14 @@ const MAX_CONTEXT_BYTES: usize = 200 * 1024 * 1024;
 const MAX_REFUSALS_LOGGED: usize = 30;
 /// How many images of one project are kept, so that going back to an endpoint is quick.
 const KEEP_IMAGES: usize = 5;
+const DEPS_REPOSITORY: &str = "proofcell-deps";
+/// Installed packages that no app image is built on are a cache for the next import. Kept
+/// are the last ones used, up to this many and this much beyond the base image. Those an
+/// app image is built on cost nothing extra and are not counted.
+const CACHE: Cache = Cache {
+    images: 4,
+    bytes: 3 * 1024 * 1024 * 1024,
+};
 
 /// Which project of which installation an image belongs to.
 #[derive(Clone, Copy)]
@@ -69,9 +82,22 @@ const BUILD_LIMITS: BuildLimits = BuildLimits {
 /// Parts of `package.json` that change how modules load.
 const KEPT_KEYS: [&str; 4] = ["name", "version", "type", "imports"];
 
-pub(crate) struct Context_ {
+/// One image to build.
+pub(crate) struct Image {
     pub tar: Vec<u8>,
     pub tag: String,
+}
+
+#[derive(Clone, Copy)]
+struct Cache {
+    images: usize,
+    bytes: i64,
+}
+
+pub(crate) struct Context_ {
+    pub app: Image,
+    /// What has to be installed, if anything; `app` is built on it.
+    pub deps: Option<Image>,
     /// Needs the TypeScript loader.
     pub typescript: bool,
     /// Packages replaced by a stand-in.
@@ -330,13 +356,10 @@ fn warn_about_scripts(lock: &[u8], packages: &[String], sink: &dyn EventSink) {
     }
 }
 
-fn dockerfile(
-    typescript: bool,
-    has_dependencies: bool,
-    stand_ins: &[&str],
-    owner: ImageOwner<'_>,
-) -> String {
-    let mut lines = vec![format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
+/// The steps that put packages into the image. Nothing here names a project, so that the
+/// same packages give the same image.
+fn install_steps(typescript: bool, has_dependencies: bool, stand_ins: &[&str]) -> Vec<String> {
+    let mut lines = Vec::new();
     if typescript || has_dependencies {
         lines.push(NPM_CAN_REFUSE.to_owned());
     }
@@ -347,8 +370,8 @@ fn dockerfile(
     // The app runs from a copy in `/app`, which is memory of the container's own.
     lines.push("WORKDIR /app".to_owned());
     lines.push("WORKDIR /srv".to_owned());
-    lines.push("COPY deps/ ./".to_owned());
     if has_dependencies {
+        lines.push("COPY deps/ ./".to_owned());
         lines.push(format!("RUN {NPM_INSTALL} --omit=dev"));
         // Also copies another package brought along, at any depth.
         lines.extend(stand_ins.iter().map(|name| {
@@ -358,15 +381,77 @@ fn dockerfile(
     if !stand_ins.is_empty() {
         lines.push("COPY mocks/ ./node_modules/".to_owned());
     }
+    lines
+}
+
+/// The project's own part, on top of `base`.
+fn app_steps(base: Vec<String>, owner: ImageOwner<'_>) -> String {
+    let mut lines = base;
     lines.push("COPY app/ ./".to_owned());
     lines.push("COPY pc/ /pc/".to_owned());
     lines.push("USER node".to_owned());
     // Last, so that the layers before it are shared and only this one is the project's.
     lines.push(format!(
-        "LABEL {INSTANCE_LABEL}={} {PROJECT_LABEL}={}",
+        "LABEL {LAYER_LABEL}=app {INSTANCE_LABEL}={} {PROJECT_LABEL}={}",
         owner.instance, owner.project
     ));
     lines.join("\n") + "\n"
+}
+
+fn hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .take(10)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A build context. Fixed metadata, so equal content gives an equal archive.
+fn archive(entries: &BTreeMap<String, Vec<u8>>, dockerfile: &str) -> Result<Vec<u8>> {
+    let mut tar = tar::Builder::new(Vec::new());
+    let dockerfile = ("Dockerfile", dockerfile.as_bytes());
+    let files = entries.iter().map(|(p, d)| (p.as_str(), d.as_slice()));
+    for (path, data) in std::iter::once(dockerfile).chain(files) {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        tar.append_data(&mut header, path, data)?;
+    }
+    Ok(tar.into_inner()?)
+}
+
+/// The image of the installed packages, from the files it needs.
+fn deps_image(files: &BTreeMap<String, Vec<u8>>, steps: &[String]) -> Result<Image> {
+    let head = [format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
+    let body = head.iter().chain(steps).cloned().collect::<Vec<_>>();
+    let key = hash(&archive(files, &body.join("\n"))?);
+    let mut lines = body;
+    lines.insert(2, format!("LABEL {LAYER_LABEL}=deps {DEPS_LABEL}={key}"));
+    Ok(Image {
+        tar: archive(files, &(lines.join("\n") + "\n"))?,
+        tag: format!("{DEPS_REPOSITORY}:{key}"),
+    })
+}
+
+/// A lockfile without the project's name and version, which change nothing that is
+/// installed but would make every release install everything again.
+fn anonymous(lock: Vec<u8>) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&lock) else {
+        return lock;
+    };
+    let drop_names = |table: &mut serde_json::Value| {
+        if let Some(table) = table.as_object_mut() {
+            table.remove("name");
+            table.remove("version");
+        }
+    };
+    drop_names(&mut value);
+    if let Some(root) = value.get_mut("packages").and_then(|p| p.get_mut("")) {
+        drop_names(root);
+    }
+    serde_json::to_vec_pretty(&value).unwrap_or(lock)
 }
 
 pub(crate) fn context(
@@ -474,16 +559,29 @@ pub(crate) fn context(
         .filter(|p| !refused.contains_key(*p) && !stand_ins.contains(&p.as_str()))
         .cloned()
         .collect();
-    if plan.files.iter().any(|f| f == "package.json") {
-        let own = serde_json::to_vec_pretty(&own_manifest(&original, &refused))?;
-        entries.insert("app/package.json".to_owned(), own);
-    }
     let manifest = reduced_manifest(&original, &wanted, sink);
     let has_dependencies = manifest["dependencies"]
         .as_object()
         .is_some_and(|d| !d.is_empty());
-    let text = serde_json::to_vec_pretty(&manifest)?;
-    entries.insert("deps/package.json".to_owned(), text);
+    // Over the install's manifest at run time: how modules load, or the project's own.
+    let own = if plan.files.iter().any(|f| f == "package.json") {
+        own_manifest(&original, &refused)
+    } else {
+        manifest.clone()
+    };
+    entries.insert(
+        "app/package.json".to_owned(),
+        serde_json::to_vec_pretty(&own)?,
+    );
+    let mut installed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut install = manifest;
+    if let Some(install) = install.as_object_mut() {
+        install.retain(|key, _| !KEPT_KEYS.contains(&key.as_str()));
+    }
+    if has_dependencies {
+        let text = serde_json::to_vec_pretty(&install)?;
+        installed.insert("deps/package.json".to_owned(), text);
+    }
 
     let mut locked = false;
     // Only the one npm would go by.
@@ -503,11 +601,18 @@ pub(crate) fn context(
         }
         match cleaned.bytes {
             Some(lock) => {
+                locked = true;
                 if *name != "yarn.lock" {
                     warn_about_scripts(&lock, &wanted, sink);
                 }
-                entries.insert(format!("deps/{name}"), lock);
-                locked = true;
+                if has_dependencies {
+                    let lock = if *name == "yarn.lock" {
+                        lock
+                    } else {
+                        anonymous(lock)
+                    };
+                    installed.insert(format!("deps/{name}"), lock);
+                }
             }
             None => sink.log(
                 "build",
@@ -524,35 +629,42 @@ pub(crate) fn context(
 
     entries.insert("pc/preload.cjs".to_owned(), preload.as_bytes().to_vec());
     let typescript = plan.files.iter().any(|f| is_typescript(f));
-    entries.insert(
-        "Dockerfile".to_owned(),
-        dockerfile(typescript, has_dependencies, &stand_ins, owner).into_bytes(),
-    );
+    let installs = typescript || has_dependencies;
+    let steps = install_steps(typescript, has_dependencies, &stand_ins);
+    let mocks = entries.keys().filter(|k| k.starts_with("mocks/")).cloned();
+    if installs {
+        for path in mocks.collect::<Vec<_>>() {
+            if let Some(file) = entries.remove(&path) {
+                installed.insert(path, file);
+            }
+        }
+    }
 
-    let size: usize = entries.values().map(Vec::len).sum();
+    let size: usize = entries
+        .values()
+        .chain(installed.values())
+        .map(Vec::len)
+        .sum();
     if size > MAX_CONTEXT_BYTES {
         bail!("the files for this sandbox are {size} bytes, over the {MAX_CONTEXT_BYTES} limit");
     }
 
-    // Fixed metadata, so equal content gives an equal archive and a reused image.
-    let mut tar = tar::Builder::new(Vec::new());
-    for (path, data) in &entries {
-        let mut header = tar::Header::new_gnu();
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_size(data.len() as u64);
-        header.set_mode(0o644);
-        header.set_mtime(0);
-        tar.append_data(&mut header, path, data.as_slice())?;
-    }
-    let tar = tar.into_inner()?;
-    let hash: String = Sha256::digest(&tar)
-        .iter()
-        .take(10)
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let (deps, base) = if installs {
+        let image = deps_image(&installed, &steps)?;
+        let base = vec![format!("FROM {}", image.tag)];
+        (Some(image), base)
+    } else {
+        let head = [format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
+        (None, head.into_iter().chain(steps).collect())
+    };
+    // The same content, on the same packages, is the same image.
+    let tar = archive(&entries, &app_steps(base, owner))?;
     Ok(Context_ {
-        tar,
-        tag: format!("proofcell-app:{hash}"),
+        app: Image {
+            tag: format!("proofcell-app:{}", hash(&tar)),
+            tar,
+        },
+        deps,
         typescript,
         stand_ins,
         scripted,
@@ -563,9 +675,37 @@ pub(crate) fn context(
 /// How soon a build notices the kill switch.
 const KILL_POLL: Duration = Duration::from_millis(200);
 
-/// Builds the image unless one with the same content already exists. Dropping this future,
-/// or the kill switch, closes the connection, on which Docker stops the step that is
-/// running and removes its container.
+/// Held shared by every build, and alone to clear the cache: removing an image also removes
+/// steps under it, which a build that is running may be about to build on.
+static BUILDS: RwLock<()> = RwLock::const_new(());
+
+/// One install of the same packages at a time, so that they are installed once and the
+/// name does not move from one image to another while an app is built on it.
+fn install_lock(tag: &str) -> Arc<Mutex<()>> {
+    static LOCKS: LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    locks.entry(tag.to_owned()).or_default().clone()
+}
+
+/// Waits for `lock`, and gives up when the kill switch is used.
+async fn unless_killed<T>(lock: impl Future<Output = T>, guard: &Guard) -> Result<T> {
+    tokio::pin!(lock);
+    let mut kill = tokio::time::interval(KILL_POLL);
+    loop {
+        tokio::select! {
+            held = &mut lock => return Ok(held),
+            _ = kill.tick() => {
+                if guard.is_killed() {
+                    return Err(GuardError::Killed.into());
+                }
+            }
+        }
+    }
+}
+
+/// Builds what is not there yet. Dropping this future, or the kill switch, closes the
+/// connection, on which Docker stops the step that is running and removes its container.
 pub(crate) async fn build(
     docker: &Docker,
     context: Context_,
@@ -573,14 +713,134 @@ pub(crate) async fn build(
     guard: &Guard,
     sink: &dyn EventSink,
 ) -> Result<()> {
-    let tag = context.tag.clone();
-    if build_within(docker, context, guard, sink, BUILD_LIMITS).await? {
+    let tag = context.app.tag.clone();
+    let installs = context.deps.is_some();
+    let building = unless_killed(BUILDS.read(), guard).await?;
+    if let Some(image) = context.deps {
+        let deps = image.tag.clone();
+        let lock = install_lock(&deps);
+        let _one = unless_killed(lock.lock(), guard).await?;
+        // An app image that is there already holds its packages.
+        if !exists(docker, &tag).await {
+            let reused = "the packages were installed by an earlier run: not installing again";
+            build_within(docker, image, guard, sink, BUILD_LIMITS, reused).await?;
+        }
+        // Before the app is built on it, so that another launch clearing the cache in the
+        // meantime keeps it. Only housekeeping: the sandbox can start whatever happens.
+        if let Err(error) = used(docker, &deps).await {
+            tracing::warn!("mark {deps} as used: {error:#}");
+        }
+    }
+    let reused = "nothing changed: reusing the image from an earlier run";
+    if build_within(docker, context.app, guard, sink, BUILD_LIMITS, reused).await? {
         // An image in use cannot be removed; it goes with a later build.
         if let Err(error) = remove(docker, owner, KEEP_IMAGES, Some(&tag)).await {
             sink.log("build", &format!("old images were kept: {error:#}"));
         }
     }
+    drop(building);
+    // While another build runs, clearing is left to that one.
+    if installs
+        && let Ok(_alone) = BUILDS.try_write()
+        && let Err(error) = evict(docker, CACHE, &[]).await
+    {
+        sink.log(
+            "build",
+            &format!("old installed packages were kept: {error:#}"),
+        );
+    }
     Ok(())
+}
+
+async fn exists(docker: &Docker, tag: &str) -> bool {
+    docker
+        .inspect_image(tag, None::<InspectImageOptions>)
+        .await
+        .is_ok()
+}
+
+/// Notes that `tag` was used just now: Docker dates an image by when it last got a name it
+/// did not have, so a second name is taken away and given again.
+async fn used(docker: &Docker, tag: &str) -> Result<()> {
+    let (repository, key) = tag.split_once(':').context("a tag without a colon")?;
+    let second = format!("{key}-used");
+    let marker = format!("{repository}:{second}");
+    let inspect = |name: String| async move {
+        let found = docker
+            .inspect_image(&name, None::<InspectImageOptions>)
+            .await;
+        found.ok().and_then(|image| image.id)
+    };
+    // Taken away only where the image keeps its other name: the marker of an earlier
+    // image of these packages is the only name that one has, and is moved instead.
+    let marked = inspect(marker.clone()).await;
+    if marked.is_some() && marked == inspect(tag.to_owned()).await {
+        let untag = RemoveImageOptionsBuilder::default().noprune(true).build();
+        docker.remove_image(&marker, Some(untag), None).await?;
+    }
+    let options = TagImageOptionsBuilder::default()
+        .repo(repository)
+        .tag(&second)
+        .build();
+    docker.tag_image(tag, Some(options)).await?;
+    Ok(())
+}
+
+/// Removes the installed packages that no app image is built on and that were not used
+/// lately. One that an app image needs stays: taking its name away would free nothing.
+/// `only` narrows what is looked at.
+async fn evict(docker: &Docker, cache: Cache, only: &[String]) -> Result<usize> {
+    let labelled = |layer: &str| {
+        let mut labels = vec![format!("{LABEL}=1"), format!("{LAYER_LABEL}={layer}")];
+        labels.extend_from_slice(only);
+        let filters = HashMap::from([("label".to_owned(), labels)]);
+        ListImagesOptionsBuilder::default()
+            .filters(&filters)
+            .build()
+    };
+    let apps = docker.list_images(Some(labelled("app"))).await?;
+    let needed: HashSet<&String> = apps
+        .iter()
+        .filter_map(|i| i.labels.get(DEPS_LABEL))
+        .collect();
+    let mut unused = Vec::new();
+    for image in docker.list_images(Some(labelled("deps"))).await? {
+        // Steps of a build carry the labels too, but no name.
+        let unnamed = image.repo_tags.iter().all(|t| t.starts_with("<none>"));
+        let key = image.labels.get(DEPS_LABEL);
+        if unnamed || key.is_some_and(|k| needed.contains(k)) {
+            continue;
+        }
+        // Gone in the meantime: nothing to decide about.
+        let Ok(found) = docker
+            .inspect_image(&image.id, None::<InspectImageOptions>)
+            .await
+        else {
+            continue;
+        };
+        let tagged = found.metadata.and_then(|m| m.last_tag_time);
+        unused.push((tagged.map(|t| t.to_string()), image.created, image.id));
+    }
+    // The same format throughout, so the text sorts by time.
+    unused.sort();
+    unused.reverse();
+    let base = unpacked_size(docker, NODE_IMAGE).await.unwrap_or_default();
+    let force = RemoveImageOptionsBuilder::default().force(true).build();
+    let (mut kept, mut total, mut removed) = (0, 0, 0);
+    for (_, _, id) in unused {
+        let size = unpacked_size(docker, &id).await.unwrap_or(base) - base;
+        if kept < cache.images && total + size <= cache.bytes {
+            kept += 1;
+            total += size;
+            continue;
+        }
+        // One that Docker will not remove does not keep the others.
+        match docker.remove_image(&id, Some(force.clone()), None).await {
+            Ok(_) => removed += 1,
+            Err(error) => tracing::warn!("remove installed packages {id}: {error}"),
+        }
+    }
+    Ok(removed)
 }
 
 /// Removes a project's images, newest last, leaving `keep` of them including `current`.
@@ -656,35 +916,29 @@ async fn check_size(docker: &Docker, tag: &str, limit: i64) -> Result<()> {
 /// Whether a new image was built.
 async fn build_within(
     docker: &Docker,
-    context: Context_,
+    image: Image,
     guard: &Guard,
     sink: &dyn EventSink,
     limits: BuildLimits,
+    reused: &str,
 ) -> Result<bool> {
-    if docker
-        .inspect_image(&context.tag, None::<InspectImageOptions>)
-        .await
-        .is_ok()
-    {
+    if exists(docker, &image.tag).await {
         // Measured again: a build that was stopped may have left it unmeasured.
-        check_size(docker, &context.tag, limits.image).await?;
-        sink.log(
-            "build",
-            "nothing changed: reusing the image from an earlier run",
-        );
+        check_size(docker, &image.tag, limits.image).await?;
+        sink.log("build", reused);
         return Ok(false);
     }
     // The label is in the Dockerfile; asking the builder for it too adds a step.
     let options = BuildImageOptionsBuilder::default()
         .dockerfile("Dockerfile")
-        .t(&context.tag)
+        .t(&image.tag)
         .rm(true)
         .forcerm(true)
         .memory(limits.memory)
         // Equal to the memory limit: no swap on top.
         .memswap(limits.memory)
         .build();
-    let body = bollard::body_full(Bytes::from(context.tar));
+    let body = bollard::body_full(Bytes::from(image.tar));
     let mut stream = docker.build_image(options, None, Some(body));
     let mut recent: Vec<String> = Vec::new();
     let mut kill = tokio::time::interval(KILL_POLL);
@@ -716,7 +970,7 @@ async fn build_within(
             }
         }
     }
-    check_size(docker, &context.tag, limits.image).await?;
+    check_size(docker, &image.tag, limits.image).await?;
     Ok(true)
 }
 
@@ -752,6 +1006,12 @@ mod tests {
                 (path, text)
             })
             .collect()
+    }
+
+    /// The files of the app image and of the installed packages.
+    fn both(built: &Context_) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+        let deps = built.deps.as_ref().map(|d| entries(&d.tar));
+        (entries(&built.app.tar), deps.unwrap_or_default())
     }
 
     fn project() -> tempfile::TempDir {
@@ -802,28 +1062,41 @@ mod tests {
         wanted.stub_modules = vec!["cjs.js".into(), "esm.ts".into()];
         let sink = MemorySink::default();
         let built = context(dir.path(), &wanted, "// preload", OWNER, &sink).unwrap();
-        let files = entries(&built.tar);
+        let (files, installed) = both(&built);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
             [
                 "Dockerfile",
                 "app/cjs.js",
                 "app/esm.ts",
+                "app/package.json",
                 "app/server.js",
-                "deps/package.json",
                 "pc/preload.cjs",
             ]
         );
+        assert_eq!(
+            installed.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["Dockerfile", "deps/package.json"]
+        );
         assert!(files["app/cjs.js"].starts_with("module.exports"));
         assert!(files["app/esm.ts"].starts_with("import express"));
-        let manifest = &files["deps/package.json"];
+        let manifest = &installed["deps/package.json"];
         assert!(manifest.contains("express") && !manifest.contains("other"));
         assert!(!manifest.contains("postinstall"));
-        assert!(files["Dockerfile"].contains("--ignore-scripts"));
+        // How modules load is told to the app, not to the install.
+        assert!(!manifest.contains("commonjs") && files["app/package.json"].contains("commonjs"));
+        assert!(installed["Dockerfile"].contains("--ignore-scripts"));
+        assert!(!installed["Dockerfile"].contains("proofcell.project"));
         assert!(
-            files["Dockerfile"].ends_with("LABEL proofcell.instance=i-1 proofcell.project=p-1\n")
+            files["Dockerfile"].ends_with(
+                "LABEL proofcell.layer=app proofcell.instance=i-1 proofcell.project=p-1\n"
+            )
         );
-        assert!(!files["Dockerfile"].contains("\nENV "));
+        let from = format!("FROM {}\n", built.deps.as_ref().unwrap().tag);
+        assert!(files["Dockerfile"].starts_with(&from));
+        for text in [&files["Dockerfile"], &installed["Dockerfile"]] {
+            assert!(!text.contains("\nENV "));
+        }
         assert!(
             sink.events()
                 .iter()
@@ -831,7 +1104,50 @@ mod tests {
         );
         // Same input, same image.
         let again = context(dir.path(), &wanted, "// preload", OWNER, &sink).unwrap();
-        assert_eq!(built.tag, again.tag);
+        assert_eq!(built.app.tag, again.app.tag);
+    }
+
+    #[test]
+    fn the_same_packages_are_installed_once_whatever_the_project() {
+        let lock = |name: &str, version: &str, dependency: &str| {
+            format!(
+                r#"{{"name":"{name}","version":"{version}","lockfileVersion":3,"packages":{{
+                    "":{{"name":"{name}","version":"{version}"}},
+                    "node_modules/express":{{"version":"{dependency}",
+                    "resolved":"https://registry.npmjs.org/express/-/express-{dependency}.tgz"}}}}}}"#
+            )
+        };
+        let made = |name: &str, version: &str, dependency: &str, code: &str, project| {
+            let dir = tempfile::tempdir().unwrap();
+            let manifest = format!(
+                r#"{{"name":"{name}","version":"{version}","dependencies":{{"express":"^5"}}}}"#
+            );
+            std::fs::write(dir.path().join("package.json"), manifest).unwrap();
+            let lock = lock(name, version, dependency);
+            std::fs::write(dir.path().join("package-lock.json"), lock).unwrap();
+            std::fs::write(dir.path().join("server.js"), code).unwrap();
+            let mut wanted = plan(&["server.js"]);
+            wanted.packages = vec!["express".into()];
+            let owner = ImageOwner {
+                instance: project,
+                project,
+            };
+            let built = context(dir.path(), &wanted, "", owner, &pc_core::NullSink).unwrap();
+            let installed = both(&built).1;
+            (built.deps.unwrap().tag, built.app.tag, installed)
+        };
+        let first = made("shop", "1.0.0", "5.0.0", "// one", "p-1");
+        // Another project, name, release and code.
+        let second = made("other", "9.9.9", "5.0.0", "// two", "p-2");
+        assert_eq!(first.0, second.0);
+        assert_ne!(first.1, second.1);
+        for text in first.2.values() {
+            assert!(!text.contains("shop") && !text.contains("1.0.0"), "{text}");
+        }
+        assert!(first.2["deps/package-lock.json"].contains("5.0.0"));
+        // Another version of a package is another install.
+        let third = made("shop", "1.0.0", "5.0.1", "// one", "p-1");
+        assert_ne!(first.0, third.0);
     }
 
     #[test]
@@ -859,7 +1175,7 @@ mod tests {
         let built = context(dir.path(), &wanted, "", OWNER, &sink).unwrap();
         assert_eq!(built.stand_ins, ["sqlite3"]);
         assert_eq!(built.scripted, ["bcrypt"]);
-        let files = entries(&built.tar);
+        let files = both(&built).1;
         assert!(files["mocks/sqlite3/index.js"].contains("node:sqlite"));
         assert!(!files["deps/package.json"].contains("sqlite3"));
         let dockerfile = &files["Dockerfile"];
@@ -903,7 +1219,7 @@ mod tests {
         let sink = MemorySink::default();
         let built = context(dir.path(), &wanted, "", OWNER, &sink).unwrap();
         assert_eq!(built.placeholders, ["dist/index.html"]);
-        let files = entries(&built.tar);
+        let files = entries(&built.app.tar);
         assert_eq!(files["app/dist/index.html"], "");
         assert_eq!(files["app/server.js"], "require('express')");
         assert!(!files.contains_key("app/cjs.js"));
@@ -937,7 +1253,7 @@ mod tests {
     }
 
     /// A build of one step, labelled so that the test can find what it leaves.
-    fn one_step(mark: &str, run: &str) -> Context_ {
+    fn one_step(mark: &str, run: &str) -> Image {
         let dockerfile =
             format!("FROM {NODE_IMAGE}\nLABEL {LABEL}=1\nLABEL proofcell-test={mark}\nRUN {run}\n");
         let mut tar = tar::Builder::new(Vec::new());
@@ -946,13 +1262,9 @@ mod tests {
         header.set_mode(0o644);
         tar.append_data(&mut header, "Dockerfile", dockerfile.as_bytes())
             .unwrap();
-        Context_ {
+        Image {
             tar: tar.into_inner().unwrap(),
             tag: format!("proofcell-test-step:{mark}"),
-            typescript: false,
-            stand_ins: Vec::new(),
-            scripted: Vec::new(),
-            placeholders: Vec::new(),
         }
     }
 
@@ -986,7 +1298,15 @@ mod tests {
     async fn running_build(docker: &Docker, mark: &str, guard: &Guard) -> Build {
         let task = tokio::spawn({
             // Stands in for a slow `npm install`.
-            let context = one_step(mark, "sleep 90");
+            // The install and then the app, as for a real project.
+            let context = Context_ {
+                app: one_step(&format!("{mark}-app"), "true"),
+                deps: Some(one_step(mark, "sleep 90")),
+                typescript: false,
+                stand_ins: Vec::new(),
+                scripted: Vec::new(),
+                placeholders: Vec::new(),
+            };
             let (docker, guard) = (docker.clone(), guard.clone());
             async move { build(&docker, context, OWNER, &guard, &pc_core::NullSink).await }
         });
@@ -1035,6 +1355,40 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs Docker"]
+    async fn two_builds_at_once_install_the_same_packages_once() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let context = |app: &str| Context_ {
+            app: one_step(&format!("{mark}-{app}"), "true"),
+            deps: Some(one_step(&mark, "sleep 3")),
+            typescript: false,
+            stand_ins: Vec::new(),
+            scripted: Vec::new(),
+            placeholders: Vec::new(),
+        };
+        let sinks = [
+            pc_core::MemorySink::default(),
+            pc_core::MemorySink::default(),
+        ];
+        let guard = guard();
+        let (first, second) = tokio::join!(
+            build(&docker, context("a"), OWNER, &guard, &sinks[0]),
+            build(&docker, context("b"), OWNER, &guard, &sinks[1]),
+        );
+        let logged = sinks.iter().flat_map(|s| s.events());
+        let installs = logged.filter(|(_, data)| data.to_string().contains("RUN sleep 3"));
+        let installs = installs.count();
+        for app in ["a", "b"] {
+            forget_layers(&docker, &format!("{mark}-{app}")).await;
+        }
+        forget_layers(&docker, &mark).await;
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(installs, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
     async fn a_cancelled_build_stops_its_container() {
         let docker = crate::docker::connect().unwrap();
         let mark = uuid::Uuid::new_v4().simple().to_string();
@@ -1065,7 +1419,8 @@ mod tests {
     async fn try_build(mark: &str, run: &str, limits: BuildLimits) -> Result<bool> {
         let docker = crate::docker::connect().unwrap();
         let context = one_step(mark, run);
-        build_within(&docker, context, &guard(), &pc_core::NullSink, limits).await
+        let sink = pc_core::NullSink;
+        build_within(&docker, context, &guard(), &sink, limits, "reused").await
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1135,18 +1490,11 @@ mod tests {
         };
         let sink = pc_core::NullSink;
         let context = context(dir.path(), &wanted, "// preload", owner, &sink).unwrap();
-        let tag = context.tag.clone();
+        let tag = context.app.tag.clone();
         build(docker, context, owner, &guard(), &sink)
             .await
             .unwrap();
         tag
-    }
-
-    async fn exists(docker: &Docker, tag: &str) -> bool {
-        docker
-            .inspect_image(tag, None::<InspectImageOptions>)
-            .await
-            .is_ok()
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1183,6 +1531,85 @@ mod tests {
         assert!(!exists(&docker, &other).await);
     }
 
+    /// An image as `deps_image` or `app_steps` would label it, marked for one test.
+    async fn layer(docker: &Docker, mark: &str, from: &str, labels: &str) -> String {
+        let dockerfile = format!(
+            "FROM {from}\nLABEL {LABEL}=1 proofcell-test={mark}\nLABEL {labels}\n\
+             RUN echo '{mark} {labels}' > /mark\n"
+        );
+        let tag = format!("proofcell-test-layer:{}", hash(dockerfile.as_bytes()));
+        let image = Image {
+            tar: archive(&BTreeMap::new(), &dockerfile).unwrap(),
+            tag: tag.clone(),
+        };
+        let sink = pc_core::NullSink;
+        build_within(docker, image, &guard(), &sink, BUILD_LIMITS, "reused")
+            .await
+            .unwrap();
+        // Times of use are told apart to well under this.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tag
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn unused_packages_are_kept_up_to_a_limit_and_needed_ones_always() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let only = vec![format!("proofcell-test={mark}")];
+        let deps = |key: &str| format!("{LAYER_LABEL}=deps {DEPS_LABEL}={mark}-{key}");
+        let needed = layer(&docker, &mark, NODE_IMAGE, &deps("needed")).await;
+        let app = layer(&docker, &mark, &needed, &format!("{LAYER_LABEL}=app")).await;
+        let old = layer(&docker, &mark, NODE_IMAGE, &deps("old")).await;
+        let older_but_used = layer(&docker, &mark, NODE_IMAGE, &deps("used")).await;
+        let newer = layer(&docker, &mark, NODE_IMAGE, &deps("newer")).await;
+        let old_name = older_but_used.clone();
+        used(&docker, &older_but_used).await.unwrap();
+        // A second time, with the name it then already has.
+        used(&docker, &older_but_used).await.unwrap();
+
+        let room = Cache {
+            images: 2,
+            bytes: i64::MAX,
+        };
+        let removed = evict(&docker, room, &only).await.unwrap();
+        let mut left = Vec::new();
+        for tag in [&needed, &app, &old, &older_but_used, &newer] {
+            left.push(exists(&docker, tag).await);
+        }
+        // The same packages installed once more: the earlier image loses its name, and
+        // marking the new one must not delete the earlier, which an app may be built on.
+        let earlier = docker.inspect_image(&old_name, None::<InspectImageOptions>);
+        let earlier = earlier.await.unwrap().id.unwrap();
+        let again = layer(&docker, &mark, NODE_IMAGE, &deps("again")).await;
+        let (repository, name) = old_name.split_once(':').unwrap();
+        let options = TagImageOptionsBuilder::default()
+            .repo(repository)
+            .tag(name)
+            .build();
+        docker.tag_image(&again, Some(options)).await.unwrap();
+        used(&docker, &old_name).await.unwrap();
+        assert!(exists(&docker, &earlier).await, "an image was deleted");
+
+        // No room at all: everything no app image needs goes.
+        let none = Cache {
+            images: 9,
+            bytes: 0,
+        };
+        let rest = evict(&docker, none, &only).await.unwrap();
+        let needed_left = exists(&docker, &needed).await;
+        forget_layers(&docker, &mark).await;
+
+        assert_eq!(removed, 1, "{left:?}");
+        assert_eq!(left, [true, true, false, true, true]);
+        // Each holds only a few bytes beyond the base image, but more than none.
+        assert_eq!(rest, 2);
+        assert!(
+            needed_left,
+            "packages an app image is built on were removed"
+        );
+    }
+
     #[test]
     fn nothing_but_registry_versions_reaches_the_install() {
         let dir = project();
@@ -1201,8 +1628,8 @@ mod tests {
         }
         let sink = MemorySink::default();
         let built = context(dir.path(), &plan(&["server.js"]), "", OWNER, &sink).unwrap();
-        let files = entries(&built.tar);
-        for (path, text) in &files {
+        let (app, files) = both(&built);
+        for (path, text) in app.iter().chain(&files) {
             for bad in ["x.invalid", "hunter2", "10.0.0.1", "ghost\": \"git"] {
                 assert!(!text.contains(bad), "{bad} in {path}: {text}");
             }

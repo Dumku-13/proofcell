@@ -25,6 +25,10 @@ pub(crate) const SANDBOX_LABEL: &str = "proofcell.sandbox";
 /// Which Proofcell created it, so that two on one machine leave each other alone.
 pub(crate) const PROJECT_LABEL: &str = "proofcell.project";
 pub(crate) const INSTANCE_LABEL: &str = "proofcell.instance";
+/// `deps` on an image of installed packages, `app` on an image of an app.
+pub(crate) const LAYER_LABEL: &str = "proofcell.layer";
+/// Which installed packages an image holds, or is built on.
+pub(crate) const DEPS_LABEL: &str = "proofcell.deps";
 pub(crate) const NODE_IMAGE: &str = "node:24-slim";
 
 pub(crate) fn connect() -> Result<Docker> {

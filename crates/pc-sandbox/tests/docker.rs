@@ -1027,7 +1027,7 @@ impl EventSink for Timeline {
     }
 }
 
-/// Copies a fixture under a new package name, so that no image of it exists yet.
+/// Copies a fixture under a new package name, so that no app image of it exists yet.
 fn unseen_copy(name: &str) -> tempfile::TempDir {
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -1102,6 +1102,19 @@ async fn a_second_run_skips_the_build() {
             "{second:?}"
         );
         assert!(warm < cold, "warm {warm:?}, cold {cold:?}");
+
+        // Imported again after it was deleted: the packages are still installed.
+        let again = format!("{name} after deletion");
+        let (_, third) = timed_start(&again, project.path(), endpoint, &owner).await;
+        assert_eq!(remove_images(&owner, &owner).await.unwrap(), 1);
+        assert!(
+            third.iter().any(|l| l.contains("not installing again")),
+            "{third:?}"
+        );
+        assert!(
+            !third.iter().any(|l| l.contains("npm install")),
+            "{third:?}"
+        );
     }
 }
 
