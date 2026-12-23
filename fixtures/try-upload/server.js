@@ -1,4 +1,6 @@
 // File upload and download. The /v1 routes are flawed, the /v2 routes are the correct twin.
+// /v2/upload answers every upload error with a 400 and a short code; it never sends a stack trace.
+// /v1 keeps the app-wide error handler below (413 for multer limits, Express's default page otherwise).
 const express = require("express");
 const multer = require("multer");
 const path = require("path");
@@ -36,8 +38,19 @@ app.post("/v1/upload", v1Upload.single("file"), (req, res) => {
   res.status(201).json({ name: req.file.filename, size: req.file.size });
 });
 
-app.post("/v2/upload", v2Upload.single("file"), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: "no file, wrong type, or too large" });
+// Correct: any upload error (malformed body, too large, wrong type) is answered here with a short 400, never with a stack trace.
+function v2Parse(req, res, next) {
+  v2Upload.single("file")(req, res, (err) => {
+    if (err) {
+      const code = err instanceof multer.MulterError ? err.code : "BAD_UPLOAD";
+      return res.status(400).json({ error: "upload refused", code });
+    }
+    next();
+  });
+}
+
+app.post("/v2/upload", v2Parse, (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "upload refused", code: "NO_FILE" });
   res.status(201).json({ id: req.file.filename, size: req.file.size });
 });
 
