@@ -955,6 +955,86 @@ fn a_name_declared_thousands_of_times_gives_up_and_counts_everything() {
 }
 
 #[test]
+fn the_config_folder_is_copied_for_the_config_package() {
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","config":"^3"}}"#,
+        ),
+        (
+            "server.js",
+            "const config = require('config'); const app = require('express')();
+             app.get('/x', (req, res) => res.json(config.get('a'))); app.listen(3000);",
+        ),
+        ("config/default.yml", "a: 1"),
+        ("config/test.json", "{}"),
+        ("config/local.yml", "password: hunter2"),
+        ("config/local-production.json", "{}"),
+        ("config/secrets.yml", "a: 1"),
+        ("config/README.md", "x"),
+    ]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let plan = crate::plan(dir.path(), get(&endpoints, "GET /x")).unwrap();
+    let copied: Vec<&str> = plan
+        .files
+        .iter()
+        .map(String::as_str)
+        .filter(|f| f.starts_with("config/"))
+        .collect();
+    assert_eq!(copied, ["config/default.yml", "config/test.json"]);
+}
+
+#[test]
+fn an_app_that_reads_its_manifest_gets_all_it_lists() {
+    let manifest = r#"{"version":"1.0.0","dependencies":{"express":"^5","unused":"1","mongoose":"8"},
+        "devDependencies":{"jest":"1"}}"#;
+    let server = "const app = require('express')();
+         app.get('/v', (req, res) => res.send(require('./package.json').version)); app.listen(3000);";
+    let dir = project(&[("package.json", manifest), ("server.js", server)]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let plan = crate::plan(dir.path(), get(&endpoints, "GET /v")).unwrap();
+    assert_eq!(plan.packages, ["express", "mongoose", "unused"]);
+    // Listed but never used: no database is started for it.
+    assert!(plan.services.is_empty(), "{:?}", plan.services);
+}
+
+#[test]
+fn built_files_the_code_names_are_copied() {
+    let server = "const path = require('path'); const express = require('express'); const app = express();
+         app.use(express.static(path.resolve('web/dist/app')));
+         app.get('/x', (req, res) => res.sendFile(path.resolve('build/page.js'))); app.listen(3000);";
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
+        ("server.js", server),
+        ("web/dist/app/main.js", "1"),
+        ("web/dist/app/index.html", "x"),
+        ("web/src/main.ts", "1"),
+        ("build/page.js", "1"),
+        ("build/other.js", "1"),
+    ]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let plan = crate::plan(dir.path(), get(&endpoints, "GET /x")).unwrap();
+    for file in [
+        "web/dist/app/main.js",
+        "web/dist/app/index.html",
+        "build/page.js",
+    ] {
+        assert!(
+            plan.files.iter().any(|f| f == file),
+            "{file}: {:?}",
+            plan.files
+        );
+    }
+    for file in ["web/src/main.ts", "build/other.js"] {
+        assert!(
+            !plan.files.iter().any(|f| f == file),
+            "{file}: {:?}",
+            plan.files
+        );
+    }
+}
+
+#[test]
 fn only_addresses_that_are_requested_are_services() {
     let dir = project(&[
         (
