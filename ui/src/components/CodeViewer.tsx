@@ -9,7 +9,7 @@ export type CodeViewerProps = {
   /** Scrolled to and marked, 1-based. */
   line?: number | undefined;
   /** Other lines worth marking, such as where inputs are read. */
-  marks?: { line: number; note: string }[];
+  marks?: { line: number }[];
   height?: string;
 };
 
