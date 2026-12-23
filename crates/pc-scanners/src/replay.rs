@@ -8,12 +8,26 @@
 use crate::dynamic::{sql_error, stack_trace};
 use pc_core::{Finding, HttpResponse};
 
-fn refused(status: u16) -> bool {
-    matches!(status, 401 | 403 | 404)
-}
-
 fn ok(status: u16) -> bool {
     (200..300).contains(&status)
+}
+
+/// Every highlight is present, and was present in the finding's own stored
+/// evidence too -- never trusting `highlights` alone, in case a detector
+/// ever records one that did not actually come from the response body (a
+/// log line, say), which replay has no way to look at.
+fn highlights_in(finding: &Finding, body: &str) -> Option<bool> {
+    let stored = finding.evidence.response.as_ref()?;
+    if finding.evidence.highlights.is_empty()
+        || !finding
+            .evidence
+            .highlights
+            .iter()
+            .all(|h| stored.body.contains(h))
+    {
+        return None;
+    }
+    Some(finding.evidence.highlights.iter().all(|h| body.contains(h)))
 }
 
 /// Does this response to the finding's own request still show the problem?
@@ -24,25 +38,33 @@ pub fn reproduces(finding: &Finding, response: &HttpResponse) -> Option<bool> {
     if response.status >= 500 {
         return None;
     }
-    let family = finding.rule_id.split('.').next().unwrap_or("");
-    match family {
+    match finding.rule_id.as_str() {
         // A planted value proves a leak only against the sandbox it was
         // planted in; a fresh one has a different value, so a single
         // response here can never settle it.
-        "canary" => None,
-        "sqli" => Some(sql_error(&response.body).is_some()),
-        // The request (and so the computed arithmetic / canary file path /
-        // payload) is sent exactly as stored, so the *old* proof reappearing
-        // is still valid evidence: these do not depend on a fresh secret.
-        "cmdi" | "xss" => Some(
-            !finding.evidence.highlights.is_empty()
-                && finding
-                    .evidence
-                    .highlights
-                    .iter()
-                    .all(|h| response.body.contains(h)),
-        ),
-        "path" => {
+        r if r.starts_with("canary") => None,
+        // An inherently differential check (true answers like the original,
+        // false does not): one reply cannot redo that comparison.
+        "sqli.boolean" => None,
+        "sqli.error-based" => {
+            // highlights is only ever set when the original proof was the
+            // error text in the *response body* (not the application log);
+            // when it is empty this detector has nothing to re-check here.
+            if finding.evidence.highlights.is_empty() {
+                None
+            } else {
+                Some(sql_error(&response.body).is_some())
+            }
+        }
+        // The request (and so the computed arithmetic / exact payload) is
+        // sent exactly as stored, so the *old* proof reappearing is still
+        // valid evidence: unlike a canary, this does not depend on a fresh
+        // per-sandbox secret -- provided the original proof was itself in
+        // the response body, which highlights_in confirms independently.
+        r if r.starts_with("cmdi") || r.starts_with("xss") => {
+            highlights_in(finding, &response.body)
+        }
+        r if r.starts_with("path") => {
             // The planted file's *content* differs in a fresh sandbox (the
             // same shape of proof as "canary"), but a fix usually also
             // changes the status (a rejected or not-found traversal, where
@@ -50,27 +72,41 @@ pub fn reproduces(finding: &Finding, response: &HttpResponse) -> Option<bool> {
             // not, from this alone.
             let before = finding.evidence.response.as_ref().map(|r| r.status);
             match before {
-                Some(before) if ok(before) && refused(response.status) => Some(false),
+                Some(before) if ok(before) && matches!(response.status, 401 | 403 | 404) => {
+                    Some(false)
+                }
                 _ => None,
             }
         }
-        "auth" | "authz" => {
+        // The status this specific check expects when it is fixed: hidden
+        // (404) for an ownership check, forbidden for a role or credential
+        // one. Note the real limit here: this reply alone cannot tell a
+        // genuine fix from the whole app answering every request with this
+        // same status for an unrelated reason (down, misconfigured); that
+        // would need a control request in the same sandbox, which this
+        // function has no way to send.
+        rule @ ("authz.idor"
+        | "authz.role-bypass"
+        | "auth.missing"
+        | "auth.invalid-credentials") => {
             let before_ok = finding
                 .evidence
                 .response
                 .as_ref()
                 .is_some_and(|r| ok(r.status));
-            if refused(response.status) {
+            if !before_ok {
+                None
+            } else if rule == "authz.idor" && response.status == 404 {
                 Some(false)
-            } else if before_ok && ok(response.status) {
+            } else if rule != "authz.idor" && matches!(response.status, 401 | 403) {
+                Some(false)
+            } else if ok(response.status) {
                 Some(true)
             } else {
                 None
             }
         }
-        "validation" if finding.rule_id == "validation.stack-trace" => {
-            Some(stack_trace(&response.body).is_some())
-        }
+        "validation.stack-trace" => Some(stack_trace(&response.body).is_some()),
         // Everything else (the rest of validation, and every static
         // finding, which this does not re-run against a live request at
         // all) is not something one response can settle.
@@ -84,7 +120,15 @@ mod tests {
     use pc_core::{Confidence, Evidence, FindingSource, Severity};
     use uuid::Uuid;
 
-    fn finding(rule_id: &str, before_status: Option<u16>, highlights: &[&str]) -> Finding {
+    /// `before_body` is what the *original* evidence response contained: every
+    /// highlight must be in there too, or `highlights_in` treats the finding
+    /// as not having real body evidence to replay-check at all.
+    fn finding(
+        rule_id: &str,
+        before_status: Option<u16>,
+        before_body: &str,
+        highlights: &[&str],
+    ) -> Finding {
         Finding {
             id: Uuid::new_v4(),
             project_id: Uuid::new_v4(),
@@ -104,6 +148,7 @@ mod tests {
             evidence: Evidence {
                 response: before_status.map(|status| HttpResponse {
                     status,
+                    body: before_body.into(),
                     ..Default::default()
                 }),
                 highlights: highlights.iter().map(|s| (*s).to_owned()).collect(),
@@ -123,15 +168,51 @@ mod tests {
 
     #[test]
     fn idor_before_and_after_a_fix() {
-        let found = finding("authz.idor", Some(200), &[]);
+        let found = finding("authz.idor", Some(200), "{}", &[]);
         assert_eq!(reproduces(&found, &response(200, "{}")), Some(true));
         assert_eq!(reproduces(&found, &response(404, "not found")), Some(false));
+        // Not the 404 this specific check expects a fix to give: unsettled,
+        // not assumed fixed just because it is some other refusal.
+        assert_eq!(reproduces(&found, &response(403, "forbidden")), None);
         assert_eq!(reproduces(&found, &response(500, "oops")), None);
     }
 
     #[test]
+    fn role_bypass_expects_403_not_404() {
+        let found = finding("authz.role-bypass", Some(200), "{}", &[]);
+        assert_eq!(reproduces(&found, &response(403, "forbidden")), Some(false));
+        assert_eq!(reproduces(&found, &response(404, "not found")), None);
+    }
+
+    #[test]
+    fn sql_boolean_can_never_be_settled_by_one_reply() {
+        let found = finding("sqli.boolean", Some(200), "{}", &[]);
+        assert_eq!(reproduces(&found, &response(200, "{}")), None);
+        assert_eq!(reproduces(&found, &response(500, "oops")), None);
+    }
+
+    #[test]
+    fn sql_error_based_needs_the_original_proof_to_have_been_in_the_body() {
+        let in_body = finding(
+            "sqli.error-based",
+            Some(200),
+            "unrecognized token near '",
+            &["unrecognized token"],
+        );
+        assert_eq!(
+            reproduces(&in_body, &response(200, "unrecognized token: near x")),
+            Some(true)
+        );
+        assert_eq!(reproduces(&in_body, &response(200, "fine")), Some(false));
+        // The original proof came from the application log, not this body
+        // (no highlights recorded): a replay response alone cannot re-check it.
+        let log_based = finding("sqli.error-based", Some(500), "internal error", &[]);
+        assert_eq!(reproduces(&log_based, &response(200, "fine")), None);
+    }
+
+    #[test]
     fn canary_leak_is_never_settled_by_one_response() {
-        let found = finding("canary.leak", Some(200), &["old-canary-value"]);
+        let found = finding("canary.leak", Some(200), "", &["old-canary-value"]);
         // Even a response containing the *old* value proves nothing about a
         // fresh sandbox's own, different, value.
         assert_eq!(reproduces(&found, &response(200, "old-canary-value")), None);
@@ -140,7 +221,12 @@ mod tests {
 
     #[test]
     fn command_injection_reproduces_by_the_stored_computed_result() {
-        let found = finding("cmdi.marker", Some(200), &["123456789"]);
+        let found = finding(
+            "cmdi.marker",
+            Some(200),
+            "pinging\n123456789\n",
+            &["123456789"],
+        );
         assert_eq!(
             reproduces(&found, &response(200, "pinging\n123456789\n")),
             Some(true)
@@ -149,8 +235,21 @@ mod tests {
     }
 
     #[test]
+    fn command_injection_with_no_body_evidence_is_unsettled() {
+        // A log-only proof (extras.rs never records a highlight for one):
+        // nothing in the stored evidence body to re-check here.
+        let found = finding("cmdi.marker", Some(200), "pinging ok", &[]);
+        assert_eq!(reproduces(&found, &response(200, "pinging ok")), None);
+    }
+
+    #[test]
     fn path_traversal_gone_is_provable_found_is_not() {
-        let found = finding("path.traversal", Some(200), &["old-file-content"]);
+        let found = finding(
+            "path.traversal",
+            Some(200),
+            "old-file-content",
+            &["old-file-content"],
+        );
         assert_eq!(reproduces(&found, &response(404, "not found")), Some(false));
         // Still 200, but the content is a fresh sandbox's own canary: unsettled.
         assert_eq!(reproduces(&found, &response(200, "new-file-content")), None);

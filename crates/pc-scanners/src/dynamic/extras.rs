@@ -113,7 +113,10 @@ async fn command_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), St
                 request: reply.request.clone(),
                 response: reply.response.clone(),
                 note: Some(format!("computed result seen in {channel}, repeated")),
-                highlights: vec![proof.clone()],
+                // Only recorded when the proof is in the response body: a
+                // replay can check for it there, but has no access to the
+                // application log a log-only proof would need instead.
+                highlights: if seen_body { vec![proof.clone()] } else { Vec::new() },
             });
             return Ok(());
         }
