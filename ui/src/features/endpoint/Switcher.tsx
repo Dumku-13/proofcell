@@ -16,11 +16,14 @@ export function Switcher({
   endpoints,
   current,
   copiedAt,
+  beside,
 }: {
   projectId: string;
   endpoints: Endpoint[];
   current: string;
   copiedAt: string | null | undefined;
+  /** Takes the height of the screen and scrolls; folded above it, it stays short. */
+  beside: boolean;
 }) {
   const [q, setQ] = useState("");
   const sessions = useQuery({ ...sessionsQuery(), refetchInterval: 4000 });
@@ -53,7 +56,7 @@ export function Switcher({
       {sessions.isError && !sessions.data && (
         <ErrorNote className="m-2" error={sessions.error} onRetry={() => void sessions.refetch()} />
       )}
-      <ul className="max-h-72 min-h-0 flex-1 overflow-auto xl:max-h-none">
+      <ul className={cx("min-h-0 flex-1 overflow-auto", !beside && "max-h-72")}>
         {shown.map((endpoint) => {
           const well = sessions.data ? wells.get(endpoint.id) : undefined;
           return (

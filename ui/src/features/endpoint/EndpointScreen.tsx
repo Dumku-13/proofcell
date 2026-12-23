@@ -5,7 +5,7 @@ import { Fragment, useMemo, useState } from "react";
 import { configQuery, endpointsQuery, graphQuery, healthQuery, projectQuery, sessionsQuery, useStartSession } from "../../api/queries";
 import type { Endpoint, GraphNode, Suite } from "../../api/types";
 import { SessionLink } from "../../components/SessionTable";
-import { Empty, ErrorNote, Loading, Page, Panel, Screen, SeveritySummary, StatusTag } from "../../components/ui";
+import { cx, Empty, ErrorNote, Loading, Page, Panel, Screen, SeveritySummary, StatusTag } from "../../components/ui";
 import { handlerPlace, registeredElsewhere } from "../../lib/endpoint";
 import { formatAgo, SUITES } from "../../lib/format";
 import { useMediaQuery } from "../../lib/useMediaQuery";
@@ -20,8 +20,9 @@ export function EndpointScreen() {
   const endpoints = useQuery(endpointsQuery(projectId));
   const endpoint = endpoints.data?.find((e) => e.id === id);
   const project = useQuery(projectQuery(projectId));
-  // Beside the panes when there is room for all three, above them otherwise.
-  const beside = useMediaQuery("(min-width: 1280px)");
+  // Beside the panes when the map between them still fits, above them otherwise. Narrower
+  // than this, a list there cuts the dependency map off at its sides.
+  const beside = useMediaQuery("(min-width: 1360px)");
   useTitle(id);
 
   if (endpoints.isPending) {
@@ -55,19 +56,19 @@ export function EndpointScreen() {
     );
   }
   const switcher = (
-    <Switcher projectId={projectId} endpoints={endpoints.data} current={endpoint.id} copiedAt={project.data?.copied_at} />
+    <Switcher projectId={projectId} endpoints={endpoints.data} current={endpoint.id} copiedAt={project.data?.copied_at} beside={beside} />
   );
   return (
-    <div className="flex min-h-full flex-col xl:h-full xl:flex-row">
+    <div className={cx("flex min-h-full", beside ? "h-full flex-row" : "flex-col")}>
       {beside ? (
-        <div className="flex w-64 shrink-0 flex-col border-r border-line xl:min-h-0">{switcher}</div>
+        <div className="flex min-h-0 w-64 shrink-0 flex-col border-r border-line">{switcher}</div>
       ) : (
         <details className="border-b border-line">
           <summary className="cursor-pointer px-4 py-2 text-sm font-medium">Switch endpoint ({endpoints.data.length})</summary>
           {switcher}
         </details>
       )}
-      <div className="min-w-0 flex-1 xl:min-h-0">
+      <div className={cx("min-w-0 flex-1", beside && "min-h-0")}>
         <EndpointView key={`${projectId}:${endpoint.id}`} projectId={projectId} endpoint={endpoint} />
       </div>
     </div>

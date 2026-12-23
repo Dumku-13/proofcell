@@ -73,7 +73,7 @@ export function Shell() {
       </a>
 
       {desk ? (
-        <div className="row-start-1 flex min-h-0 flex-col items-stretch overflow-y-auto border-r border-line bg-surface">
+        <header className="row-start-1 flex min-h-0 flex-col items-stretch overflow-y-auto border-r border-line bg-surface">
           <Link to="/" className="flex flex-col items-center gap-1 px-1 pt-3 pb-2 text-xs font-semibold [font-stretch:112%]">
             <Mark />
             Proofcell
@@ -88,7 +88,7 @@ export function Shell() {
             </button>
             <KillSwitch health={health.data} offline={offline} className="h-16 w-full flex-col gap-1 px-1 text-center text-xs leading-4 whitespace-normal" />
           </div>
-        </div>
+        </header>
       ) : (
         <header className="sticky top-0 z-30 border-b border-line bg-surface">
           {health.data?.kill_switch && <div aria-hidden className="hazard h-1.5" />}
