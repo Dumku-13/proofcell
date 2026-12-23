@@ -1,0 +1,10 @@
+{
+  "name": "try-ts",
+  "private": true,
+  "version": "1.0.0",
+  "description": "INTENTIONALLY VULNERABLE in /v1 routes (any note by id). Proofcell try-app. Never deploy.",
+  "type": "module",
+  "scripts": { "start": "node src/server.ts" },
+  "dependencies": { "express": "^5.1.0" },
+  "devDependencies": { "@types/express": "^5.0.0", "typescript": "^5.8.0" }
+}
