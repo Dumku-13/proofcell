@@ -37,7 +37,7 @@ pub struct Lockfile {
     /// The lockfile without the refused entries; `None` if it cannot be read at all.
     pub bytes: Option<Vec<u8>>,
     pub refused: Vec<Refusal>,
-    /// A package from elsewhere that another one asks for by version. It cannot safely be
+    /// A refused package that another one asks for by version. It cannot safely be
     /// left out: npm reads what a package needs from the registry whenever a lockfile is
     /// old or out of date, and would install whatever is public under that name.
     pub confusable: Option<String>,
@@ -340,7 +340,7 @@ fn clean_packages(
             if let Some(specs) = entry.get_mut(table).and_then(Value::as_object_mut) {
                 specs.retain(|name, _| {
                     let reason = installed_at(&paths, path, name).and_then(|at| dropped.get(&at));
-                    if needed && reason == Some(&BAD_SOURCE) {
+                    if needed && reason.is_some() {
                         confusable.get_or_insert_with(|| shown(name));
                     }
                     reason.is_none()
@@ -397,7 +397,7 @@ fn clean_tree(
     if let Some(needs) = node.get_mut("requires").and_then(Value::as_object_mut) {
         needs.retain(|name, _| {
             let reason = scopes.iter().rev().find_map(|l| l.get(name)).copied();
-            if reason == Some(Some(BAD_SOURCE)) {
+            if reason.flatten().is_some() {
                 confusable.get_or_insert_with(|| shown(name));
             }
             reason.flatten().is_none()
@@ -580,6 +580,23 @@ mod tests {
         );
         let cleaned = clean_lockfile("yarn.lock", lock.as_bytes());
         assert_eq!(cleaned.confusable.as_deref(), Some("private"));
+    }
+
+    #[test]
+    fn a_folder_package_others_ask_for_by_version_is_not_simply_left_out() {
+        // Version 1 names a folder in `version`, with no address to judge it by.
+        let v1 = json!({"lockfileVersion": 1, "dependencies": {
+            "a": {"version": "1.0.0", "requires": {"private": "^1"}},
+            "private": {"version": "file:vendor/private"}
+        }});
+        let v3 = json!({"lockfileVersion": 3, "packages": {
+            "node_modules/a": {"version": "1.0.0", "dependencies": {"private": "^1"}},
+            "node_modules/private": {"version": "file:vendor/private"}
+        }});
+        for lock in [v1, v3] {
+            let cleaned = clean_lockfile("package-lock.json", lock.to_string().as_bytes());
+            assert_eq!(cleaned.confusable.as_deref(), Some("private"), "{lock}");
+        }
     }
 
     #[test]
