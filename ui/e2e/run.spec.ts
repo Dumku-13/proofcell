@@ -67,6 +67,23 @@ test("a run that failed before any check says nothing is known, not that nothing
   await expect(page.getByRole("tabpanel")).toContainText("The run failed before any check ran, so nothing is known about this endpoint.");
 });
 
+test("a replay that does not reproduce is not presented as fixed", async ({ page }) => {
+  const id = await finishedRun(page, "GET /users/search");
+  // The mock always reproduces; answer as the server does when it does not.
+  await page.route("**/api/findings/*/replay", (route) =>
+    route.fulfill({
+      json: {
+        request: { method: "GET", path: "/users/search", headers: {}, body: null },
+        response: { status: 200, headers: {}, body: "[]", duration_ms: 1, truncated: false },
+        reproduced: false,
+      },
+    }),
+  );
+  await page.goto(`/runs/${id}/result`);
+  await page.getByRole("button", { name: "Replay request" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Did not reproduce" })).toContainText("does not show it is fixed");
+});
+
 test("stand-ins are named in the result and listed with the sandbox", async ({ page }) => {
   await reset(page, { standins: true });
   const id = await finishedRun(page, "GET /users/search");
