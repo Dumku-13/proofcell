@@ -19,4 +19,13 @@ router.get("/greet", (req, res) => {
   res.send(`<h1>Hello ${req.query.name || "there"}</h1>`);
 });
 
+// Header injection: a raw append, not res.cookie (which would encode the
+// value), so the value becomes the whole cookie line and a semicolon in it
+// adds attacker-chosen cookie attributes of its own.
+router.get("/profile", (req, res) => {
+  const name = req.query.name || "guest";
+  res.append("Set-Cookie", `display_name=${name}`);
+  res.type("text/plain").send(`hello ${name}`);
+});
+
 module.exports = router;

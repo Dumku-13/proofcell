@@ -67,6 +67,11 @@
       "query": {
         "to": "/"
       }
+    },
+    "GET /users/profile": {
+      "query": {
+        "name": "alice"
+      }
     }
   }
 }

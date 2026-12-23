@@ -244,3 +244,24 @@ async fn open_redirect_to_an_invented_host() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn header_injection_via_cookie() {
+    // A null byte in `name` also crashes the vulnerable twin's raw
+    // res.append synchronously (Node rejects it as an invalid header
+    // character, uncaught, so Express's default handler leaks a stack
+    // trace); the fixed twin's encodeURIComponent turns it into a safe,
+    // printable %00 before that call.
+    twins(
+        endpoint(
+            "GET",
+            "/users/profile",
+            "routes/users.js",
+            &[],
+            &["query:name"],
+        ),
+        &["header.injection", "validation.stack-trace"],
+    )
+    .await;
+}
