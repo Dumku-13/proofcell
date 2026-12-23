@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { reveal } from "../lib/text";
+import { inlineCode, reveal } from "../lib/text";
 import type { CodeViewerProps } from "./CodeViewer";
 import { monaco } from "./monaco";
 
@@ -63,7 +63,7 @@ export default function MonacoViewer({ path, content, line, marks }: CodeViewerP
           isWholeLine: true,
           className: m.main ? "code-line-main" : "code-line-mark",
           linesDecorationsClassName: m.main ? "code-gutter-main" : "code-gutter-mark",
-          ...(m.note ? { hoverMessage: { value: reveal(m.note).replace(/[\\`*_[\]<>]/g, "\\$&") } } : {}),
+          ...(m.note ? { hoverMessage: { value: hoverText(m.note) } } : {}),
         },
       })),
     );
@@ -75,3 +75,9 @@ export default function MonacoViewer({ path, content, line, marks }: CodeViewerP
 
   return <div ref={host} className="h-full w-full" />;
 }
+
+/** Markdown for a note: its inline code stays code, everything else is literal text. */
+const hoverText = (note: string) =>
+  inlineCode(reveal(note))
+    .map((span) => (span.code ? `\`${span.text}\`` : span.text.replace(/[\\`*_[\]<>]/g, "\\$&")))
+    .join("");

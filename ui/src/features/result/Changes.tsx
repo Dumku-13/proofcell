@@ -26,13 +26,13 @@ export function Changes({ sessionId }: { sessionId: string }) {
     { title: "New", means: "Not in the earlier run.", findings: added, run: sessionId, tone: "text-high" },
     {
       title: "Not verified",
-      means: "Gone, but the check that found it did not pass this time, so it is not proven fixed.",
+      means: "Gone, but this run did not examine the same thing well enough to call it fixed.",
       findings: unverified,
       run: before.id,
       tone: "text-medium",
     },
     { title: "Still there", means: "Found in both runs.", findings: remaining, run: sessionId, tone: "text-ink" },
-    { title: "Fixed", means: "Gone, and the check that found it passed.", findings: fixed, run: before.id, tone: "text-pass" },
+    { title: "Fixed", means: "Gone, and this run examined the same thing again and found nothing.", findings: fixed, run: before.id, tone: "text-pass" },
   ];
   return (
     <div className="space-y-3">
