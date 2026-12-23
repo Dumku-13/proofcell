@@ -886,6 +886,21 @@ mod tests {
     }
 
     #[test]
+    fn a_private_package_that_others_need_stops_the_build() {
+        let dir = project();
+        let lock = r#"{"lockfileVersion":3,"packages":{
+            "node_modules/a":{"version":"1.0.0","dependencies":{"private":"^1"}},
+            "node_modules/private":{"version":"1.0.0","resolved":"https://npm.corp.invalid/p.tgz"}}}"#;
+        std::fs::write(dir.path().join("package-lock.json"), lock).unwrap();
+        let wanted = plan(&["server.js"]);
+        let error = context(dir.path(), &wanted, "", OWNER, &pc_core::NullSink)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("takes private from outside"), "{error}");
+    }
+
+    #[test]
     fn refuses_secrets_and_paths_outside_the_project() {
         let dir = project();
         for bad in [
