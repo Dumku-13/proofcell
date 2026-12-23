@@ -5,7 +5,7 @@ import { countOutcomes, sortChecks } from "./checks";
 import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
 import { bigFolders, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup } from "./graph";
-import { toGrid } from "./matrix";
+import { matrixVerdict, toGrid } from "./matrix";
 import { phases } from "./phases";
 import { proofNeedles, segments } from "./proof";
 import { countSeverities } from "./severity";
@@ -259,6 +259,21 @@ describe("structures", () => {
     expect(grid.rows.map((r) => r.identity)).toEqual(["anonymous", "user"]);
     expect(grid.rows[0]?.cells[1]).toBeNull();
     expect(grid.violations).toBe(1);
+    expect(matrixVerdict(grid)).toBe("1 violation");
+  });
+
+  it("does not call answers nobody had an expectation for free of violations", () => {
+    const cell = (expected: "allow" | "unknown") => ({
+      identity: "user" as const,
+      resource_owner: null,
+      expected,
+      actual: "allow" as const,
+      status: 200,
+      violation: false,
+    });
+    const verdict = (...cells: ReturnType<typeof cell>[]) => matrixVerdict(toGrid({ endpoint_id: "x", basis: "", cells }));
+    expect(verdict(cell("unknown"), cell("unknown"))).toBe("Not judged");
+    expect(verdict(cell("allow"), cell("unknown"))).toBe("0 violations, 1 not judged");
   });
 
   it("filters the request stream by suite and response class", () => {

@@ -1,8 +1,7 @@
 import { WarningOctagonIcon } from "@phosphor-icons/react";
 import type { AuthzMatrix, MatrixCell } from "../../api/types";
 import { cx, Empty, Panel, Prose } from "../../components/ui";
-import { plural } from "../../lib/format";
-import { ROLE_LABEL, toGrid } from "../../lib/matrix";
+import { matrixVerdict, ROLE_LABEL, toGrid } from "../../lib/matrix";
 
 const ACTUAL = { allow: "Allowed", deny: "Denied", unknown: "Unclear" } as const;
 const EXPECTED = { allow: "should be allowed", deny: "should be denied", unknown: "no expectation" } as const;
@@ -21,7 +20,7 @@ export function Matrix({ matrix }: { matrix: AuthzMatrix | null }) {
       title="Who can reach what"
       actions={
         <span className={cx("text-sm font-semibold", grid.violations ? "text-critical" : "text-ink-3")}>
-          {plural(grid.violations, "violation")}
+          {matrixVerdict(grid)}
         </span>
       }
     >
@@ -55,6 +54,12 @@ export function Matrix({ matrix }: { matrix: AuthzMatrix | null }) {
             ))}
           </tbody>
         </table>
+        {!grid.judged && (
+          <p className="mt-2 text-sm text-ink-3">
+            Nothing says who should be allowed, so these answers show what happened and nothing more. Set{" "}
+            <span className="font-mono">access</span> in proofcell.json to have them judged.
+          </p>
+        )}
         {matrix.basis.includes("guess") && (
           <p className="mt-2 text-sm text-ink-3">
             The expected access was guessed. Set <span className="font-mono">access</span> in proofcell.json to state it.

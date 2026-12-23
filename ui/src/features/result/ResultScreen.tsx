@@ -11,6 +11,7 @@ import { SandboxCell } from "../../components/SandboxCell";
 import { cx, Empty, ErrorNote, Loading, Page, Panel, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
 import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { countOutcomes } from "../../lib/checks";
+import { toGrid } from "../../lib/matrix";
 import { formatDateTime, formatDuration, isFinal, plural } from "../../lib/format";
 import { countSeverities } from "../../lib/severity";
 import { useTitle } from "../../lib/useTitle";
@@ -53,7 +54,9 @@ function Result({ result }: { result: SessionResult }) {
   const outcomes = countOutcomes(checks);
   // A run that failed only because of its clean-up still ran every test.
   const ranToTheEnd = session.status === "completed" || failedOnlyAtTheEnd(session.error);
-  const violations = result.matrix?.cells.filter((c) => c.violation).length;
+  // No count on the tab where nothing could be judged: "0" would read as none found.
+  const grid = result.matrix && toGrid(result.matrix);
+  const violations = grid?.judged ? grid.violations : undefined;
   const counts = { findings: findings.length, checks: checks.length, matrix: violations, changes: undefined, environment: undefined };
   const labels = { findings: "Findings", checks: "Checks", matrix: "Access", changes: "Changes", environment: "Sandbox" };
 
