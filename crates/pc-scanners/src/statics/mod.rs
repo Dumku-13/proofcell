@@ -9,7 +9,7 @@ mod value;
 use anyhow::Context as _;
 use pc_core::{Confidence, Evidence, Finding, FindingSource, Severity, TraceStep};
 use pc_js::SourceFile;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use taint::{Engine, Hit};
 use uuid::Uuid;
@@ -212,29 +212,22 @@ fn is_test_file(path: &str) -> bool {
     }
 }
 
-/// Several findings of the same rule *and* the same kind of secret in one
-/// file become one, naming the count and the first few lines, instead of
-/// repeating the same thing -- almost always a batch of unrelated sample
-/// or translation values, not a batch of unrelated problems -- once per
-/// match. The kind of secret (carried in `title`, e.g. "hard-coded
-/// credential" vs. a specific token format) is part of the grouping key
-/// too, so two different kinds sharing a rule never merge into one that
-/// hides which of them is actually there. Never drops any of them: every
-/// original finding's own evidence survives in the merged one's trace,
-/// even the ones the description does not list by line, and the merged
-/// fingerprint is built from every member's own fingerprint, so it changes
-/// if the set of secrets behind it does, rather than staying identical
-/// (and so reading, across scans, as "nothing changed here") when one is
-/// swapped for a different one.
+/// Findings in one file that share an identity -- the same rule and the same
+/// name, such as every `password:` in a file of sample users -- become one,
+/// naming the count and the first few lines. Differently named ones stay
+/// apart, because each can be fixed on its own.
+///
+/// The merged finding keeps the identity its members share. So an edit that
+/// only moves lines changes nothing, and the finding counts as fixed once the
+/// last member is gone, never while some are left. Nothing is dropped: the
+/// trace has every member's own evidence, also past the lines listed.
 fn collapse_repeats_per_file(findings: Vec<Finding>) -> Vec<Finding> {
-    let mut groups: HashMap<(String, String, String), Vec<Finding>> = HashMap::new();
+    let mut groups: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
     for found in findings {
-        let key = (
-            found.file.clone().unwrap_or_default(),
-            found.rule_id.clone(),
-            found.title.clone(),
-        );
-        groups.entry(key).or_default().push(found);
+        groups
+            .entry(found.fingerprint.clone())
+            .or_default()
+            .push(found);
     }
     const SHOWN: usize = 5;
     let mut out = Vec::new();
@@ -269,31 +262,6 @@ fn collapse_repeats_per_file(findings: Vec<Finding>) -> Vec<Finding> {
             .iter()
             .flat_map(|f| f.evidence.trace.iter().cloned())
             .collect();
-        let mut key_parts: Vec<&str> = vec!["static", &merged.rule_id];
-        let file = merged.file.clone().unwrap_or_default();
-        key_parts.push(&file);
-        key_parts.push("collapsed");
-        // A member's own fingerprint is (rule, file, name) -- never the
-        // value, by design: a hardcoded secret that gets rotated in place
-        // is still the same unresolved issue, not a new one, and hashing
-        // a low-entropy value directly, unsalted, into a fingerprint this
-        // crate stores and shows back would itself leak which common
-        // values are in use. For several secrets sharing one name on
-        // different lines, that leaves this merged fingerprint unable to
-        // tell "the value on an existing line changed" from "nothing
-        // changed" -- only line numbers move. Adding or removing one is
-        // still caught, through its own member joining or leaving.
-        let lines: Vec<String> = group
-            .iter()
-            .map(|f| f.line.unwrap_or(0).to_string())
-            .collect();
-        let members: Vec<&str> = group
-            .iter()
-            .zip(&lines)
-            .flat_map(|(f, line)| [f.fingerprint.as_str(), line.as_str()])
-            .collect();
-        key_parts.extend(members);
-        merged.fingerprint = Finding::fingerprint_of(&key_parts);
         out.push(merged);
     }
     out
@@ -379,7 +347,11 @@ fn read_other(root: &Path, skipped: &mut Vec<(String, String)>) -> Vec<(String, 
 fn secret_findings(project_id: Uuid, file: &str, text: &str, out: &mut Vec<Finding>) {
     for secret in secrets::scan(text) {
         let mut found = finding(project_id, secret.rule, file, secret.line, &[&secret.name]);
-        found.title = format!("Secret in source: {}", secret.what);
+        found.title = if secret.name == secret.what {
+            format!("Secret in source: {}", secret.what)
+        } else {
+            format!("Secret in source: {} `{}`", secret.what, secret.name)
+        };
         found.severity = if secret.high {
             Severity::Critical
         } else {

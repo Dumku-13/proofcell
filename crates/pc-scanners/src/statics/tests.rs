@@ -616,7 +616,7 @@ fn repeats_of_one_rule_in_a_non_code_file_collapse_to_one() {
         ("app.js", r#"require("express")().listen(3000);"#),
         (
             "config.yml",
-            "password: \"aB3!xZ9pLk\"\ntoken: \"qR7#mN2wTy\"\nsecret: \"zX5@vC8uHb\"\n",
+            "password: \"aB3!xZ9pLk\"\npassword: \"qR7#mN2wTy\"\npassword: \"zX5@vC8uHb\"\n",
         ),
     ]);
     let matches: Vec<_> = findings
@@ -686,74 +686,44 @@ fn collapsed_findings_of_different_secret_kinds_stay_apart() {
     assert_ne!(matches[0].title, matches[1].title);
 }
 
-#[test]
-fn a_collapsed_fingerprint_changes_when_its_members_do() {
-    let before = scan(&[
+/// Fingerprints of the hard-coded credentials in one `users.yml`.
+fn credentials_in(users: &str) -> Vec<String> {
+    scan(&[
         ("app.js", r#"require("express")().listen(3000);"#),
-        (
-            "config.yml",
-            "password: \"aB3!xZ9pLk\"\ntoken: \"qR7#mN2wTy\"\n",
-        ),
-    ]);
-    let after = scan(&[
-        ("app.js", r#"require("express")().listen(3000);"#),
-        (
-            "config.yml",
-            "password: \"aB3!xZ9pLk\"\nsecret: \"different!9Val\"\n",
-        ),
-    ]);
-    let fp = |findings: &[Finding]| {
-        findings
-            .iter()
-            .find(|f| {
-                f.rule_id == "static.secret.assignment" && f.file.as_deref() == Some("config.yml")
-            })
-            .expect("expected a collapsed finding")
-            .fingerprint
-            .clone()
-    };
-    assert_ne!(
-        fp(&before),
-        fp(&after),
-        "swapping one secret for a different one should change the merged fingerprint, \
-         or a scan-to-scan comparison would read this as unchanged"
-    );
+        ("users.yml", users),
+    ])
+    .into_iter()
+    .filter(|f| f.rule_id == "static.secret.assignment")
+    .map(|f| f.fingerprint)
+    .collect()
 }
 
 #[test]
-fn a_collapsed_fingerprint_changes_when_a_same_named_entry_is_added_or_removed() {
-    // The realistic case: many "password:" lines (same key name every
-    // time, as a users.yml full of records would have), where each
-    // individual secret's own fingerprint (rule, file, name) is identical
-    // to every other one's. Line number is what still lets the merged
-    // fingerprint tell "one more entry appeared" from "nothing changed".
-    let two = scan(&[
-        ("app.js", r#"require("express")().listen(3000);"#),
-        (
-            "users.yml",
-            "password: \"aB3!xZ9pLk\"\npassword: \"qR7#mN2wTy\"\n",
-        ),
-    ]);
-    let three = scan(&[
-        ("app.js", r#"require("express")().listen(3000);"#),
-        (
-            "users.yml",
-            "password: \"aB3!xZ9pLk\"\npassword: \"qR7#mN2wTy\"\npassword: \"zX5@vC8uHb\"\n",
-        ),
-    ]);
-    let fp = |findings: &[Finding]| {
-        findings
-            .iter()
-            .find(|f| {
-                f.rule_id == "static.secret.assignment" && f.file.as_deref() == Some("users.yml")
-            })
-            .expect("expected a collapsed finding")
-            .fingerprint
-            .clone()
-    };
-    assert_ne!(
-        fp(&two),
-        fp(&three),
-        "a third same-named entry appearing should change the merged fingerprint"
+fn a_merged_finding_keeps_its_identity_until_the_last_member_is_gone() {
+    let three = credentials_in(
+        "password: \"aB3!xZ9pLk\"\npassword: \"qR7#mN2wTy\"\npassword: \"zX5@vC8uHb\"\n",
+    );
+    assert_eq!(three.len(), 1);
+    // A comparison would call a changed identity "fixed", with secrets still there.
+    let two = credentials_in("password: \"aB3!xZ9pLk\"\npassword: \"qR7#mN2wTy\"\n");
+    let one = credentials_in("password: \"aB3!xZ9pLk\"\n");
+    let moved = credentials_in(
+        "# a comment\n\npassword: \"aB3!xZ9pLk\"\npassword: \"qR7#mN2wTy\"\npassword: \"zX5@vC8uHb\"\n",
+    );
+    assert_eq!(three, two, "one of three removed: still open");
+    assert_eq!(three, one, "two of three removed: still open");
+    assert_eq!(three, moved, "only the lines moved");
+    assert!(credentials_in("password: from-env\n").is_empty());
+}
+
+#[test]
+fn differently_named_secrets_in_one_file_are_fixed_one_by_one() {
+    let before = credentials_in("password: \"aB3!xZ9pLk\"\ntoken: \"qR7#mN2wTy\"\n");
+    let after = credentials_in("password: \"aB3!xZ9pLk\"\nsecret: \"different!9Val\"\n");
+    assert_eq!((before.len(), after.len()), (2, 2));
+    let kept = before.iter().filter(|p| after.contains(p)).count();
+    assert_eq!(
+        kept, 1,
+        "the password stays open, the token is gone, the secret is new"
     );
 }
