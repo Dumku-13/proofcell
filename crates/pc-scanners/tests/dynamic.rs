@@ -281,3 +281,19 @@ async fn nosql_injection_bypasses_login() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn template_injection_computed_result() {
+    twins(
+        endpoint(
+            "GET",
+            "/tools/render",
+            "routes/tools.js",
+            &[],
+            &["query:name"],
+        ),
+        &["ssti.computed"],
+    )
+    .await;
+}

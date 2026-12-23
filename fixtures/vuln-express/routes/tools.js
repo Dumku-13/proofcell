@@ -40,4 +40,12 @@ router.get("/go", (req, res) => {
   res.redirect(req.query.to || "/");
 });
 
+// Server-side template injection: the name becomes part of the template
+// text itself, so a caller's own {{ }} block is evaluated too.
+const { render } = require("../templates");
+router.get("/render", (req, res) => {
+  const name = req.query.name || "there";
+  res.type("text/plain").send(render(`Hello ${name}!`, {}));
+});
+
 module.exports = router;

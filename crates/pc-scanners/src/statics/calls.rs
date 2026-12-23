@@ -361,6 +361,14 @@ impl<'t> Engine<'t> {
                 }
                 return value;
             }
+            // The property *names* of a tainted object are safe in the
+            // overwhelming common case: they come from the object's own
+            // structure (`{name: value}`), not from its values, so they do
+            // not carry the object's taint. (A caller-chosen key, from
+            // `JSON.parse(req.body)` used as a whole object, is the rare
+            // exception this does not catch -- that object's own taint,
+            // tracked separately, still does.)
+            "Object" if method == "keys" => return Val::of(Kind::Array),
             "Object" | "Array" | "Buffer" | "Promise" | "String" => {
                 return self.carried(args.all_taint(), node, frame, "copied");
             }
