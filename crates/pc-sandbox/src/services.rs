@@ -4,8 +4,6 @@
 use crate::docker::{self, ContainerSpec, Owner};
 use anyhow::{Context, Result, ensure};
 use bollard::Docker;
-use bollard::query_parameters::UploadToContainerOptionsBuilder;
-use bytes::Bytes;
 use pc_core::{ServiceKind, ServiceSpec};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,6 +14,12 @@ const USER: &str = "proofcell";
 const PASSWORD: &str = "proofcell-fake";
 const DATABASE: &str = "app";
 const MAX_SEED_BYTES: u64 = 20 * 1024 * 1024;
+const SEED_DIR: &str = "/docker-entrypoint-initdb.d";
+/// Holds the official entrypoint back until the seed file is in place. The name is
+/// hidden, so the entrypoint does not take it for a seed.
+const SEED_READY: &str = "/docker-entrypoint-initdb.d/.ready";
+const WAIT_FOR_SEED: &str =
+    "until [ -e /docker-entrypoint-initdb.d/.ready ]; do sleep 0.1; done; exec \"$@\"";
 
 pub(crate) struct Service {
     /// Also the host name inside the sandbox.
@@ -28,6 +32,8 @@ pub(crate) struct Service {
     cmd: &'static [&'static str],
     env: &'static [(&'static str, &'static str)],
     data_dirs: &'static [&'static str],
+    /// Where it keeps sockets and scratch files. Everything else is read-only.
+    run_dirs: &'static [&'static str],
     seed_name: Option<&'static str>,
     pub startup: Duration,
 }
@@ -49,6 +55,7 @@ pub(crate) fn definition(kind: ServiceKind) -> Service {
                 ("POSTGRES_DB", DATABASE),
             ],
             data_dirs: &["/var/lib/postgresql/data"],
+            run_dirs: &["/var/run/postgresql", "/tmp"],
             seed_name: Some("seed.sql"),
             startup: Duration::from_secs(60),
         },
@@ -74,6 +81,7 @@ pub(crate) fn definition(kind: ServiceKind) -> Service {
                 ("MYSQL_DATABASE", DATABASE),
             ],
             data_dirs: &["/var/lib/mysql"],
+            run_dirs: &["/var/run/mysqld", "/var/lib/mysql-files", "/tmp"],
             seed_name: Some("seed.sql"),
             startup: Duration::from_secs(180),
         },
@@ -91,6 +99,7 @@ pub(crate) fn definition(kind: ServiceKind) -> Service {
                 ("MONGO_INITDB_DATABASE", DATABASE),
             ],
             data_dirs: &["/data/db", "/data/configdb"],
+            run_dirs: &["/tmp"],
             seed_name: Some("seed.js"),
             startup: Duration::from_secs(90),
         },
@@ -104,6 +113,7 @@ pub(crate) fn definition(kind: ServiceKind) -> Service {
             cmd: &["redis-server", "--save", "", "--appendonly", "no"],
             env: &[],
             data_dirs: &["/data"],
+            run_dirs: &["/tmp"],
             seed_name: None,
             startup: Duration::from_secs(30),
         },
@@ -133,7 +143,34 @@ pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>)
     }
 }
 
-/// Creates the container and puts the seed file where its entrypoint looks.
+/// What the container may write to, all of it in memory and bounded.
+fn tmpfs(service: &Service, seeded: bool) -> Vec<(String, String)> {
+    let data = service
+        .data_dirs
+        .iter()
+        .map(|d| ((*d).to_owned(), "rw,nosuid,nodev,size=768m".to_owned()));
+    let run = service.run_dirs.iter().map(|d| {
+        (
+            (*d).to_owned(),
+            "rw,nosuid,nodev,noexec,size=64m".to_owned(),
+        )
+    });
+    let seed = seeded.then(|| {
+        (
+            SEED_DIR.to_owned(),
+            "rw,nosuid,nodev,noexec,size=32m,mode=755".to_owned(),
+        )
+    });
+    data.chain(run).chain(seed).collect()
+}
+
+pub(crate) struct Seed {
+    data: Vec<u8>,
+    target: String,
+}
+
+/// Creates the container, without starting it. With a seed, its entrypoint then waits
+/// until `plant` has put the file there.
 pub(crate) async fn create(
     docker: &Docker,
     owner: Owner<'_>,
@@ -141,18 +178,22 @@ pub(crate) async fn create(
     spec: &ServiceSpec,
     root: &Path,
     lifetime: Duration,
-) -> Result<String> {
+) -> Result<(String, Option<Seed>)> {
     let service = definition(spec.kind);
     let name = format!("proofcell-{}-{}", owner.sandbox, service.role);
-    let entrypoint = [
-        "timeout",
-        "-s",
-        "KILL",
-        &lifetime.as_secs().to_string(),
-        service.entrypoint,
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    let seed = match (&spec.seed, service.seed_name) {
+        (Some(seed), Some(file)) => Some(Seed {
+            data: read_seed(root, seed)?,
+            target: format!("{SEED_DIR}/{file}"),
+        }),
+        _ => None,
+    };
+    let lifetime = lifetime.as_secs().to_string();
+    let mut entrypoint = vec!["timeout", "-s", "KILL", &lifetime];
+    if seed.is_some() {
+        entrypoint.extend(["sh", "-c", WAIT_FOR_SEED, "sh"]);
+    }
+    entrypoint.push(service.entrypoint);
     docker::create(
         docker,
         owner,
@@ -161,7 +202,7 @@ pub(crate) async fn create(
             image: service.image.to_owned(),
             network: network.to_owned(),
             aliases: vec![service.role.to_owned()],
-            entrypoint: Some(entrypoint),
+            entrypoint: Some(entrypoint.into_iter().map(str::to_owned).collect()),
             cmd: service.cmd.iter().map(|c| (*c).to_owned()).collect(),
             env: service
                 .env
@@ -176,38 +217,21 @@ pub(crate) async fn create(
             cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
                 .map(str::to_owned)
                 .to_vec(),
-            tmpfs: service
-                .data_dirs
-                .iter()
-                .map(|d| ((*d).to_owned(), "rw,nosuid,size=768m".to_owned()))
-                .collect(),
+            read_only: true,
+            tmpfs: tmpfs(&service, seed.is_some()),
             keep_logs: true,
             ..Default::default()
         },
     )
     .await?;
+    Ok((name, seed))
+}
 
-    if let (Some(seed), Some(target)) = (&spec.seed, service.seed_name) {
-        let data = read_seed(root, seed)?;
-        let mut tar = tar::Builder::new(Vec::new());
-        let mut header = tar::Header::new_gnu();
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_size(data.len() as u64);
-        header.set_mode(0o644);
-        tar.append_data(&mut header, target, data.as_slice())?;
-        let options = UploadToContainerOptionsBuilder::default()
-            .path("/docker-entrypoint-initdb.d")
-            .build();
-        docker
-            .upload_to_container(
-                &name,
-                Some(options),
-                bollard::body_full(Bytes::from(tar.into_inner()?)),
-            )
-            .await
-            .with_context(|| format!("copy the seed file {seed} into {}", service.role))?;
-    }
-    Ok(name)
+/// Puts the seed file into the started container and lets its entrypoint go on.
+pub(crate) async fn plant(docker: &Docker, name: &str, seed: &Seed) -> Result<()> {
+    docker::upload(docker, name, &seed.target, &seed.data, SEED_READY)
+        .await
+        .context("copy the seed file into the database")
 }
 
 fn read_seed(root: &Path, seed: &str) -> Result<Vec<u8>> {

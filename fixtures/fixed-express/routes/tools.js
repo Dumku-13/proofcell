@@ -6,9 +6,17 @@ const { execFile } = require("node:child_process");
 const router = express.Router();
 const PUBLIC = path.join(__dirname, "..", "public");
 
-// Basename only.
+// Basename only, and a safe-filename check before it ever reaches fs: a
+// null byte (or other control character) makes fs.readFile throw
+// synchronously, before path.basename's own reduction would help, and an
+// uncaught throw there would answer with Express's default stack trace.
 router.get("/files", (req, res) => {
-  fs.readFile(path.join(PUBLIC, path.basename(String(req.query.name || "hello.txt"))), "utf8", (err, data) => {
+  const name = String(req.query.name || "hello.txt");
+  // eslint-disable-next-line no-control-regex
+  if (!/^[^\x00-\x1f]+$/.test(name)) {
+    return res.status(400).type("text/plain").send("invalid name");
+  }
+  fs.readFile(path.join(PUBLIC, path.basename(name)), "utf8", (err, data) => {
     if (err) return res.status(404).type("text/plain").send("not found");
     res.type("text/plain").send(data);
   });

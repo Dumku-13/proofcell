@@ -30,7 +30,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | GET `/api/projects/{id}/config` | | `ProjectConfig` |
 | GET `/api/projects/{id}/endpoints` | | `Endpoint[]` |
 | GET `/api/projects/{id}/graph?endpoint=` | | `DependencyGraph` |
-| POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan) |
+| POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan). A file that could not be fully read is an `info` finding `static.coverage` |
 | GET `/api/sessions?project=` | | `Session[]`, newest first |
 | POST `/api/sessions` | `{ project_id, endpoint_id, suites: Suite[] }` | `Session` |
 | GET `/api/sessions/{id}` | | `Session` |
@@ -40,7 +40,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | GET `/api/sessions/{id}/events?after=` | | `SessionEvent[]` with `seq` greater than `after` |
 | GET `/api/sessions/{id}/stream` | | SSE. Each message: `id` = `seq`, `data` = one `SessionEvent`. Replays from the start, or from `Last-Event-ID`. The server closes it after the final `status` event |
 | GET `/api/sessions/{id}/report?format=json\|md\|html` | | report file |
-| GET `/api/findings?project=&session=` | | `Finding[]`, most severe first. With `session`, that run's findings. Without it, what is open now: each problem once, from the latest completed run of each endpoint and the latest scan |
+| GET `/api/findings?project=&session=` | | `Finding[]`, most severe first. With `session`, that run's findings. Without it, what is open: each problem once, until a later run or scan proves it gone |
 | POST `/api/findings/{id}/replay` | | `{ request, response, reproduced: bool\|null }` (starts a fresh sandbox; slow) |
 | GET `/api/audit?limit=` | | audit lines, newest first: `{ ts, sandbox, action, allowed, reason }[]` |
 | POST `/api/kill` | `{ engaged: bool }` | `{ kill_switch }`; engaging it also stops running sessions and destroys sandboxes |

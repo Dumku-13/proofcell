@@ -18,10 +18,12 @@ use futures_util::StreamExt;
 use pc_core::EventSink;
 use std::collections::HashMap;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 pub(crate) const LABEL: &str = "proofcell";
 pub(crate) const SANDBOX_LABEL: &str = "proofcell.sandbox";
 /// Which Proofcell created it, so that two on one machine leave each other alone.
+pub(crate) const PROJECT_LABEL: &str = "proofcell.project";
 pub(crate) const INSTANCE_LABEL: &str = "proofcell.instance";
 pub(crate) const NODE_IMAGE: &str = "node:24-slim";
 
@@ -206,6 +208,52 @@ pub(crate) async fn start(docker: &Docker, name: &str) -> Result<()> {
         .start_container(name, None::<StartContainerOptions>)
         .await
         .with_context(|| format!("start container {name}"))?;
+    Ok(())
+}
+
+/// Writes a file of any size into a running container, over the process's stdin: Docker
+/// copies nothing into a tmpfs or a read-only filesystem. `then` is created afterwards.
+pub(crate) async fn upload(
+    docker: &Docker,
+    name: &str,
+    path: &str,
+    content: &[u8],
+    then: &str,
+) -> Result<()> {
+    // Counted, because a named pipe cannot signal the end of the input.
+    const RECEIVE: &str = r#"head -c "$1" > "$2" && [ "$(wc -c < "$2")" -eq "$1" ] && : > "$3""#;
+    let length = content.len().to_string();
+    let command = ["sh", "-c", RECEIVE, "sh", &length, path, then];
+    let exec = docker
+        .create_exec(
+            name,
+            ExecConfig {
+                cmd: Some(command.map(str::to_owned).to_vec()),
+                attach_stdin: Some(true),
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let StartExecResults::Attached {
+        mut input,
+        mut output,
+    } = docker.start_exec(&exec.id, None).await?
+    else {
+        bail!("Docker did not attach to {name}");
+    };
+    input.write_all(content).await?;
+    input.flush().await?;
+    let mut said = String::new();
+    while let Some(Ok(chunk)) = output.next().await {
+        said.push_str(&String::from_utf8_lossy(&chunk.into_bytes()));
+    }
+    let status = docker.inspect_exec(&exec.id).await?;
+    ensure!(
+        status.exit_code == Some(0),
+        "writing {path} in {name} failed: {said}"
+    );
     Ok(())
 }
 

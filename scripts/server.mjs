@@ -1,6 +1,7 @@
-// Shared by the acceptance scripts: a real server on its own port with a throwaway data folder.
+// Shared by the acceptance scripts: a real server on a free port with a throwaway data folder.
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -11,9 +12,17 @@ export const docker = (...args) => execFileSync("docker", args, { encoding: "utf
 export const leftovers = (id) => ["ps -aq", "network ls -q"].map((c) => docker(...c.split(" "), "--filter", `label=proofcell.sandbox=${id}`)).join("").trim();
 export const finished = (session) => ["completed", "failed", "cancelled"].includes(session.status);
 
-export async function startServer(port) {
+const freePort = () => new Promise((done) => {
+  const probe = createServer().listen(0, "127.0.0.1", () => {
+    const { port } = probe.address();
+    probe.close(() => done(port));
+  });
+});
+
+export async function startServer() {
+  const port = await freePort();
   const data = mkdtempSync(join(tmpdir(), "proofcell-e2e-"));
-  const server = spawn(exe, ["--port", port, "--data", data], { cwd: root });
+  const server = spawn(exe, ["--port", String(port), "--data", data], { cwd: root });
   let output = "";
   for (const stream of [server.stdout, server.stderr]) stream.on("data", (d) => (output += d));
   const token = await new Promise((done, fail) => {
@@ -25,6 +34,7 @@ export async function startServer(port) {
   });
   return {
     token,
+    port,
     async api(method, path, body) {
       const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
         method,

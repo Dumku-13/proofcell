@@ -361,6 +361,11 @@ pub struct CheckResult {
     pub outcome: CheckOutcome,
     pub requests: u32,
     pub note: Option<String>,
+    /// What was really examined: input names, or files for source analysis. Only this can
+    /// be called fixed when nothing is found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub covered: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]

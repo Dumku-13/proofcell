@@ -28,13 +28,14 @@ async function test(api, project, endpoint) {
   console.log(
     `${name.padEnd(46)} ${session.status.padEnd(9)} ${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s ` +
       `req ${String(result.request_count).padStart(3)}  pass ${count("passed")} fail ${count("failed")} inconclusive ${count("inconclusive")} skipped ${count("skipped")}  ` +
+      (process.env.VERBOSE ? `[${result.checks.filter((c) => c.outcome === "inconclusive").map((c) => c.rule_id)}] ` : "") +
       (real.map((f) => `${f.rule_id}:${f.severity}`).join(", ") || "-"),
   );
   return real;
 }
 
-async function fixture(name, port) {
-  const { api, stop } = await startServer(port);
+async function fixture(name) {
+  const { api, stop } = await startServer();
   try {
     if (!(await api("GET", "/health")).docker) throw new Error("Docker is not running");
     const project = await api("POST", "/projects", { path: join(root, "fixtures", name) });
@@ -52,6 +53,6 @@ async function fixture(name, port) {
   }
 }
 
-await Promise.all([fixture("vuln-express", 7898), fixture("fixed-express", 7899)]);
+await Promise.all([fixture("vuln-express"), fixture("fixed-express")]);
 console.log(problems.length ? `\nFAILED\n- ${problems.join("\n- ")}` : "\nOK");
 process.exit(problems.length ? 1 : 0);

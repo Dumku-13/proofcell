@@ -104,9 +104,11 @@ async fn twins(endpoint: Endpoint, expected: &[&str]) -> (Run, Run) {
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn sql_injection() {
+    // The vulnerable twin's catch block returns err.stack in the JSON body;
+    // the fixed twin logs server-side and answers a generic message.
     let (vuln, _) = twins(
         endpoint("GET", "/users/search", "routes/users.js", &[], &["query:q"]),
-        &["sqli.error-based"],
+        &["sqli.error-based", "validation.stack-trace"],
     )
     .await;
     let note = vuln.findings[0]
@@ -151,6 +153,9 @@ async fn admin_route_without_a_role_check() {
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn command_injection_marker() {
+    // A null byte in `host` also crashes `exec()` synchronously on the
+    // vulnerable twin (uncaught, so Express's default handler leaks a stack
+    // trace); the fixed twin's regex check rejects it before that call.
     twins(
         endpoint(
             "POST",
@@ -159,7 +164,7 @@ async fn command_injection_marker() {
             &[],
             &["body:host"],
         ),
-        &["cmdi.marker"],
+        &["cmdi.marker", "validation.stack-trace"],
     )
     .await;
 }
@@ -169,8 +174,10 @@ async fn command_injection_marker() {
 async fn path_traversal_canary_file() {
     // The vulnerable twin's error branch (`res.status(404).send(err.message)`)
     // also reflects the filename unescaped into a default text/html
-    // response, so this endpoint genuinely has both flaws; the fixed twin's
-    // error branch is a fixed message with an explicit text/plain type.
+    // response, and a null byte crashes `fs.readFile` synchronously there
+    // (uncaught, leaking Express's default stack trace); the fixed twin
+    // rejects control characters before that call and sends a fixed,
+    // explicit text/plain error message.
     twins(
         endpoint(
             "GET",
@@ -179,7 +186,7 @@ async fn path_traversal_canary_file() {
             &[],
             &["query:name"],
         ),
-        &["path.traversal", "xss.reflected"],
+        &["path.traversal", "validation.stack-trace", "xss.reflected"],
     )
     .await;
 }

@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub struct ActiveRun {
-    pub project_id: Uuid,
+    /// Keeps the project's copy in place until the run is over.
+    pub hold: OwnedRwLockReadGuard<()>,
     pub cancel: CancellationToken,
     /// Highest event number that is safely in the database.
     pub stored: watch::Receiver<u64>,
@@ -33,6 +34,7 @@ pub struct AppState {
     pub slots: Semaphore,
     runs: Mutex<HashMap<Uuid, ActiveRun>>,
     endpoints: Mutex<HashMap<String, Arc<Vec<Endpoint>>>>,
+    projects: Mutex<HashMap<Uuid, Arc<RwLock<()>>>>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -67,6 +69,7 @@ impl AppState {
             slots: Semaphore::new(1),
             runs: Mutex::default(),
             endpoints: Mutex::default(),
+            projects: Mutex::default(),
         }))
     }
 
@@ -94,10 +97,23 @@ impl AppState {
         lock(&self.runs).values().for_each(|r| r.cancel.cancel());
     }
 
-    pub fn has_runs(&self, project: Option<Uuid>) -> bool {
-        lock(&self.runs)
-            .values()
-            .any(|r| project.is_none_or(|p| r.project_id == p))
+    pub fn has_runs(&self) -> bool {
+        !lock(&self.runs).is_empty()
+    }
+
+    fn project_lock(&self, id: Uuid) -> Arc<RwLock<()>> {
+        lock(&self.projects).entry(id).or_default().clone()
+    }
+
+    /// For everything that reads a project's copy for a while. `None` while the copy is
+    /// being replaced or deleted. Load the project after this, not before.
+    pub fn use_project(&self, id: Uuid) -> Option<OwnedRwLockReadGuard<()>> {
+        self.project_lock(id).try_read_owned().ok()
+    }
+
+    /// For replacing or deleting a project's copy. `None` while anything uses it.
+    pub fn change_project(&self, id: Uuid) -> Option<OwnedRwLockWriteGuard<()>> {
+        self.project_lock(id).try_write_owned().ok()
     }
 
     /// Endpoints of the current workspace copy. The copy never changes in place, so

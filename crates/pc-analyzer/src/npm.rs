@@ -220,8 +220,8 @@ pub fn clean_lockfile(name: &str, bytes: &[u8]) -> Lockfile {
                 if let Some(packages) = lock.get_mut("packages").and_then(Value::as_object_mut) {
                     clean_packages(packages, &mut refused);
                 }
-                if let Some(tree) = lock.get_mut("dependencies").and_then(Value::as_object_mut) {
-                    clean_tree(tree, true, &mut refused);
+                if let Some(lock) = lock.as_object_mut() {
+                    clean_tree(lock, true, &mut refused, &mut Vec::new());
                 }
                 // Written again, so that npm reads exactly what was checked.
                 serde_json::to_vec_pretty(&lock).ok()
@@ -343,37 +343,51 @@ fn clean_packages(packages: &mut Map<String, Value>, refused: &mut Vec<Refusal>)
     }
 }
 
-/// `dependencies` of lockfile version 1 and 2.
-fn clean_tree(tree: &mut Map<String, Value>, direct: bool, refused: &mut Vec<Refusal>) {
-    let mut dropped = BTreeSet::new();
-    tree.retain(|name, entry| {
-        let problem = if valid_name(name) {
-            entry_problem(entry)
-        } else {
-            Some(BAD_SOURCE)
-        };
-        if let Some(reason) = problem {
-            refused.push(Refusal {
-                package: shown(name),
-                direct,
-                reason,
-            });
-            dropped.insert(name.clone());
-            return false;
+/// `dependencies` of lockfile version 1 and 2, under the lockfile itself or one of its
+/// entries. `scopes` says, level by level, which names were dropped: an entry's `requires`
+/// reaches the nearest copy, at its own level or any above.
+fn clean_tree(
+    node: &mut Map<String, Value>,
+    direct: bool,
+    refused: &mut Vec<Refusal>,
+    scopes: &mut Vec<BTreeMap<String, bool>>,
+) {
+    let mut own_level = false;
+    if let Some(tree) = node.get_mut("dependencies").and_then(Value::as_object_mut) {
+        let mut level = BTreeMap::new();
+        tree.retain(|name, entry| {
+            let problem = if valid_name(name) {
+                entry_problem(entry)
+            } else {
+                Some(BAD_SOURCE)
+            };
+            level.insert(name.clone(), problem.is_some());
+            if let Some(reason) = problem {
+                refused.push(Refusal {
+                    package: shown(name),
+                    direct,
+                    reason,
+                });
+                return false;
+            }
+            strip_specs(entry, &["requires"]);
+            if let Some(entry) = entry.as_object_mut() {
+                entry.remove("from");
+            }
+            true
+        });
+        scopes.push(level);
+        own_level = true;
+        for entry in tree.values_mut().filter_map(Value::as_object_mut) {
+            clean_tree(entry, false, refused, scopes);
         }
-        strip_specs(entry, &["requires"]);
-        if let Some(entry) = entry.as_object_mut() {
-            entry.remove("from");
-        }
-        if let Some(nested) = entry.get_mut("dependencies").and_then(Value::as_object_mut) {
-            clean_tree(nested, false, refused);
-        }
-        true
-    });
-    for entry in tree.values_mut() {
-        if let Some(needs) = entry.get_mut("requires").and_then(Value::as_object_mut) {
-            needs.retain(|name, _| !dropped.contains(name));
-        }
+    }
+    // Left named, npm would look a dropped package up again, on the public registry.
+    if let Some(needs) = node.get_mut("requires").and_then(Value::as_object_mut) {
+        needs.retain(|name, _| scopes.iter().rev().find_map(|l| l.get(name)) != Some(&true));
+    }
+    if own_level {
+        scopes.pop();
     }
 }
 
@@ -399,6 +413,8 @@ fn clean_yarn(
     for block in text.split("\n\n") {
         let (mut bad_source, mut bad_header, mut bad_need) = (false, false, false);
         let mut package = String::new();
+        // Names this block also gives by version.
+        let mut by_version = Vec::new();
         for line in block.lines().filter(|l| !l.trim_start().starts_with('#')) {
             let address = line.matches("://").count() != line.matches(REGISTRY).count();
             if !line.starts_with([' ', '\t']) {
@@ -409,7 +425,10 @@ fn clean_yarn(
                         if package.is_empty() {
                             package = name.to_owned();
                         }
-                        bad_header |= refused_spec(spec).is_some();
+                        match refused_spec(spec) {
+                            Some(_) => bad_header = true,
+                            None => by_version.push(name.to_owned()),
+                        }
                     }
                 }
                 bad_header |= address;
@@ -430,8 +449,8 @@ fn clean_yarn(
             continue;
         }
         // Asked for by version, yet taken from elsewhere: the name exists somewhere else.
-        if bad_source && !bad_header {
-            elsewhere.push(package.clone());
+        if bad_source {
+            elsewhere.append(&mut by_version);
         }
         refused.push(Refusal {
             package: shown(&package),
@@ -492,6 +511,50 @@ mod tests {
         ] {
             assert!(refused_spec(spec).is_some(), "{spec}");
         }
+    }
+
+    #[test]
+    fn a_version_1_lock_stops_requiring_what_was_dropped_at_any_depth() {
+        let from = |url: &str| json!({ "version": "1.0.0", "resolved": url });
+        let mirror = "https://npm.corp.invalid/private.tgz";
+        let public = "https://registry.npmjs.org/x/-/x-1.0.0.tgz";
+        let mut a = from(public);
+        a["requires"] = json!({ "private": "^1", "b": "^1" });
+        a["dependencies"] = json!({ "b": from(public) });
+        a["dependencies"]["b"]["requires"] = json!({ "private": "^1" });
+        // `c` asks for its own copy, which is from the registry.
+        let mut c = from(public);
+        c["requires"] = json!({ "private": "^2", "d": "^1" });
+        c["dependencies"] = json!({ "private": from(public), "d": from(mirror) });
+        let lock = json!({
+            "lockfileVersion": 1,
+            "requires": true,
+            "dependencies": { "a": a, "c": c, "private": from(mirror) },
+        });
+        let cleaned = clean_lockfile("package-lock.json", lock.to_string().as_bytes());
+        let kept: Value = serde_json::from_slice(&cleaned.bytes.unwrap()).unwrap();
+        let tree = &kept["dependencies"];
+        assert!(tree.get("private").is_none());
+        assert_eq!(tree["a"]["requires"], json!({ "b": "^1" }));
+        assert_eq!(tree["a"]["dependencies"]["b"]["requires"], json!({}));
+        assert_eq!(tree["c"]["requires"], json!({ "private": "^2" }));
+    }
+
+    #[test]
+    fn a_block_asked_for_by_version_and_by_path_still_counts_as_needed() {
+        let lock = concat!(
+            "\"private@^1\", \"private@file:./vendor/private\":\n",
+            "  version \"1.0.0\"\n",
+            "  resolved \"https://npm.corp.invalid/private-1.0.0.tgz\"\n",
+            "\n",
+            "\"a@^1\":\n",
+            "  version \"1.0.0\"\n",
+            "  resolved \"https://registry.npmjs.org/a/-/a-1.0.0.tgz\"\n",
+            "  dependencies:\n",
+            "    private \"^1\"\n",
+        );
+        let cleaned = clean_lockfile("yarn.lock", lock.as_bytes());
+        assert_eq!(cleaned.confusable.as_deref(), Some("private"));
     }
 
     #[test]

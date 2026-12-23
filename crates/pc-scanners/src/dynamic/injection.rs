@@ -41,7 +41,11 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
 
 /// Sends the baseline with one input replaced.
 pub(crate) async fn probe(r: &mut Runner<'_>, base: &Baseline, spec: Spec) -> Result<Reply, Stop> {
-    r.send(base.identity, spec.build()).await
+    let reply = r.send(base.identity, spec.build()).await?;
+    if let Some(input) = spec.changed {
+        r.probed(input, &reply);
+    }
+    Ok(reply)
 }
 
 fn sql_draft(

@@ -7,6 +7,7 @@ use pc_core::{
     Finding, FindingSource, HttpRequest, HttpResponse, Role, Severity, Suite, TargetError,
 };
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -92,7 +93,7 @@ pub(crate) struct Draft {
     pub highlights: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Channel {
     Response,
     Logs,
@@ -115,6 +116,9 @@ struct Current {
     found: bool,
     inconclusive: Option<String>,
     note: Option<String>,
+    /// Keys of the inputs that got a payload, and of those where one went unanswered.
+    probed: BTreeSet<String>,
+    unanswered: BTreeSet<String>,
 }
 
 pub(crate) struct Runner<'a> {
@@ -124,12 +128,22 @@ pub(crate) struct Runner<'a> {
     pub scanned: u32,
     total: u32,
     current: Option<Current>,
+    /// Name and key of every input of the endpoint, set once they are known.
+    pub inputs: Vec<(String, String)>,
     findings: Vec<Finding>,
-    /// Canary values a more specific check already explained (path traversal
-    /// reading the planted file, say). The canary suite only reports a leak
-    /// no other finding already accounts for, so the same root cause is not
-    /// reported twice under two different rule ids.
-    accounted_canaries: std::collections::HashSet<String>,
+    /// (Canary value, channel) a more specific check already explained (path
+    /// traversal reading the planted file out of the *response*, say). The
+    /// canary suite only reports a leak no other finding already accounts
+    /// for on that same channel, so the same root cause is not reported
+    /// twice under two different rule ids -- while a leak of that same
+    /// value through a channel the other check never looked at (the
+    /// application log, a callback) is still new information and still gets
+    /// reported.
+    accounted_canaries: std::collections::HashSet<(String, Channel)>,
+    /// Whether any request in the whole session got past authentication and
+    /// rate limiting to a real answer. A check with nothing to observe
+    /// because every request was turned away must not read as exercised.
+    answered_any: bool,
 }
 
 impl<'a> Runner<'a> {
@@ -148,20 +162,29 @@ impl<'a> Runner<'a> {
             scanned: 0,
             total: 0,
             current: None,
+            inputs: Vec::new(),
             findings: Vec::new(),
             accounted_canaries: std::collections::HashSet::new(),
+            answered_any: false,
         }
     }
 
     /// Call when a check's own finding already explains a canary showing up
-    /// (path traversal reading the planted file, say), so the canary suite
-    /// does not also report it as an unexplained leak.
-    pub fn account_for_canary(&mut self, value: &str) {
-        self.accounted_canaries.insert(value.to_owned());
+    /// on a specific channel (path traversal reading the planted file out of
+    /// the response, say), so the canary suite does not also report it as an
+    /// unexplained leak there -- a leak of that value through a different
+    /// channel is still new information.
+    pub fn account_for_canary(&mut self, value: &str, channel: Channel) {
+        self.accounted_canaries.insert((value.to_owned(), channel));
     }
 
-    pub fn canary_is_accounted_for(&self, value: &str) -> bool {
-        self.accounted_canaries.contains(value)
+    pub fn canary_is_accounted_for(&self, value: &str, channel: Channel) -> bool {
+        self.accounted_canaries
+            .contains(&(value.to_owned(), channel))
+    }
+
+    pub fn answered_any(&self) -> bool {
+        self.answered_any
     }
 
     pub fn wants(&self, suite: Suite) -> bool {
@@ -184,6 +207,8 @@ impl<'a> Runner<'a> {
             found: false,
             inconclusive: None,
             note: None,
+            probed: BTreeSet::new(),
+            unanswered: BTreeSet::new(),
         });
     }
 
@@ -208,6 +233,35 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// Records that a payload in this input was sent and what became of it. An input counts
+    /// as examined only if the app dealt with every payload.
+    pub fn probed(&mut self, input: String, reply: &Reply) {
+        let silent = reply.response.is_none() || reply.status() == 429;
+        if silent {
+            self.inconclusive(format!("a payload in {input} got no answer from the app"));
+        }
+        if let Some(c) = &mut self.current {
+            if silent || reply.status() == 401 {
+                c.unanswered.insert(input.clone());
+            }
+            c.probed.insert(input);
+        }
+    }
+
+    /// Names whose every input was examined; the same name may exist in the query and body.
+    fn covered(&self, check: &Current) -> Vec<String> {
+        let examined = |key| check.probed.contains(key) && !check.unanswered.contains(key);
+        let names: BTreeSet<&String> = self.inputs.iter().map(|(name, _)| name).collect();
+        names
+            .into_iter()
+            .filter(|name| {
+                let mut same = self.inputs.iter().filter(|(n, _)| n == *name);
+                same.all(|(_, key)| examined(key))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// For a check whose proof does not come from a normal answer.
     pub fn mark_exercised(&mut self) {
         if let Some(c) = &mut self.current {
@@ -229,6 +283,7 @@ impl<'a> Runner<'a> {
             }
         };
         if let Some(c) = self.current.take() {
+            let examined = self.covered(&c);
             let (outcome, reason) = if c.found {
                 (CheckOutcome::Failed, None)
             } else if let Some(reason) = c.inconclusive {
@@ -245,7 +300,12 @@ impl<'a> Runner<'a> {
                 (Some(a), Some(b)) => Some(format!("{a}; {b}")),
                 (a, b) => a.or(b),
             };
-            self.emit_check(c.meta, outcome, c.requests, note);
+            let covered = if outcome == CheckOutcome::Passed {
+                examined
+            } else {
+                Vec::new()
+            };
+            self.emit_check(c.meta, outcome, c.requests, note, covered);
         }
         match refused {
             Some(reason) => Err(Stop::Refused(reason)),
@@ -254,7 +314,13 @@ impl<'a> Runner<'a> {
     }
 
     pub fn skip(&mut self, meta: Meta, reason: impl Into<String>) {
-        self.emit_check(meta, CheckOutcome::Skipped, 0, Some(reason.into()));
+        self.emit_check(
+            meta,
+            CheckOutcome::Skipped,
+            0,
+            Some(reason.into()),
+            Vec::new(),
+        );
     }
 
     pub fn emit_check(
@@ -263,6 +329,7 @@ impl<'a> Runner<'a> {
         outcome: CheckOutcome,
         requests: u32,
         note: Option<String>,
+        covered: Vec<String>,
     ) {
         let check = CheckResult {
             rule_id: meta.rule_id.into(),
@@ -271,6 +338,7 @@ impl<'a> Runner<'a> {
             outcome,
             requests,
             note,
+            covered,
         };
         self.emit(EventKind::Check, json!(check));
     }
@@ -336,10 +404,13 @@ impl<'a> Runner<'a> {
                 (None, true)
             }
         };
-        if let (Some(c), Some(r)) = (&mut self.current, &response)
+        if let Some(r) = &response
             && !matches!(r.status, 401 | 403 | 429)
         {
-            c.exercised += 1;
+            self.answered_any = true;
+            if let Some(c) = &mut self.current {
+                c.exercised += 1;
+            }
         }
         let logs = self.ctx.target.drain_logs().await;
         let callbacks = self.ctx.target.drain_callbacks().await;
