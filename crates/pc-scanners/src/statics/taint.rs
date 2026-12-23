@@ -22,6 +22,9 @@ const MAX_SYNTAX_DEPTH: usize = 150;
 /// run for ever either.
 const MAX_STEPS: u32 = 400_000;
 
+/// File and line.
+pub(crate) type Place = (String, u32);
+
 /// Request input arriving at a dangerous call.
 pub(crate) struct Hit {
     pub class: u16,
@@ -62,7 +65,7 @@ pub(crate) struct Engine<'t> {
     /// Keyed by place and sink class so each is reported once.
     /// By place, class and the line the input was read on: a helper that several routes call
     /// has one hit for each.
-    pub hits: BTreeMap<(String, u32, u16, Option<(String, u32)>), Hit>,
+    pub hits: BTreeMap<(String, u32, u16, Option<Place>), Hit>,
     pub dangerous: BTreeMap<(String, u32), Dangerous>,
     stack: Vec<(usize, usize)>,
     memo: HashMap<(usize, usize, String), Val<'t>>,

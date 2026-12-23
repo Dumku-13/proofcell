@@ -44,6 +44,6 @@ The lead edits this file. Workers take the first open task in their list and log
 - [x] `Session.warnings`; clearer reasons for inconclusive checks; fewer false "needs no credentials".
 - [x] Source scan: helpers declared inside a function such as `main()` are followed (tester, area 3).
 - [x] Source findings in a shared helper belong to the routes whose input gets there.
-- [ ] Source scan: `ok ? to : "/"` with a real check of `to` is still reported as an open redirect (tester, `try-redirect`).
+- [x] Source scan understands a redirect check kept in a constant; both checks know that `/\host` leaves the site.
 - [ ] An endpoint that only takes a file upload should say so instead of "no input".
 - [ ] Review, merge, full regression, report.

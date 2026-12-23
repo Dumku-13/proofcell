@@ -59,7 +59,8 @@ router.get("/fetch", (req, res) => {
 // Only ever redirects to a local, single-slash path.
 router.get("/go", (req, res) => {
   const to = String(req.query.to || "/");
-  if (!to.startsWith("/") || to.startsWith("//")) {
+  // Browsers read "/\\host" as "//host", which is another site.
+  if (!to.startsWith("/") || to.startsWith("//") || to.includes("\\")) {
     return res.status(400).type("text/plain").send("invalid redirect target");
   }
   res.redirect(to);
