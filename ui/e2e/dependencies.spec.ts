@@ -186,7 +186,7 @@ test("the SBOM downloads and thousands of packages stay virtualized", async ({ p
   await expect(row(page, "mock-package-1234")).toBeVisible();
 
   const [download] = await Promise.all([page.waitForEvent("download"), panel.getByRole("link", { name: /SBOM/ }).click()]);
-  expect(download.suggestedFilename()).toBe("vuln-express.cdx.json");
+  expect(download.suggestedFilename()).toMatch(/^proofcell-.+\.cdx\.json$/);
   const sbom = JSON.parse(await readFile(await download.path(), "utf8")) as { bomFormat: string; components: unknown[] };
   expect(sbom.bomFormat).toBe("CycloneDX");
   expect(sbom.components.length).toBeGreaterThan(3000);

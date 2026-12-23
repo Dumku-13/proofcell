@@ -841,6 +841,13 @@ const server = createServer(async (request, response) => {
     const report = url.pathname.match(/^\/api\/sessions\/([^/]+)\/report$/);
     if (report) return exportReport(response, need(db.sessions.get(report[1]), "session"), url.searchParams.get("format") ?? "json");
 
+    const bill = url.pathname.match(/^\/api\/projects\/([^/]+)\/sbom$/);
+    if (bill) {
+      const body = await route(request.method, url, {});
+      response.writeHead(200, { "content-type": "application/vnd.cyclonedx+json", "content-disposition": `attachment; filename="proofcell-${bill[1].slice(0, 8)}.cdx.json"` });
+      return response.end(JSON.stringify(body, null, 2));
+    }
+
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const value = await route(request.method, url, raw ? JSON.parse(raw) : {});

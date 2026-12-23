@@ -11,12 +11,12 @@ import { advisoryLink, checkState, filterPackages, packageRows, sentCount, type 
 import { formatDateTime, plural } from "../../lib/format";
 import { reveal } from "../../lib/text";
 
-export function DependenciesTab({ projectId, name }: { projectId: string; name: string }) {
+export function DependenciesTab({ projectId }: { projectId: string }) {
   const report = useQuery(dependenciesQuery(projectId));
   if (report.isPending) return <Loading rows={6} label="Reading the lockfile" />;
   if (report.isError) return <ErrorNote error={report.error} onRetry={() => void report.refetch()} />;
   if (report.data.lockfile === null) return <NoLockfile unreadable={report.data.not_checked[0]} />;
-  return <Report projectId={projectId} name={name} report={report.data} />;
+  return <Report projectId={projectId} report={report.data} />;
 }
 
 /** `unreadable` is a lockfile that is there and gave no list, with the reason. */
@@ -38,11 +38,11 @@ function NoLockfile({ unreadable }: { unreadable: [string, string] | undefined }
   );
 }
 
-function Report({ projectId, name, report }: { projectId: string; name: string; report: DependencyReport }) {
+function Report({ projectId, report }: { projectId: string; report: DependencyReport }) {
   const rows = useMemo(() => packageRows(report), [report]);
   return (
     <div className="space-y-3">
-      <Status projectId={projectId} name={name} report={report} rows={rows} />
+      <Status projectId={projectId} report={report} rows={rows} />
       {report.not_checked.length > 0 && <NotChecked entries={report.not_checked} />}
       {rows.length ? (
         <Packages rows={rows} checked={report.checked_at !== null} />
@@ -81,7 +81,7 @@ function headline(report: DependencyReport, rows: PackageRow[]): { text: string;
   }
 }
 
-function Status({ projectId, name, report, rows }: { projectId: string; name: string; report: DependencyReport; rows: PackageRow[] }) {
+function Status({ projectId, report, rows }: { projectId: string; report: DependencyReport; rows: PackageRow[] }) {
   const [asking, setAsking] = useState(false);
   const check = useCheckDependencies(projectId);
   // From the cache, so a check started before a tab change is still shown as running.
@@ -110,7 +110,7 @@ function Status({ projectId, name, report, rows }: { projectId: string; name: st
               {pending ? "Checking..." : "Check for known vulnerabilities"}
             </button>
           )}
-          <a className="btn" href={`/api/projects/${enc(projectId)}/sbom`} download={`${name}.cdx.json`}>
+          <a className="btn" href={`/api/projects/${enc(projectId)}/sbom`} download>
             <DownloadSimpleIcon aria-hidden />
             Download SBOM (CycloneDX)
           </a>
@@ -200,7 +200,7 @@ function Packages({ rows, checked }: { rows: PackageRow[]; checked: boolean }) {
       <div className="flex flex-wrap items-center gap-2">
         <input
           type="search"
-          className="input max-w-sm flex-1"
+          className="input w-full sm:w-auto sm:max-w-sm sm:flex-1"
           aria-label="Filter packages"
           placeholder="Name, version, license or advisory id"
           value={filter.q}
