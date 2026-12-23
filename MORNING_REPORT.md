@@ -1,16 +1,17 @@
 # Morning report
 
-State of `build/proofcell` on 2026-12-23, 02:45. The build is still running; this file is kept current.
+State of `build/proofcell` on 2026-12-23, 07:50. Work is still going on; this file is kept current.
 
 ## In short
 
 Proofcell works end to end: import a Node/Express project, see its endpoints and what each one needs,
-test one in an isolated Docker sandbox, watch it live, read the result, export a report, and have
-everything removed again. It catches a flaw on every endpoint of the vulnerable test app and raises no
-false alarm on the fixed one. It is not finished: some live detectors are missing, and it has only been
-tried on small test apps, not on a real project.
+test one in an isolated Docker sandbox, watch it live, read the result, fix the app, test again and
+have the fix confirmed, export a report, and have everything removed. It finds problems on every
+endpoint of the vulnerable test app and raises no false alarm on the fixed one.
 
-Start it with:
+The main limit: it has only been tried on small test apps, not on a real project.
+
+Start it with one command. The first build takes about three minutes:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File start.ps1
@@ -20,31 +21,41 @@ powershell -ExecutionPolicy Bypass -File start.ps1
 
 | Part | Evidence |
 |---|---|
-| Start from a clean copy | `start.ps1` in a fresh clone: ready after 144 s |
-| Full run on every fixture endpoint | `node scripts/e2e.mjs`: passes. 14 of 14 runs complete in real sandboxes; a problem found on 7 of 7 endpoints of the vulnerable app; nothing above info on the fixed app |
-| Sandbox isolation | Docker test compares it with an ordinary container: that one reaches the internet, the LAN and the host, the sandbox reaches none of them. Non-root, no capabilities, read-only root, limits read back |
-| Clean-up, limits, crashing and hanging apps, Postgres, MySQL, MongoDB, Redis | 18 of 18 Docker tests in `pc-sandbox` |
-| Cancel, kill switch, fixing an app and comparing, exports, deleting a project | `node scripts/controls.mjs` against real sandboxes: 19 of 21 checks pass. The 2 that fail are the replay verdict, see below |
-| Scanner crash, failed clean-up, interrupted runs | Server tests with a stand-in engine, 9 of 9 |
-| Only registry packages are installed | A Git dependency could run code during the image build. Reproduced, fixed, and covered by tests. Such packages are now left out and shown as missing |
-| Source analysis (SQL, shell, path, XSS and more, with the path from input to sink) | Finds the four planted flaws in the vulnerable app, none in the fixed one |
-| Live tests: SQL injection, command injection, path traversal, reflected XSS, planted secrets, invalid credentials, role bypass, access to another user's data | Fire on the vulnerable app, quiet on the fixed one |
-| UI | Looked at in a browser with real runs: overview, import, project, endpoint, live run, result, access grid, comparison, replay, findings, audit log, kill switch dialog. No console errors. Every page also at phone width, nothing overflows. 35 unit tests |
+| Start from a clean copy | `start.ps1` in a fresh clone at 02:15: ready after 144 s. Not repeated since |
+| Full run on every fixture endpoint | `node scripts/e2e.mjs`: passes. 18 of 18 runs complete in real sandboxes, problems on 9 of 9 vulnerable endpoints, nothing above info on the fixed app |
+| Fix and retest, replay, reports, cancel, kill switch, delete | `node scripts/controls.mjs`: passes, against real sandboxes. It also replaces the vulnerable app with the fixed one and requires every finding to be confirmed as fixed |
+| Sandbox isolation | Docker test next to an ordinary container: that one reaches the internet, the LAN and the host, the sandbox reaches none of them. Non-root, no capabilities, read-only, limits read back |
+| Clean-up, limits, hanging and crashing apps, Postgres, MySQL, MongoDB, Redis | 18 of 18 Docker tests in `pc-sandbox` |
+| Only npm registry packages are installed | A Git dependency could run code during the image build. Reproduced, fixed, tested |
+| Server: failures, races, lost results | 19 tests with a stand-in engine |
+| Live tests | SQL, command, path and XSS injection, SSRF, open redirect, input validation, planted secrets, missing or invalid credentials, role bypass, access to another user's data |
+| Source analysis | SQL, shell, path, XSS, SSRF, redirect and more, with the path from input to sink |
+| UI | Looked at in a browser with real runs, at desktop and phone width. No console errors. 35 unit tests |
+
+"Fixed" is strict: a finding closes only when a later run examined the same input or file again, the app
+answered normally, and the check that found it passed. Otherwise it stays open as "not verified".
 
 ## What does not work yet
 
-- Live detectors still missing: SSRF, template injection, open redirect, header injection, NoSQL, input validation. Source analysis covers several of these.
-- Replay sends the request again but cannot say whether the problem is still there. Comparing two runs does work.
+- Live tests for header injection, NoSQL and template injection are being built.
 - Source findings are attributed by file, so an endpoint can show a flaw of another route in the same file.
+- Check titles are worded as problems, and checks with nothing to test show as "inconclusive" instead of "skipped". Being changed.
 - Packages from a private npm registry or mirror are left out, on purpose for now. Endpoints that need them cannot be tested fully.
-- Five smaller findings of the security review are open: database containers can fill the Docker disk, old images are never removed, large lockfiles, the sandbox network's own gateway address is not covered by the isolation test, and cancelling during a slow install is untested.
+- Without a `proofcell.json` that names test users, the access checks cannot say much. The UI says so.
 
 ## Not verified
 
-- Cancelling during a slow `npm install`. Cancelling while a cached image is being prepared works.
-- Any real project. Only the fixtures in `fixtures/` were tested; Juice Shop was not tried.
+- Any real project. Juice Shop was not tried.
 - Linux and macOS.
+- Docker older than version 28: Proofcell refuses to start a sandbox there, which was not tried out.
 
 ## Not started
 
 SBOM and dependency CVE check, FastAPI as a second stack.
+
+## Good to know
+
+- Nothing was pushed. All work is on the local branch `build/proofcell`; the repository has no `main` branch yet.
+- Three linked sessions built the engine, scanners and UI on their own branches, all merged here.
+- Work stopped from about 02:40 to 06:50 because of the usage limit.
+- The disk is over 90% full. `target/` here and in `.claude/worktrees/*` are build output and can be deleted.

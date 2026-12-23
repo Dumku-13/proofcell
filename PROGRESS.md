@@ -17,21 +17,18 @@ Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `
 - All 14 fixture endpoints complete in real sandboxes; nothing above info on the fixed twin.
 
 ## Open branches (linked sessions)
-- `claude/engine-ac21cc`: remaining security fixes (bridge gateway address,
-  read-only service containers, cancel during a build, image clean-up), then more app shapes
-- `claude/scanners-78d664`: remaining dynamic detectors, `reproduces()`, route attribution, neutral check titles, Semgrep
-- `claude/ui-51aae2`: second visual pass, accessibility, Playwright tests
+- `claude/engine-ac21cc`: security items done and merged; finishing refused-package edge cases
+- `claude/scanners-78d664`: header injection, NoSQL, template injection, unrepeated proofs as inconclusive, route attribution
+  of source findings, neutral check titles, skipped instead of inconclusive when there is nothing to test, lint
+- `claude/ui-51aae2`: Playwright tests for the main flow, own visual check
 
 ## Next
-1. Merge as they commit; run `node scripts/e2e.mjs` after each merge.
-2. When the engine adds `remove_images(instance, project)` and `SandboxSpec.project`: call it from delete and sync in `api.rs`.
-3. Code review of the whole change, second security review, extras (SBOM and CVE check, FastAPI).
-4. Keep `MORNING_REPORT.md` current after every merge; every line in it must have been run.
+1. Merge as they commit. After each merge: `cargo build -p pc-server`, `node scripts/e2e.mjs`, `node scripts/controls.mjs`, and
+   `cargo test -p pc-sandbox --test docker -- --ignored --test-threads=4` when the sandbox changed.
+2. When all are done: clean clippy for the workspace, `start.ps1` from a fresh clone again, one last code review.
+3. Extras if there is time: SBOM and CVE check with the network lookup off by default, FastAPI.
+4. Keep `MORNING_REPORT.md` current; every line in it must have been run.
 
-## Broken or unverified
-- Replay cannot judge yet (`reproduces()` is a stub that says "unknown"): the 2 failing checks of `node scripts/controls.mjs`.
-- 5 smaller security review findings are open with the engine session. The git dependency issue is fixed (170e204).
-- Missing detectors: SSRF, template injection, open redirect, header injection, NoSQL, input validation.
-
-## Acceptance
-- `node scripts/e2e.mjs` passes since 982c15f. Run it and `node scripts/controls.mjs` after every merge (`cargo build -p pc-server` first).
+## Rules that are easy to break
+- A finding is only closed by proof: `crates/pc-core/src/verdict.rs`. Checks report what they examined in `CheckResult.covered`.
+- Stop servers by process id, never by name: other sessions run their own.

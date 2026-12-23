@@ -32,20 +32,23 @@ export async function startServer() {
     }, 100);
     server.on("exit", () => { clearInterval(timer); fail(new Error(`server stopped:\n${output}`)); });
   });
+  const api = async (method, path, body) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body && { "content-type": "application/json" }) },
+      body: body && JSON.stringify(body),
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
+    return text ? JSON.parse(text) : null;
+  };
   return {
     token,
     port,
-    async api(method, path, body) {
-      const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
-        method,
-        headers: { authorization: `Bearer ${token}`, ...(body && { "content-type": "application/json" }) },
-        body: body && JSON.stringify(body),
-      });
-      const text = await response.text();
-      if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
-      return text ? JSON.parse(text) : null;
-    },
+    api,
     async stop() {
+      // The product's own way to remove a project also removes its images.
+      for (const project of await api("GET", "/projects").catch(() => [])) await api("DELETE", `/projects/${project.id}`).catch(() => {});
       server.removeAllListeners("exit");
       server.kill();
       await new Promise((r) => setTimeout(r, 500));
