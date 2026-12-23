@@ -29,6 +29,27 @@ static SQL_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 static HTML_ESCAPER: LazyLock<Regex> =
     LazyLock::new(|| rx(r"(?i)(escape_?html|html_?escape|encode_?html|sanitize_?html|^escape$)"));
 
+/// `import ... from '<pkg>'` or `require('<pkg>')` for a SQL ORM. These
+/// packages give their models the same method names MongoDB-style drivers
+/// use (`find`, `findOne`, ...), but on a relational table, where a value's
+/// own operator-like shape (`$ne`, `$gt`, ...) means nothing: Sequelize,
+/// TypeORM and Knex ignore it; it is simply compared as a string or rejected
+/// by the column's type.
+static SQL_ORM_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    rx(r#"(?:from|require\()\s*['"](sequelize|typeorm|@prisma/client|prisma|knex)['"]"#)
+});
+
+pub(crate) fn is_sql_orm_file(source: &str) -> bool {
+    SQL_ORM_IMPORT.is_match(source)
+}
+
+/// `{ where: {...} }`, Sequelize's and TypeORM's own convention for a
+/// query's condition -- never a MongoDB-style operator object, which is
+/// given as the whole argument, not nested under a `where` key.
+fn has_where_key(val: &Val) -> bool {
+    matches!(&val.kind, Kind::Object(map) if map.contains_key("where"))
+}
+
 const NOSQL_METHODS: [&str; 11] = [
     "find",
     "findOne",
@@ -457,6 +478,8 @@ impl<'t> Engine<'t> {
         if NOSQL_METHODS.contains(&method)
             && !matches!(receiver.kind, Kind::Array | Kind::Literal(_))
             && !matches!(first.kind, Kind::Func(..) | Kind::Literal(_) | Kind::Array)
+            && !has_where_key(&first)
+            && !self.sql_orm_files.contains(&frame.file)
         {
             self.sink(class::NOSQL, "a database query object", &first, node, frame);
         }

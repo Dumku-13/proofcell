@@ -195,6 +195,28 @@ fn nosql() {
     quiet(r#"await Users.findOne({ name: String(req.body.name) });"#);
     quiet(r#"await Users.findOne({ _id: req.params.id });"#);
     quiet(r#"const list = [1]; list.find((x) => x === req.body.id);"#);
+    // Sequelize's and TypeORM's own `{ where: {...} }` convention: SQL, not
+    // a MongoDB-style operator object, regardless of whether a string
+    // operator like `$ne` would ever reach it -- a SQL ORM compares it as
+    // a plain string or rejects it by the column's type.
+    quiet(
+        r#"await AddressModel.findOne({ where: { id: req.params.id, UserId: req.body.UserId } });"#,
+    );
+    quiet(r#"await UserModel.findOne({ where: { id: req.body.id, role: "admin" } });"#);
+}
+
+#[test]
+fn nosql_is_quiet_in_a_file_that_imports_a_sql_orm() {
+    // Even without a `where` key (e.g. a primary-key lookup), find/findOne
+    // on a model from one of these packages is that ORM's own API.
+    quiet(
+        r#"const { Model } = require("sequelize");
+await Model.findOne(req.body);"#,
+    );
+    quiet(
+        r#"const { getRepository } = require("typeorm");
+await Model.find(req.query);"#,
+    );
 }
 
 #[test]
