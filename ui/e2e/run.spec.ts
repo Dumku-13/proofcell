@@ -65,13 +65,14 @@ test("settings are saved, refused with the server's reason, and given up again",
   };
   await replace("{ not json");
   await save.click();
-  await expect(page.getByRole("alert")).toContainText("Not saved. Nothing changed.");
-  await expect(page.getByRole("alert")).toContainText("invalid proofcell.json");
+  // The editor keeps alert regions of its own.
+  const refused = page.getByRole("alert").filter({ hasText: "Not saved. Nothing changed." });
+  await expect(refused).toContainText("invalid proofcell.json");
 
   await replace('{"port":4100}');
   await save.click();
   await expect(page.getByText("Settings saved in Proofcell are in use")).toBeVisible();
-  await expect(page.getByText("4100", { exact: true })).toBeVisible();
+  await expect(page.getByRole("definition").filter({ hasText: "4100" })).toBeVisible();
 
   await page.getByRole("button", { name: "Use the project's own file again" }).click();
   await page.getByRole("button", { name: "Delete saved settings" }).click();

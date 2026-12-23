@@ -13,7 +13,7 @@ test("the plate shows every endpoint, what was found and what was never tested",
 
   // The key explains what is on screen, and nothing else.
   const key = page.getByRole("list", { name: "Key to the plate" }).getByRole("listitem");
-  await expect(key).toHaveText(["Never tested", "Worst finding critical"]);
+  await expect(key).toHaveText([/Never tested$/, /Worst finding critical$/]);
 
   // Arrows walk the wells, Enter opens the endpoint.
   await wells(page).first().focus();
@@ -30,11 +30,11 @@ test("a cancelled run is not shown as tested, and a new copy marks older results
   const cancelled = await startRun(page, "GET /debug");
   await page.request.post(`/api/sessions/${cancelled}/cancel`, { data: {} });
   await page.goto(`/projects/${project}`);
-  await expect(page.getByRole("link", { name: /GET \/debug.*Run cancelled/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Run cancelled.*GET \/debug/ })).toBeVisible();
   await expect(page.getByText("code copied since")).toHaveCount(0);
 
   await page.getByRole("button", { name: "Copy again" }).click();
-  await expect(page.getByRole("link", { name: /GET \/users\/search.*code copied since/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /code copied since.*GET \/users\/search/ })).toBeVisible();
   await page.getByRole("button", { name: "Plate" }).click();
   await expect(page.getByRole("link", { name: /^GET \/users\/search:.*the code was copied again since/ })).toBeVisible();
 });
