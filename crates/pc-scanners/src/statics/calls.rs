@@ -29,25 +29,39 @@ static SQL_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 static HTML_ESCAPER: LazyLock<Regex> =
     LazyLock::new(|| rx(r"(?i)(escape_?html|html_?escape|encode_?html|sanitize_?html|^escape$)"));
 
-/// `import ... from '<pkg>'` or `require('<pkg>')` for a SQL ORM. These
-/// packages give their models the same method names MongoDB-style drivers
-/// use (`find`, `findOne`, ...), but on a relational table, where a value's
-/// own operator-like shape (`$ne`, `$gt`, ...) means nothing: Sequelize,
-/// TypeORM and Knex ignore it; it is simply compared as a string or rejected
-/// by the column's type.
-static SQL_ORM_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r#"(?:from|require\()\s*['"](sequelize|typeorm|@prisma/client|prisma|knex)['"]"#)
-});
+/// `import ... from '<pkg>'` or `require('<pkg>')` for a SQL-only ORM.
+/// These give their models the same method names MongoDB-style drivers use
+/// (`find`, `findOne`, ...), but on a relational table, where a value's own
+/// operator-like shape (`$ne`, `$gt`, ...) means nothing: Sequelize, TypeORM
+/// and Knex ignore it; it is simply compared as a string or rejected by the
+/// column's type. Prisma is deliberately not in this list: unlike the
+/// other three it can target MongoDB itself, where that shape can matter.
+static SQL_ORM_IMPORT: LazyLock<Regex> =
+    LazyLock::new(|| rx(r#"(?:from|require\()\s*['"](sequelize|typeorm|knex)['"]"#));
+
+/// `import ... from '<pkg>'` or `require('<pkg>')` for a MongoDB-style
+/// driver. A file importing one of these, even alongside a SQL ORM import,
+/// keeps `static.nosqli` live: the two models in it are not necessarily
+/// the same one, and this scanner cannot yet trace a call's receiver back
+/// to which import defined it.
+static NOSQL_DRIVER_IMPORT: LazyLock<Regex> =
+    LazyLock::new(|| rx(r#"(?:from|require\()\s*['"](mongodb|mongoose)['"]"#));
 
 pub(crate) fn is_sql_orm_file(source: &str) -> bool {
-    SQL_ORM_IMPORT.is_match(source)
+    SQL_ORM_IMPORT.is_match(source) && !NOSQL_DRIVER_IMPORT.is_match(source)
 }
 
-/// `{ where: {...} }`, Sequelize's and TypeORM's own convention for a
-/// query's condition -- never a MongoDB-style operator object, which is
-/// given as the whole argument, not nested under a `where` key.
+/// `{ where: {...} }` with no `$`-prefixed sibling key, Sequelize's and
+/// TypeORM's own convention for a query's condition -- never a
+/// MongoDB-style operator object, which is given as the whole argument,
+/// not nested under a `where` key. The sibling check is because this is
+/// still only a name-based heuristic, not a trace of the receiver back to
+/// an actual ORM model: a `$`-prefixed key sitting next to `where` is not
+/// a shape either ORM's own options object ever has, so it is treated as
+/// a sign this might not be their call after all, and kept flagged.
 fn has_where_key(val: &Val) -> bool {
-    matches!(&val.kind, Kind::Object(map) if map.contains_key("where"))
+    matches!(&val.kind, Kind::Object(map) if map.contains_key("where")
+        && !map.keys().any(|k| k.starts_with('$')))
 }
 
 const NOSQL_METHODS: [&str; 11] = [

@@ -203,6 +203,14 @@ fn nosql() {
         r#"await AddressModel.findOne({ where: { id: req.params.id, UserId: req.body.UserId } });"#,
     );
     quiet(r#"await UserModel.findOne({ where: { id: req.body.id, role: "admin" } });"#);
+    // A `$`-prefixed key sitting next to `where` is not a shape either
+    // ORM's own options object has: kept flagged rather than trusting the
+    // `where` key alone, since this scanner cannot yet trace the call's
+    // receiver back to confirm it really is a SQL ORM model.
+    found(
+        r#"await Model.findOne({ where: { id: 1 }, $where: req.body.x });"#,
+        "static.nosqli",
+    );
 }
 
 #[test]
@@ -216,6 +224,15 @@ await Model.findOne(req.body);"#,
     quiet(
         r#"const { getRepository } = require("typeorm");
 await Model.find(req.query);"#,
+    );
+    // Not exempt when the file also imports a MongoDB-style driver: the
+    // two models are not necessarily the same one, and this scanner
+    // cannot yet trace a call's receiver back to which import defined it.
+    found(
+        r#"const { Model } = require("sequelize");
+const mongoose = require("mongoose");
+await Other.find(req.body);"#,
+        "static.nosqli",
     );
 }
 
