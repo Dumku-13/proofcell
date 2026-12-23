@@ -1,16 +1,19 @@
 //! The app image. Dependencies are installed here, with network access, from an
 //! in-memory build context: no folder of the host is ever mounted.
 
-use crate::docker::{LABEL, NODE_IMAGE};
+use crate::docker::{INSTANCE_LABEL, LABEL, NODE_IMAGE, PROJECT_LABEL};
 use anyhow::{Context, Result, bail, ensure};
 use bollard::Docker;
-use bollard::query_parameters::{BuildImageOptionsBuilder, InspectImageOptions};
+use bollard::query_parameters::{
+    BuildImageOptionsBuilder, InspectImageOptions, ListImagesOptionsBuilder,
+    RemoveImageOptionsBuilder,
+};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use pc_analyzer::npm;
 use pc_core::{BuildPlan, EventSink, Guard, GuardError};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -27,6 +30,27 @@ const NPM_CAN_REFUSE: &str = "RUN known=$(npm config ls -l); for kind in git rem
     { echo \"this npm cannot refuse $kind dependencies: update the node:24-slim image\"; exit 1; }; done";
 const MAX_CONTEXT_BYTES: usize = 200 * 1024 * 1024;
 const MAX_REFUSALS_LOGGED: usize = 30;
+/// How many images of one project are kept, so that going back to an endpoint is quick.
+const KEEP_IMAGES: usize = 5;
+
+/// Which project of which installation an image belongs to.
+#[derive(Clone, Copy)]
+pub(crate) struct ImageOwner<'a> {
+    pub instance: &'a str,
+    pub project: &'a str,
+}
+
+/// What a build may use, and how large its result may be.
+struct BuildLimits {
+    memory: i64,
+    /// The base image counts.
+    image: i64,
+}
+
+const BUILD_LIMITS: BuildLimits = BuildLimits {
+    memory: 1536 * 1024 * 1024,
+    image: 2 * 1024 * 1024 * 1024,
+};
 /// Parts of `package.json` that change how modules load.
 const KEPT_KEYS: [&str; 4] = ["name", "version", "type", "imports"];
 
@@ -160,7 +184,7 @@ fn warn_about_scripts(lock: &[u8], packages: &[String], sink: &dyn EventSink) {
     }
 }
 
-fn dockerfile(typescript: bool, has_dependencies: bool) -> String {
+fn dockerfile(typescript: bool, has_dependencies: bool, owner: ImageOwner<'_>) -> String {
     let mut lines = vec![format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
     if typescript || has_dependencies {
         lines.push(NPM_CAN_REFUSE.to_owned());
@@ -177,6 +201,11 @@ fn dockerfile(typescript: bool, has_dependencies: bool) -> String {
     lines.push("COPY app/ ./".to_owned());
     lines.push("COPY pc/ /pc/".to_owned());
     lines.push("USER node".to_owned());
+    // Last, so that the layers before it are shared and only this one is the project's.
+    lines.push(format!(
+        "LABEL {INSTANCE_LABEL}={} {PROJECT_LABEL}={}",
+        owner.instance, owner.project
+    ));
     lines.join("\n") + "\n"
 }
 
@@ -184,6 +213,7 @@ pub(crate) fn context(
     root: &Path,
     plan: &BuildPlan,
     preload: &str,
+    owner: ImageOwner<'_>,
     sink: &dyn EventSink,
 ) -> Result<Context_> {
     let canonical_root = root
@@ -289,7 +319,7 @@ pub(crate) fn context(
     let typescript = plan.files.iter().any(|f| is_typescript(f));
     entries.insert(
         "Dockerfile".to_owned(),
-        dockerfile(typescript, has_dependencies).into_bytes(),
+        dockerfile(typescript, has_dependencies, owner).into_bytes(),
     );
 
     let size: usize = entries.values().map(Vec::len).sum();
@@ -329,9 +359,78 @@ const KILL_POLL: Duration = Duration::from_millis(200);
 pub(crate) async fn build(
     docker: &Docker,
     context: Context_,
+    owner: ImageOwner<'_>,
     guard: &Guard,
     sink: &dyn EventSink,
 ) -> Result<()> {
+    let tag = context.tag.clone();
+    if build_within(docker, context, guard, sink, BUILD_LIMITS).await? {
+        // An image in use cannot be removed; it goes with a later build.
+        if let Err(error) = remove(docker, owner, KEEP_IMAGES, Some(&tag)).await {
+            sink.log("build", &format!("old images were kept: {error:#}"));
+        }
+    }
+    Ok(())
+}
+
+/// Removes a project's images, newest last, leaving `keep` of them including `current`.
+pub(crate) async fn remove(
+    docker: &Docker,
+    owner: ImageOwner<'_>,
+    keep: usize,
+    current: Option<&str>,
+) -> Result<usize> {
+    let labels = vec![
+        format!("{LABEL}=1"),
+        format!("{INSTANCE_LABEL}={}", owner.instance),
+        format!("{PROJECT_LABEL}={}", owner.project),
+    ];
+    let filters = HashMap::from([("label".to_owned(), labels)]);
+    let options = ListImagesOptionsBuilder::default()
+        .filters(&filters)
+        .build();
+    let mut images = docker
+        .list_images(Some(options))
+        .await
+        .context("list the project's images")?;
+    let is_current = |tags: &[String]| current.is_some_and(|c| tags.iter().any(|t| t == c));
+    images.sort_by_key(|i| (!is_current(&i.repo_tags), std::cmp::Reverse(i.created)));
+    let force = RemoveImageOptionsBuilder::default().force(true).build();
+    let (mut removed, mut failed) = (0, None);
+    for image in images.into_iter().skip(keep) {
+        match docker
+            .remove_image(&image.id, Some(force.clone()), None)
+            .await
+        {
+            Ok(_) => removed += 1,
+            // Gone along with an image that was built on it.
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => {}
+            Err(error) => failed = Some(error),
+        }
+    }
+    match failed {
+        Some(error) => Err(error).context("remove a project's image"),
+        None => Ok(removed),
+    }
+}
+
+/// The size of an image on disk: its layers added up. The size `inspect` reports is the
+/// compressed one where Docker uses the containerd image store.
+async fn unpacked_size(docker: &Docker, image: &str) -> Result<i64> {
+    let layers = docker.image_history(image).await?;
+    Ok(layers.iter().map(|layer| layer.size).sum())
+}
+
+/// Whether a new image was built.
+async fn build_within(
+    docker: &Docker,
+    context: Context_,
+    guard: &Guard,
+    sink: &dyn EventSink,
+    limits: BuildLimits,
+) -> Result<bool> {
     if docker
         .inspect_image(&context.tag, None::<InspectImageOptions>)
         .await
@@ -341,7 +440,7 @@ pub(crate) async fn build(
             "build",
             "nothing changed: reusing the image from an earlier run",
         );
-        return Ok(());
+        return Ok(false);
     }
     // The label is in the Dockerfile; asking the builder for it too adds a step.
     let options = BuildImageOptionsBuilder::default()
@@ -349,6 +448,9 @@ pub(crate) async fn build(
         .t(&context.tag)
         .rm(true)
         .forcerm(true)
+        .memory(limits.memory)
+        // Equal to the memory limit: no swap on top.
+        .memswap(limits.memory)
         .build();
     let body = bollard::body_full(Bytes::from(context.tar));
     let mut stream = docker.build_image(options, None, Some(body));
@@ -382,17 +484,34 @@ pub(crate) async fn build(
             }
         }
     }
-    docker
-        .inspect_image(&context.tag, None::<InspectImageOptions>)
+    // Docker cannot cap an image while building it, so it is measured and thrown away.
+    let size = unpacked_size(docker, &context.tag)
         .await
         .context("the build finished without producing the image")?;
-    Ok(())
+    if size > limits.image {
+        let force = RemoveImageOptionsBuilder::default().force(true).build();
+        docker
+            .remove_image(&context.tag, Some(force), None)
+            .await
+            .context("remove the oversized image")?;
+        bail!(
+            "the image is {} MB, over the limit of {} MB",
+            size / 1_000_000,
+            limits.image / 1_000_000
+        );
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pc_core::MemorySink;
+
+    const OWNER: ImageOwner<'static> = ImageOwner {
+        instance: "i-1",
+        project: "p-1",
+    };
 
     fn plan(files: &[&str]) -> BuildPlan {
         BuildPlan {
@@ -441,7 +560,7 @@ mod tests {
         let mut wanted = plan(&["server.js"]);
         wanted.stub_modules = vec!["cjs.js".into(), "esm.ts".into()];
         let sink = MemorySink::default();
-        let built = context(dir.path(), &wanted, "// preload", &sink).unwrap();
+        let built = context(dir.path(), &wanted, "// preload", OWNER, &sink).unwrap();
         let files = entries(&built.tar);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -460,6 +579,9 @@ mod tests {
         assert!(manifest.contains("express") && !manifest.contains("other"));
         assert!(!manifest.contains("postinstall"));
         assert!(files["Dockerfile"].contains("--ignore-scripts"));
+        assert!(
+            files["Dockerfile"].ends_with("LABEL proofcell.instance=i-1 proofcell.project=p-1\n")
+        );
         assert!(!files["Dockerfile"].contains("\nENV "));
         assert!(
             sink.events()
@@ -467,15 +589,14 @@ mod tests {
                 .any(|(_, data)| data.to_string().contains("ghost is not declared"))
         );
         // Same input, same image.
-        let again = context(dir.path(), &wanted, "// preload", &sink).unwrap();
+        let again = context(dir.path(), &wanted, "// preload", OWNER, &sink).unwrap();
         assert_eq!(built.tag, again.tag);
     }
 
-    /// A build whose one step takes long, standing in for a slow `npm install`.
-    fn slow_build(mark: &str) -> Context_ {
-        let dockerfile = format!(
-            "FROM {NODE_IMAGE}\nLABEL {LABEL}=1\nLABEL proofcell-test={mark}\nRUN sleep 90\n"
-        );
+    /// A build of one step, labelled so that the test can find what it leaves.
+    fn one_step(mark: &str, run: &str) -> Context_ {
+        let dockerfile =
+            format!("FROM {NODE_IMAGE}\nLABEL {LABEL}=1\nLABEL proofcell-test={mark}\nRUN {run}\n");
         let mut tar = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_gnu();
         header.set_size(dockerfile.len() as u64);
@@ -484,7 +605,7 @@ mod tests {
             .unwrap();
         Context_ {
             tar: tar.into_inner().unwrap(),
-            tag: format!("proofcell-test-slow:{mark}"),
+            tag: format!("proofcell-test-step:{mark}"),
             typescript: false,
         }
     }
@@ -518,8 +639,10 @@ mod tests {
     /// Starts a slow build and waits until its step is running.
     async fn running_build(docker: &Docker, mark: &str, guard: &Guard) -> Build {
         let task = tokio::spawn({
-            let (docker, context, guard) = (docker.clone(), slow_build(mark), guard.clone());
-            async move { build(&docker, context, &guard, &pc_core::NullSink).await }
+            // Stands in for a slow `npm install`.
+            let context = one_step(mark, "sleep 90");
+            let (docker, guard) = (docker.clone(), guard.clone());
+            async move { build(&docker, context, OWNER, &guard, &pc_core::NullSink).await }
         });
         let started = std::time::Instant::now();
         while !build_containers(docker, mark)
@@ -544,7 +667,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         println!("build container gone after {:?}", stopped.elapsed());
-        // The steps before the slow one stay as cached layers.
+        forget_layers(docker, mark).await;
+    }
+
+    /// Removes the cached layers and images of a test's builds.
+    async fn forget_layers(docker: &Docker, mark: &str) {
         let filters = std::collections::HashMap::from([(
             "label".to_owned(),
             vec![format!("proofcell-test={mark}")],
@@ -589,6 +716,117 @@ mod tests {
         gone(&docker, &mark).await;
     }
 
+    async fn try_build(mark: &str, run: &str, limits: BuildLimits) -> Result<bool> {
+        let docker = crate::docker::connect().unwrap();
+        let context = one_step(mark, run);
+        build_within(&docker, context, &guard(), &pc_core::NullSink, limits).await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn a_build_over_its_memory_limit_fails() {
+        // Stops by itself after 640 MB, should the limit not hold.
+        const HUNGRY: &str =
+            "node -e \"const a=[];for(let i=0;i<40;i++)a.push(Buffer.alloc(16<<20,1))\"";
+        let limits = |memory: i64| BuildLimits {
+            memory,
+            image: BUILD_LIMITS.image,
+        };
+        let docker = crate::docker::connect().unwrap();
+        let (small, large) = (
+            uuid::Uuid::new_v4().simple().to_string(),
+            uuid::Uuid::new_v4().simple().to_string(),
+        );
+        let failed = try_build(&small, HUNGRY, limits(128 << 20)).await;
+        let passed = try_build(&large, HUNGRY, limits(1024 << 20)).await;
+        forget_layers(&docker, &small).await;
+        forget_layers(&docker, &large).await;
+        let error = format!("{:#}", failed.unwrap_err());
+        assert!(error.contains("137"), "{error}");
+        assert!(passed.unwrap(), "the same step passes with room to spare");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn an_oversized_image_is_removed() {
+        let docker = crate::docker::connect().unwrap();
+        let base = unpacked_size(&docker, NODE_IMAGE).await.unwrap();
+        let limits = BuildLimits {
+            memory: BUILD_LIMITS.memory,
+            image: base + 20_000_000,
+        };
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        // Compresses to almost nothing, and counts in full all the same.
+        let result = try_build(&mark, "head -c 60000000 /dev/zero > /big", limits).await;
+        let tag = format!("proofcell-test-step:{mark}");
+        let left = docker
+            .inspect_image(&tag, None::<InspectImageOptions>)
+            .await;
+        forget_layers(&docker, &mark).await;
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("over the limit"), "{error}");
+        assert!(left.is_err(), "the image was kept");
+    }
+
+    /// Builds a project that needs no packages, so no network either.
+    async fn build_project(docker: &Docker, owner: ImageOwner<'_>, content: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("server.js"), content).unwrap();
+        let wanted = BuildPlan {
+            entry: "server.js".into(),
+            files: vec!["server.js".into()],
+            ..Default::default()
+        };
+        let sink = pc_core::NullSink;
+        let context = context(dir.path(), &wanted, "// preload", owner, &sink).unwrap();
+        let tag = context.tag.clone();
+        build(docker, context, owner, &guard(), &sink)
+            .await
+            .unwrap();
+        tag
+    }
+
+    async fn exists(docker: &Docker, tag: &str) -> bool {
+        docker
+            .inspect_image(tag, None::<InspectImageOptions>)
+            .await
+            .is_ok()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn a_projects_old_images_are_pruned_and_all_of_them_removed_on_request() {
+        let docker = crate::docker::connect().unwrap();
+        let instance = uuid::Uuid::new_v4().to_string();
+        let owner = |project| ImageOwner {
+            instance: &instance,
+            project,
+        };
+        let other = build_project(&docker, owner("other"), "// other").await;
+        let mut tags = Vec::new();
+        for n in 0..KEEP_IMAGES + 2 {
+            tags.push(build_project(&docker, owner("this"), &format!("// {n}")).await);
+            // Images are dated to the second.
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+        let mut kept = Vec::new();
+        for tag in &tags {
+            kept.push(exists(&docker, tag).await);
+        }
+        let removed = remove(&docker, owner("this"), 0, None).await.unwrap();
+        let mut left = 0;
+        for tag in &tags {
+            left += usize::from(exists(&docker, tag).await);
+        }
+        let other_survived = exists(&docker, &other).await;
+        remove(&docker, owner("other"), 0, None).await.unwrap();
+
+        assert_eq!(kept, [false, false, true, true, true, true, true]);
+        assert_eq!((removed, left), (KEEP_IMAGES, 0));
+        assert!(other_survived, "another project's image was removed");
+        assert!(!exists(&docker, &other).await);
+    }
+
     #[test]
     fn nothing_but_registry_versions_reaches_the_install() {
         let dir = project();
@@ -606,7 +844,7 @@ mod tests {
             std::fs::write(dir.path().join(path), text).unwrap();
         }
         let sink = MemorySink::default();
-        let built = context(dir.path(), &plan(&["server.js"]), "", &sink).unwrap();
+        let built = context(dir.path(), &plan(&["server.js"]), "", OWNER, &sink).unwrap();
         let files = entries(&built.tar);
         for (path, text) in &files {
             for bad in ["x.invalid", "hunter2", "10.0.0.1", "ghost\": \"git"] {
@@ -642,7 +880,7 @@ mod tests {
             "server.js/../../x",
         ] {
             let wanted = plan(&["server.js", bad]);
-            let result = context(dir.path(), &wanted, "", &pc_core::NullSink);
+            let result = context(dir.path(), &wanted, "", OWNER, &pc_core::NullSink);
             assert!(result.is_err(), "{bad} was accepted");
         }
     }
