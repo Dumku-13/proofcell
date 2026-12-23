@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { CheckIcon, ProhibitIcon } from "@phosphor-icons/react";
 import { auditQuery } from "../../api/queries";
-import { cx, Empty, ErrorNote, Loading, Page, PageHeader, Panel } from "../../components/ui";
+import { cx, Empty, ErrorNote, Loading, Page, PageHeader, Panel, Prose } from "../../components/ui";
 import { formatDateTime, formatTime, plural } from "../../lib/format";
 import { reveal } from "../../lib/text";
 import { useTitle } from "../../lib/useTitle";
@@ -80,7 +80,7 @@ export function AuditScreen() {
                     </td>
                     <td className="[overflow-wrap:anywhere]">
                       <span className="font-mono text-xs">{reveal(line.action)}</span>
-                      {line.reason && <span className="block text-sm text-ink-3">{reveal(line.reason)}</span>}
+                      {line.reason && <span className="block text-sm text-ink-3"><Prose text={line.reason} /></span>}
                     </td>
                     <td className="hidden font-mono text-xs text-ink-3 md:table-cell">{line.sandbox?.slice(0, 8) ?? "-"}</td>
                   </tr>

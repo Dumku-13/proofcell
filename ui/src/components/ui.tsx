@@ -6,7 +6,7 @@ import {
   XCircleIcon,
   type Icon,
 } from "@phosphor-icons/react";
-import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode, useCallback, useState } from "react";
 import { ApiError } from "../api/client";
 import type { CheckOutcome, NodeStatus, SessionStatus, Severity, SeverityCounts } from "../api/types";
 import { isFinal, STATUS_LABEL } from "../lib/format";
@@ -290,6 +290,24 @@ export function Tabs<T extends string>({
   label: string;
   id: string;
 }) {
+  const [more, setMore] = useState("");
+  const watch = useCallback((strip: HTMLDivElement | null) => {
+    if (!strip) return;
+    const update = () => {
+      const left = strip.scrollLeft > 1;
+      const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+      setMore(left && right ? "both" : left ? "left" : right ? "right" : "");
+    };
+    const observer = new ResizeObserver(update);
+    // The tabs too: their counts arrive after the strip is first drawn.
+    observer.observe(strip);
+    for (const tab of strip.children) observer.observe(tab);
+    strip.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer.disconnect();
+      strip.removeEventListener("scroll", update);
+    };
+  }, []);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const at = tabs.findIndex((t) => t.id === active);
     const to =
@@ -310,7 +328,14 @@ export function Tabs<T extends string>({
     event.currentTarget.querySelector<HTMLElement>(`#${id}-tab-${next.id}`)?.focus();
   };
   return (
-    <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex max-w-full gap-1 overflow-x-auto overflow-y-hidden border-b border-line">
+    <div
+      ref={watch}
+      data-more={more}
+      role="tablist"
+      aria-label={label}
+      onKeyDown={onKeyDown}
+      className="tabstrip flex max-w-full gap-1 overflow-x-auto overflow-y-hidden border-b border-line"
+    >
       {tabs.map((tab) => (
         <button
           key={tab.id}

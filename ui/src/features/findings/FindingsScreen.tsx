@@ -39,7 +39,10 @@ export function FindingsScreen() {
     <Page wide>
       <PageHeader
         title="Findings"
-        meta={findings.data ? (filtered ? `${shown.length} of ${plural(all.length, "finding")}` : plural(all.length, "finding")) : undefined}
+        meta={
+          findings.data &&
+          `${filtered ? `${shown.length} of ` : ""}${plural(all.length, "open problem")}. Each stays here until a later run or scan proves it fixed.`
+        }
       />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div role="group" aria-label="Severity" className="flex flex-wrap gap-1">
@@ -95,7 +98,7 @@ export function FindingsScreen() {
         <ErrorNote error={findings.error} onRetry={() => void findings.refetch()} />
       ) : !shown.length ? (
         <div className="panel">
-          <Empty title={all.length ? "No finding matches these filters" : "No findings yet"}>
+          <Empty title={all.length ? "No finding matches these filters" : "No open problems"}>
             {all.length ? null : "Test an endpoint or scan a project's source. Findings from every project appear here."}
           </Empty>
         </div>

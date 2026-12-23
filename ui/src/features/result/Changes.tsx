@@ -24,7 +24,6 @@ export function Changes({ sessionId }: { sessionId: string }) {
   const added = diff.data.new;
   const groups: { title: string; means: string; findings: Finding[]; run: string; tone: string }[] = [
     { title: "New", means: "Not in the earlier run.", findings: added, run: sessionId, tone: "text-high" },
-    { title: "Still there", means: "Found in both runs.", findings: remaining, run: sessionId, tone: "text-ink" },
     {
       title: "Not verified",
       means: "Gone, but the check that found it did not pass this time, so it is not proven fixed.",
@@ -32,12 +31,13 @@ export function Changes({ sessionId }: { sessionId: string }) {
       run: before.id,
       tone: "text-medium",
     },
+    { title: "Still there", means: "Found in both runs.", findings: remaining, run: sessionId, tone: "text-ink" },
     { title: "Fixed", means: "Gone, and the check that found it passed.", findings: fixed, run: before.id, tone: "text-pass" },
   ];
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <p className="mr-auto text-sm text-ink-3">
+        <p className="mr-auto text-sm text-ink-3">
         Compared with the run of{" "}
         <Link to="/runs/$sessionId/result" params={{ sessionId: before.id }} className="link">
           {formatDateTime(before.created_at)}
@@ -46,27 +46,29 @@ export function Changes({ sessionId }: { sessionId: string }) {
       </p>
       <SyncProject id={before.project_id} />
       </div>
-      <div className="grid gap-3 lg:grid-cols-2">
-        {groups.map((group) => (
+      {groups.map((group) =>
+        group.findings.length ? (
           <Panel key={group.title} title={<span className={group.tone}>{`${group.title} (${group.findings.length})`}</span>}>
             <p className="px-3 py-1.5 text-xs text-ink-3">{group.means}</p>
-            {group.findings.length > 0 && (
-              <ul className="divide-y divide-line border-t border-line">
-                {[...group.findings].sort(bySeverity).map((f) => (
-                  <li key={f.id}>
-                    <Link to="/runs/$sessionId/result" params={{ sessionId: group.run }} search={{ finding: f.id }} className="row-link px-3 py-1.5">
-                      <SeverityTag severity={f.severity} className="text-xs" />
-                      <span className={cx("block text-sm [overflow-wrap:anywhere]", group.title === "Fixed" && "line-through decoration-ink-3")}>
-                        <Prose text={f.title} />
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <ul className="divide-y divide-line border-t border-line">
+              {[...group.findings].sort(bySeverity).map((f) => (
+                <li key={f.id}>
+                  <Link to="/runs/$sessionId/result" params={{ sessionId: group.run }} search={{ finding: f.id }} className="row-link px-3 py-1.5">
+                    <SeverityTag severity={f.severity} className="text-xs" />
+                    <span className={cx("block text-sm [overflow-wrap:anywhere]", group.title === "Fixed" && "line-through decoration-ink-3")}>
+                      <Prose text={f.title} />
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
           </Panel>
-        ))}
-      </div>
+        ) : (
+          <p key={group.title} className="panel px-3 py-1.5 text-sm text-ink-3">
+            {group.title}: none
+          </p>
+        ),
+      )}
     </div>
   );
 }
