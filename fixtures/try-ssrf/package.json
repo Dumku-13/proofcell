@@ -1,0 +1,9 @@
+{
+  "name": "try-ssrf",
+  "private": true,
+  "version": "1.0.0",
+  "description": "INTENTIONALLY VULNERABLE in /v1 routes (fetches any URL). Proofcell try-app. Never deploy.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "express": "^5.1.0" }
+}

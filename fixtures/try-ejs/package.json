@@ -1,0 +1,9 @@
+{
+  "name": "try-ejs",
+  "private": true,
+  "version": "1.0.0",
+  "description": "INTENTIONALLY VULNERABLE in /v1 routes (unescaped template output). Proofcell try-app. Never deploy.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "ejs": "^3.1.10", "express": "^5.1.0" }
+}
