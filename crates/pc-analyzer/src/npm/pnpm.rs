@@ -464,10 +464,6 @@ pub(super) fn to_package_lock(text: &str) -> Result<Converted, &'static str> {
             .map(|(_, name, _, optional)| (format!("node_modules/{name}"), *optional))
             .collect()
     };
-    eprintln!(
-        "probe queued={queued} bytes={queued_bytes} placed={}",
-        placed.len()
-    );
     let needed_to_run = reached(&placed, &roots(false), true);
     let always = reached(&placed, &roots(true), false);
     let mut packages = Map::from_iter([(String::new(), Value::from(root.clone()))]);

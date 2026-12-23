@@ -53,7 +53,8 @@ without building it: list them under `"placeholders"`. Each is created empty in 
 as mocked. A listed file the project does have is copied as it is.
 
 Lockfiles of npm (`package-lock.json`) and pnpm (`pnpm-lock.yaml`, versions 6 and 9) decide which package versions
-are installed. Installed packages are kept as Docker images for the next run, at most 3 GB, also after a project is
+are installed. If a lockfile no longer matches `package.json`, the run stops and names the packages and the command that
+brings it up to date. Installed packages are kept as Docker images for the next run, at most 3 GB, also after a project is
 removed from Proofcell.
 
 An app gets 90 seconds to start. If it does not, the run says what it was doing: listening on another port, still

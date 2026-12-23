@@ -422,7 +422,6 @@ fn archive(entries: &BTreeMap<String, Vec<u8>>, dockerfile: &str) -> Result<Vec<
     Ok(tar.into_inner()?)
 }
 
-/// The image of the installed packages, from the files it needs.
 /// How every image of ours starts. The tag `node:24-slim` moves, so the image behind it is
 /// written down: what was built on an older one is not taken for this.
 fn from_node(base_id: &str) -> [String; 2] {
@@ -432,6 +431,7 @@ fn from_node(base_id: &str) -> [String; 2] {
     ]
 }
 
+/// The image of the installed packages, from the files it needs.
 fn deps_image(files: &BTreeMap<String, Vec<u8>>, steps: &[String], base_id: &str) -> Result<Image> {
     let head = from_node(base_id);
     let body = head.iter().chain(steps).cloned().collect::<Vec<_>>();
