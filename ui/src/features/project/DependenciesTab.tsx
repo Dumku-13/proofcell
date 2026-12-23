@@ -55,11 +55,12 @@ function Report({ projectId, report }: { projectId: string; report: DependencyRe
   );
 }
 
-/** The headline never says "none found" about a package that was not looked up. */
+/** The headline never says "none found" without saying how many were not looked up. */
 function headline(report: DependencyReport, rows: PackageRow[]): { text: string; tone: string } {
-  const skipped = rows.filter((r) => r.skipped !== null).length;
-  const looked = rows.length - skipped;
-  if (rows.length && sentCount(report) === 0) return { text: "None of these packages can be checked", tone: "text-medium" };
+  // The server's own list, so an entry that matches no row still counts.
+  const skipped = report.not_checked.length;
+  const looked = sentCount(report);
+  if (rows.length && looked === 0) return { text: "None of these packages can be checked", tone: "text-medium" };
   switch (checkState(report)) {
     case "never":
       return { text: "Not checked for known vulnerabilities", tone: "text-ink" };
@@ -129,11 +130,12 @@ function Status({ projectId, report, rows }: { projectId: string; report: Depend
       <Dialog open={asking} onClose={() => setAsking(false)} title="Send the package list to api.osv.dev?">
         <p className="text-ink-2">
           Proofcell will send the names and versions of {plural(sent, "package")} from {lockfile} to api.osv.dev, a public
-          vulnerability database.
+          vulnerability database. No source code, file paths or settings are sent.
         </p>
         <p className="mt-2 text-ink-2">
-          Only packages the lockfile shows as coming from the npm registry are sent, so a private package published there is
-          included. No source code, file paths or settings are sent.
+          Only packages the lockfile shows as coming from registry.npmjs.org, or its other address registry.yarnpkg.com, are
+          included. Private packages hosted there cannot be told apart from public ones, so their names are sent too. Packages
+          from other registries, Git and folders are never sent.
         </p>
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" className="btn" onClick={() => setAsking(false)}>

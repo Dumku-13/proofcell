@@ -67,6 +67,7 @@ describe("dependency report", () => {
     expect(names({ result: "found" })).toEqual(["a"]);
     expect(advisoryLink("https://osv.dev/x")).toBe("https://osv.dev/x");
     expect(advisoryLink("javascript:alert(1)")).toBeNull();
+    for (const url of ["http://osv.dev/x", "https:osv.dev", " https://osv.dev/x", "https://"]) expect(advisoryLink(url)).toBeNull();
     expect(advisoryLink("not a url")).toBeNull();
   });
 });
