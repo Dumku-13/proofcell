@@ -166,12 +166,14 @@ fn merged(packages: Vec<Installed>) -> Vec<Installed> {
 
 /// `1.2.3`, with an optional pre-release and build.
 fn is_exact(version: &str) -> bool {
+    if version.len() > 100 {
+        return false;
+    }
     let core = version.split_once('+').map_or(version, |(core, _)| core);
     let numbers = core.split_once('-').map_or(core, |(numbers, _)| numbers);
-    version.len() <= 100
-        && version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+    version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
         && numbers.split('.').count() == 3
         && numbers
             .split('.')
@@ -754,6 +756,29 @@ mod tests {
                 "1 of its entries cannot be read".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn a_crafted_lockfile_is_listed_quickly() {
+        // A version of many megabytes on the package around 200,000 bundled ones.
+        let mut lock =
+            String::from(r#"{"lockfileVersion":3,"packages":{"node_modules/p":{"version":" "#);
+        lock.push_str(&"1".repeat(9 * 1024 * 1024));
+        lock.push_str(r#""}"#);
+        for n in 0..200_000 {
+            lock.push_str(&format!(
+                r#","node_modules/p/node_modules/{n}":{{"inBundle":true}}"#
+            ));
+        }
+        lock.push_str("}}");
+        assert!((lock.len() as u64) < super::super::MAX_LOCKFILE_BYTES);
+        let dir = project(&[("package-lock.json", &lock)]);
+        let started = std::time::Instant::now();
+        let found = inventory(dir.path()).unwrap();
+        let took = started.elapsed();
+        println!("a {} byte lockfile was listed in {took:?}", lock.len());
+        assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+        assert_eq!(found.packages.len(), 200_001);
     }
 
     #[test]
