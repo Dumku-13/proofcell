@@ -277,6 +277,9 @@ export function NodeStatusTag({ status }: { status: NodeStatus }) {
 export type TabItem<T extends string> = { id: T; label: string; count?: number | undefined };
 
 /** WAI-ARIA tabs: arrows move between them. The panel is `role="tabpanel"`. */
+/** Width of the fade in the stylesheet (2.5rem). */
+const FADE = 40;
+
 export function Tabs<T extends string>({
   tabs,
   active,
@@ -298,7 +301,21 @@ export function Tabs<T extends string>({
       const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
       setMore(left && right ? "both" : left ? "left" : right ? "right" : "");
     };
-    const observer = new ResizeObserver(update);
+    // The open tab stays clear of the fade, including after a reload on a narrow screen.
+    const reveal = () => {
+      const tab = strip.querySelector(`#${id}-tab-${active}`);
+      if (!tab) return;
+      const box = strip.getBoundingClientRect();
+      const at = tab.getBoundingClientRect();
+      const past = at.right + FADE - box.right;
+      const before = box.left + FADE - at.left;
+      if (past > 0) strip.scrollLeft += past;
+      else if (before > 0) strip.scrollLeft -= before;
+    };
+    const observer = new ResizeObserver(() => {
+      reveal();
+      update();
+    });
     // The tabs too: their counts arrive after the strip is first drawn.
     observer.observe(strip);
     for (const tab of strip.children) observer.observe(tab);
@@ -307,7 +324,7 @@ export function Tabs<T extends string>({
       observer.disconnect();
       strip.removeEventListener("scroll", update);
     };
-  }, []);
+  }, [id, active]);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const at = tabs.findIndex((t) => t.id === active);
     const to =
@@ -334,7 +351,7 @@ export function Tabs<T extends string>({
       role="tablist"
       aria-label={label}
       onKeyDown={onKeyDown}
-      className="tabstrip flex max-w-full gap-1 overflow-x-auto overflow-y-hidden border-b border-line"
+      className="tabstrip flex max-w-full gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--color-line)]"
     >
       {tabs.map((tab) => (
         <button
@@ -347,7 +364,7 @@ export function Tabs<T extends string>({
           tabIndex={tab.id === active ? 0 : -1}
           onClick={() => onChange(tab.id)}
           className={cx(
-            "-mb-px flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium focus-visible:-outline-offset-2",
+            "flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium focus-visible:-outline-offset-2",
             tab.id === active ? "border-ink text-ink" : "border-transparent text-ink-3 hover:text-ink",
           )}
         >
