@@ -236,6 +236,11 @@ impl<'a> Runner<'a> {
     /// Records that a payload in this input was sent and what became of it. An input counts
     /// as examined only if the app dealt with every payload.
     pub fn probed(&mut self, input: String, reply: &Reply) {
+        let headers = &reply.request.headers;
+        if headers.values().any(|v| v.contains(char::is_control)) {
+            // HTTP cannot carry this value, so an attacker could not send it either.
+            return;
+        }
         let silent = reply.response.is_none() || reply.status() == 429;
         if silent {
             self.inconclusive(format!("a payload in {input} got no answer from the app"));

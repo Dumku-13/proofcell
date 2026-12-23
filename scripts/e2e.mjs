@@ -28,7 +28,7 @@ async function test(api, project, endpoint) {
   console.log(
     `${name.padEnd(46)} ${session.status.padEnd(9)} ${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s ` +
       `req ${String(result.request_count).padStart(3)}  pass ${count("passed")} fail ${count("failed")} inconclusive ${count("inconclusive")} skipped ${count("skipped")}  ` +
-      (process.env.VERBOSE ? `[${result.checks.filter((c) => c.outcome === "inconclusive").map((c) => c.rule_id)}] ` : "") +
+      (process.env.VERBOSE ? `[${result.checks.filter((c) => c.outcome === "inconclusive").map((c) => `${c.rule_id}: ${c.note}`).join(" | ")}] ` : "") +
       (real.map((f) => `${f.rule_id}:${f.severity}`).join(", ") || "-"),
   );
   return real;
