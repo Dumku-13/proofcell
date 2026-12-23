@@ -1440,6 +1440,149 @@ async fn a_pnpm_lockfile_decides_the_versions_that_are_installed() {
     assert_eq!(body, r#"{"express":"4.18.2","minute":60000}"#);
 }
 
+/// Why an app that never opens its port was given up on, when given `seconds` to do it.
+async fn start_failure(server: &str, seconds: u64) -> String {
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5.1.0"}}"#),
+        ("server.js", server),
+    ]);
+    let id = new_id();
+    let _cleanup = Cleanup(id.clone());
+    let limits = Limits {
+        startup: Duration::from_secs(seconds),
+        ..Limits::default()
+    };
+    let sink = Arc::new(MemorySink::default());
+    let spec = spec(&id, dir.path(), "GET /x");
+    let error = Sandbox::start_with_limits(spec, guard(), sink, limits)
+        .await
+        .err()
+        .expect("must fail");
+    assert_eq!(labelled(&id).await, Vec::<String>::new());
+    format!("{error:#}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn an_app_that_never_opens_its_port_is_said_to_be_waiting_working_or_elsewhere() {
+    let _shared = EVERYONE.read().await;
+    const APP: &str =
+        "const app = require('express')();\napp.get('/x', (req, res) => res.end());\n";
+    let waiting = start_failure(&format!("{APP}setInterval(() => {{}}, 1000);"), 8).await;
+    assert!(waiting.contains("still running after 8 s"), "{waiting}");
+    assert!(waiting.contains("It was doing nothing"), "{waiting}");
+    let working = start_failure(
+        &format!("{APP}setTimeout(() => {{ for (;;) {{}} }}, 100);"),
+        8,
+    )
+    .await;
+    assert!(working.contains("It was still working"), "{working}");
+    let elsewhere = format!("{APP}require('net').createServer().listen(8443, '0.0.0.0');");
+    let elsewhere = start_failure(&elsewhere, 8).await;
+    assert!(
+        elsewhere.contains("listens on port 8443 instead"),
+        "{elsewhere}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn an_app_that_is_slow_to_start_is_waited_for() {
+    let _shared = EVERYONE.read().await;
+    // Listens after 45 seconds.
+    let run = start(&fixture("try-slow-start"), "GET /v1/item/:id").await;
+    assert_eq!(get(&run.sandbox, "/v1/item/7").await.status, 200);
+    let log = format!("{:?}", run.sink.events());
+    assert!(log.contains("waiting up to 90 s"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn the_kill_switch_ends_the_wait_for_an_app() {
+    let _shared = EVERYONE.read().await;
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5.1.0"}}"#),
+        (
+            "server.js",
+            "const app = require('express')();\napp.get('/x', (req, res) => res.end());\n\
+             console.log('waiting-4711');\nsetInterval(() => {}, 1000);",
+        ),
+    ]);
+    let id = new_id();
+    let _cleanup = Cleanup(id.clone());
+    let sink = Arc::new(MemorySink::default());
+    let guard = guard();
+    let spec = spec(&id, dir.path(), "GET /x");
+    let starting = tokio::spawn(Sandbox::start(spec, guard.clone(), sink.clone()));
+    while !format!("{:?}", sink.events()).contains("waiting-4711") {
+        assert!(!starting.is_finished(), "it ended before the app ran");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let killed = std::time::Instant::now();
+    guard.engage_kill_switch();
+    let error = starting.await.unwrap().err().expect("must fail");
+    assert!(
+        killed.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        killed.elapsed()
+    );
+    assert!(format!("{error:#}").contains("kill switch"), "{error:#}");
+    assert_eq!(labelled(&id).await, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn made_up_environment_values_are_named() {
+    let _shared = EVERYONE.read().await;
+    // Reads two variables the user sets nowhere, and one that proofcell.json sets.
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5.1.0"}}"#),
+        ("proofcell.json", r#"{"env":{"REGION":"here"}}"#),
+        (
+            "server.js",
+            "const app = require('express')();\n\
+             const { API_BASE_URL, API_TOKEN, REGION } = process.env;\n\
+             app.get('/x', (req, res) => res.json({ host: new URL(API_BASE_URL).host }));\n\
+             if (!API_TOKEN || !REGION) process.exit(1);\n\
+             app.listen(3000);",
+        ),
+    ]);
+    let run = start(dir.path(), "GET /x").await;
+    assert_eq!(get(&run.sandbox, "/x").await.status, 200);
+    let log = format!("{:?}", run.sink.events());
+    assert!(
+        log.contains("made-up values for API_BASE_URL, API_TOKEN."),
+        "{log}"
+    );
+    // Listed with the stand-ins, too.
+    assert!(log.contains("environment: made-up values"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn an_app_that_stops_at_start_is_told_which_values_were_made_up() {
+    let _shared = EVERYONE.read().await;
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5.1.0"}}"#),
+        (
+            "server.js",
+            "const app = require('express')();\napp.get('/x', (req, res) => res.end());\n\
+             if (!/^sk_/.test(process.env.PAYMENT_KEY)) throw new Error('bad key');\n\
+             app.listen(3000);",
+        ),
+    ]);
+    let id = new_id();
+    let _cleanup = Cleanup(id.clone());
+    let sink = Arc::new(MemorySink::default());
+    let error = Sandbox::start(spec(&id, dir.path(), "GET /x"), guard(), sink)
+        .await
+        .err()
+        .expect("must fail");
+    let error = format!("{error:#}");
+    assert!(error.contains("bad key"), "{error}");
+    assert!(error.contains("made-up values for PAYMENT_KEY."), "{error}");
+}
+
 /// Every database container of a running sandbox is read-only outside its tmpfs mounts.
 async fn assert_services_cannot_fill_the_disk(run: &str, roles: &[&str]) {
     for role in roles {

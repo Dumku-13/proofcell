@@ -19,7 +19,7 @@ use docker::{ContainerSpec, NODE_IMAGE, Owner};
 use gateway::{Gateway, lock};
 use image::ImageOwner;
 use pc_core::{
-    BuildPlan, Callback, Canary, CanaryKind, EventKind, EventSink, Guard, HttpRequest,
+    BuildPlan, Callback, Canary, CanaryKind, EventKind, EventSink, Guard, GuardError, HttpRequest,
     HttpResponse, ProjectConfig, SandboxContainer, SandboxInfo, SandboxState, Target, TargetError,
 };
 use serde_json::json;
@@ -86,7 +86,7 @@ impl Default for Limits {
             cpus: 1.0,
             pids: 128,
             lifetime: Duration::from_secs(15 * 60),
-            startup: Duration::from_secs(30),
+            startup: Duration::from_secs(90),
         }
     }
 }
@@ -336,11 +336,19 @@ async fn launch(
     let scripted = context.scripted.clone();
     let placeholders = context.placeholders.iter();
     let placeholders = placeholders.map(|path| format!("{path}: {}", pc_analyzer::PLACEHOLDER));
+    let made_up = made_up(spec);
+    let values = made_up.as_deref().map(|names| {
+        format!("environment: made-up values for {names}. Set real-looking ones under \"env\" in proofcell.json if the app checks their form")
+    });
+    if let Some(line) = &values {
+        sink.log("system", line);
+    }
     info.mocked = pc_analyzer::STAND_INS
         .iter()
         .filter(|(name, _)| context.stand_ins.contains(name))
         .map(|(name, why)| format!("{name}: {why}"))
         .chain(placeholders)
+        .chain(values)
         .collect();
     image::build(&docker, context, images, guard, sink.as_ref()).await?;
     for service in &spec.plan.services {
@@ -425,6 +433,7 @@ async fn launch(
             &name,
             (definition.role, definition.port),
             definition.startup,
+            (guard, sink.as_ref()),
         )
         .await?;
         containers.push(container(&name, definition.role, definition.image));
@@ -506,10 +515,19 @@ async fn launch(
     docker::start(&docker, &app).await?;
     let born = Instant::now();
     let watch = Watch::start(docker.clone(), app.clone(), sink.clone());
-    if let Err(error) = wait_for(&docker, &gateway, &app, ("app", port), limits.startup).await {
+    let waited = wait_for(
+        &docker,
+        &gateway,
+        &app,
+        ("app", port),
+        limits.startup,
+        (guard, sink.as_ref()),
+    )
+    .await;
+    if let Err(error) = waited {
         let said = docker::last_log_lines(&docker, &app, 200).await;
         let said = format!("{said}\n{error:#}");
-        return Err(match image::blocked_script(&said, &scripted) {
+        let error = match image::blocked_script(&said, &scripted) {
             Some(name) => anyhow!(
                 "the app cannot start without {name}, which needs an install script. Install \
                  scripts are never run (one would run the package's code with network access \
@@ -520,6 +538,14 @@ async fn launch(
                 missing if missing.is_empty() => error,
                 missing => anyhow!("{error:#}\n\n{}", about_missing(&missing)),
             },
+        };
+        return Err(match &made_up {
+            // Said last: a value of the wrong form is a common reason not to start.
+            Some(names) => anyhow!(
+                "{error:#}\n\nThe app was given made-up values for {names}. If it checks their \
+                 form, set them under \"env\" in proofcell.json."
+            ),
+            None => error,
         });
     }
     docker::write_file(&docker, &app, FILE_CANARY_PATH, &file_canary).await?;
@@ -565,7 +591,9 @@ async fn launch(
             file_canary: file_canary.clone(),
             born,
             lifetime: limits.lifetime,
-            startup: limits.startup,
+            // It started once, so a restart that takes much longer is stuck.
+            startup: (born.elapsed() * 2)
+                .clamp(RESTART_AT_LEAST.min(limits.startup), limits.startup),
             unanswered: AtomicBool::new(false),
             incomplete: AtomicBool::new(false),
             restarts: tokio::sync::Mutex::new(0),
@@ -583,6 +611,30 @@ async fn launch(
             },
         ],
     })
+}
+
+/// The names of the variables the app reads that neither the user nor a service of the
+/// sandbox gives a value, so one was made up.
+fn made_up(spec: &SandboxSpec) -> Option<String> {
+    const SHOWN: usize = 20;
+    let given = |name: &str| {
+        let services = &spec.plan.services;
+        name == "PORT"
+            || spec.config.env.contains_key(name)
+            || services.iter().any(|s| s.env == name)
+    };
+    let names: Vec<&str> = spec
+        .plan
+        .env
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !given(name))
+        .collect();
+    let more = match names.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    (!names.is_empty()).then(|| format!("{}{more}", names[..names.len().min(SHOWN)].join(", ")))
 }
 
 /// What to do about files the app did not find when it started.
@@ -609,18 +661,30 @@ fn container(name: &str, role: &str, image: &str) -> SandboxContainer {
     }
 }
 
-/// Waits until `host:port` accepts connections inside the sandbox, or says why not.
+/// How long a start takes before it is worth saying that it is being waited for.
+const SLOW_START: Duration = Duration::from_secs(20);
+/// A restart is given at least this long, however quick the first start was.
+const RESTART_AT_LEAST: Duration = Duration::from_secs(30);
+
+/// Waits until `host:port` accepts connections inside the sandbox, or says why not. A
+/// process that is still running is given until `limit`: that it is slow and that it is
+/// stuck look the same until it is done.
 async fn wait_for(
     docker: &Docker,
     gateway: &Gateway,
     container: &str,
     (host, port): (&str, u16),
     limit: Duration,
+    (guard, sink): (&Guard, &dyn EventSink),
 ) -> Result<()> {
     let started = Instant::now();
+    let mut said_slow = false;
     loop {
         if gateway.probe(host, port).await {
             return Ok(());
+        }
+        if guard.is_killed() {
+            return Err(GuardError::Killed.into());
         }
         if let Some(code) = docker::exit_code(docker, container).await {
             bail!(
@@ -629,14 +693,97 @@ async fn wait_for(
             );
         }
         if started.elapsed() > limit {
+            let doing = doing(docker, container).await;
             bail!(
-                "{host} did not listen on port {port} within {} s:\n{}",
+                "{host} was still running after {} s and had not opened port {port}. {}\n{}",
                 limit.as_secs(),
+                doing.explain(port),
                 docker::last_log_lines(docker, container, 25).await
+            );
+        }
+        if !said_slow && started.elapsed() > SLOW_START && limit > SLOW_START {
+            said_slow = true;
+            sink.log(
+                "system",
+                &format!(
+                    "{host} is still running but has not opened port {port}; waiting up to {} s",
+                    limit.as_secs()
+                ),
             );
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// What a process that did not open its port was doing instead.
+#[derive(Debug, Default, PartialEq)]
+struct Doing {
+    /// Ports it listens on.
+    ports: Vec<u16>,
+    /// Processor time it used in one second, if that could be read.
+    busy: Option<Duration>,
+}
+
+impl Doing {
+    /// Reads two lines of `cpu.stat`, a second apart, then `/proc/net/tcp` and `tcp6`.
+    fn read(output: &str) -> Self {
+        let mut used = output
+            .lines()
+            .filter_map(|l| l.strip_prefix("usage_usec ")?.trim().parse::<u64>().ok());
+        let busy = used
+            .next()
+            .zip(used.next())
+            .map(|(before, after)| Duration::from_micros(after.saturating_sub(before)));
+        let mut ports: Vec<u16> = output
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace().skip(1);
+                let (address, port) = fields.next()?.split_once(':')?;
+                let listening = fields.nth(1) == Some("0A");
+                // Docker's own name server, which every container has.
+                (listening && address != "0B00007F")
+                    .then(|| u16::from_str_radix(port, 16).ok())
+                    .flatten()
+            })
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports.truncate(8);
+        Self { ports, busy }
+    }
+
+    fn explain(&self, wanted: u16) -> String {
+        let others: Vec<String> = self
+            .ports
+            .iter()
+            .filter(|&&p| p != wanted)
+            .map(u16::to_string)
+            .collect();
+        if let Some(first) = self.ports.iter().find(|&&p| p != wanted) {
+            format!(
+                "It listens on port {} instead: if that is the app, set \"port\": {first} in \
+                 proofcell.json.",
+                others.join(", ")
+            )
+        } else if self.busy.is_some_and(|b| b > Duration::from_millis(200)) {
+            "It was still working, so it may only be slow to start. Its last lines:".to_owned()
+        } else if self.busy.is_some() {
+            "It was doing nothing, waiting for something: a timer, a service that is not \
+             there, or a connection out, which the sandbox does not have. Its last lines:"
+                .to_owned()
+        } else {
+            "Its last lines:".to_owned()
+        }
+    }
+}
+
+async fn doing(docker: &Docker, container: &str) -> Doing {
+    let stat = "grep usage_usec /sys/fs/cgroup/cpu.stat";
+    let script = format!("{stat}; sleep 1; {stat}; cat /proc/net/tcp /proc/net/tcp6");
+    let command = ["sh", "-c", &script];
+    let output = docker::output(docker, container, &command);
+    let output = tokio::time::timeout(Duration::from_secs(10), output).await;
+    Doing::read(&output.ok().and_then(Result::ok).unwrap_or_default())
 }
 
 /// Removes every container and network labelled with this id, however far `start` got.
@@ -685,6 +832,28 @@ pub async fn cleanup_orphans(instance: &str) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_stuck_app_was_doing_is_read_from_the_container() {
+        let tcp = "  sl  local_address rem_address   st
+   0: 0B00007F:8A2F 00000000:0000 0A 00000000:00000000
+   1: 00000000:20FB 00000000:0000 0A 00000000:00000000
+   2: 0100007F:0BB8 0100007F:D2F0 01 00000000:00000000
+   0: 00000000000000000000000000000000:20FB 00000000000000000000000000000000:0000 0A";
+        let idle = Doing::read(&format!("usage_usec 1000\nusage_usec 1500\n{tcp}"));
+        // Not the name server, not the connection, and the same port once.
+        assert_eq!(idle.ports, [8443]);
+        assert!(
+            idle.explain(3000)
+                .starts_with("It listens on port 8443 instead")
+        );
+        assert!(idle.explain(3000).contains("\"port\": 8443"));
+        assert!(idle.explain(8443).starts_with("It was doing nothing"));
+        let working = Doing::read("usage_usec 1000\nusage_usec 901000\n");
+        assert!(working.explain(3000).starts_with("It was still working"));
+        // Nothing could be read: nothing is claimed.
+        assert_eq!(Doing::read("").explain(3000), "Its last lines:");
+    }
 
     #[test]
     fn ids_that_could_escape_names_or_filters_are_refused() {
