@@ -30,8 +30,8 @@ function NoLockfile({ unreadable }: { unreadable: [string, string] | undefined }
         </Empty>
       ) : (
         <Empty title="No lockfile, so nothing can be checked">
-          The installed versions are read from package-lock.json or yarn.lock, and this copy has neither. Other lockfiles, pnpm's
-          included, are not supported yet. Add one of the two to your project, then use Copy again.
+          The installed versions are read from package-lock.json, npm-shrinkwrap.json, yarn.lock or pnpm-lock.yaml, and this
+          copy has none of them. Add one to your project, then use Copy again.
         </Empty>
       )}
     </div>
