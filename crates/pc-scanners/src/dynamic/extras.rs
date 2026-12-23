@@ -5,7 +5,7 @@
 
 use super::injection::probe;
 use super::request::Baseline;
-use super::runner::{Draft, Meta, Reply, Runner, Stop};
+use super::runner::{Channel, Draft, Meta, Runner, Stop};
 use pc_core::{Confidence, Severity, Suite};
 use uuid::Uuid;
 
@@ -51,37 +51,44 @@ fn token() -> String {
     Uuid::new_v4().simple().to_string()[..12].to_owned()
 }
 
+/// A number only a shell that actually evaluates `$(( ))` arithmetic could
+/// produce: the literal expression sent names two operands, never their
+/// product, so no amount of reflecting the raw input back can print it.
+/// This needs no reflection-detection heuristics at all, unlike a fixed
+/// marker string, which a handler that merely echoes its input back (an
+/// error message naming an unknown file, say) would contain too.
+fn computed_product() -> (u32, u32, u64) {
+    let bits = Uuid::new_v4().as_u128();
+    let a = 10_000 + (bits % 9_000) as u32;
+    let b = 20_000 + ((bits >> 32) % 9_000) as u32;
+    (a, b, u64::from(a) * u64::from(b))
+}
+
 async fn command_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
-    let marker = format!("pcout{}", token());
+    let (a, b, product) = computed_product();
+    let proof = product.to_string();
     let value = base.spec.value(&base.inputs[0]);
+    let expr = format!("$(({a}*{b}))");
     let payloads = [
-        format!("{value}; echo {marker}"),
-        format!("{value} && echo {marker}"),
-        format!("{value} | echo {marker}"),
-        format!("{value}\necho {marker}"),
-        format!("{value}`echo {marker}`"),
-        format!("{value}$(echo {marker})"),
+        format!("{value}; echo {expr}"),
+        format!("{value} && echo {expr}"),
+        format!("{value} | echo {expr}"),
+        format!("{value}\necho {expr}"),
+        format!("{value}`echo {expr}`"),
+        format!("{value}$(echo {expr})"),
     ];
-    // What the shell command itself looks like, as typed. A handler that
-    // just echoes its input back (an error message naming an unknown file,
-    // say) still contains this exact text, since neither "echo" nor the
-    // marker has a character that HTML- or shell-escaping would touch.
-    // Real execution runs the command instead of printing it, so only the
-    // marker comes out, never still attached to the word "echo".
-    let command = format!("echo {marker}");
     for input in &base.inputs {
         for payload in &payloads {
             let reply = probe(r, base, base.spec.with(input, payload.clone())).await?;
-            let has_marker_alone = |text: &str| text.contains(&marker) && !text.contains(&command);
-            let seen_body = has_marker_alone(reply.body());
-            let seen_logs = reply.logs.iter().any(|l| has_marker_alone(l));
+            let seen_body = reply.body().contains(&proof);
+            let seen_logs = reply.logs.iter().any(|l| l.contains(&proof));
             if !seen_body && !seen_logs {
                 continue;
             }
             // Repeat before believing it: the marker must not be a coincidence.
             let again = probe(r, base, base.spec.with(input, payload.clone())).await?;
-            let again_body = has_marker_alone(again.body());
-            let again_logs = again.logs.iter().any(|l| has_marker_alone(l));
+            let again_body = again.body().contains(&proof);
+            let again_logs = again.logs.iter().any(|l| l.contains(&proof));
             if !again_body && !again_logs {
                 continue;
             }
@@ -99,14 +106,14 @@ async fn command_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), St
                 param: Some(input.name.clone()),
                 key: vec!["cmdi".into(), input.key()],
                 description: format!(
-                    "The `{}` value is run as part of a shell command: a value that only appends `echo {marker}` made that exact text appear in {channel}, twice.",
+                    "The `{}` value is run as part of a shell command: a value that only appends `echo $(({a}*{b}))` made the computed product {proof} appear in {channel}, twice. The literal expression was never sent, so only a shell that evaluated it could have produced that number.",
                     input.name
                 ),
                 recommendation: "Run the program directly with an argument list (`execFile`), never through a shell, and validate the value against an allow-list first.".into(),
                 request: reply.request.clone(),
                 response: reply.response.clone(),
-                note: Some(format!("marker seen in {channel}, repeated")),
-                highlights: vec![marker.clone()],
+                note: Some(format!("computed result seen in {channel}, repeated")),
+                highlights: vec![proof.clone()],
             });
             return Ok(());
         }
@@ -156,7 +163,7 @@ async fn path_traversal(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
                 });
                 // This is what the canary suite would otherwise also flag as
                 // an unexplained leak of the same value; one finding for it.
-                r.account_for_canary(&canary.value);
+                r.account_for_canary(&canary.value, Channel::Response);
                 return Ok(());
             }
         }

@@ -3,6 +3,7 @@
 //! response, log line and callback comes in, so this only has to turn what
 //! it found into findings, once, at the end.
 
+use super::request::Baseline;
 use super::runner::{Channel, Draft, Meta, Runner, Stop};
 use pc_core::{CanaryKind, Confidence, Severity, Suite};
 
@@ -12,19 +13,36 @@ const META: Meta = Meta {
     suite: Suite::Canary,
 };
 
-pub(crate) async fn run(r: &mut Runner<'_>) -> Result<(), Stop> {
+pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
     r.begin(META);
     if r.canaries.is_empty() {
         r.inconclusive("the sandbox planted no canaries for this run to watch");
         return r.finish(Ok(()));
     }
-    r.mark_exercised();
+    // A leak found below still fails the check regardless of this: a leak
+    // is a leak whether or not the baseline happened to succeed. This only
+    // changes what "nothing was found" means -- inconclusive, not passed,
+    // when there was never a good baseline (or any real answer at all) to
+    // say that nothing leaked.
+    if let Some(reason) = base.unusable() {
+        r.inconclusive(reason);
+    } else if !r.answered_any() {
+        r.inconclusive(
+            "every request in this session was turned away, so nothing could have been observed",
+        );
+    } else {
+        r.mark_exercised();
+    }
+    let mut already_explained = 0;
     for leak in r.leaks.clone() {
-        if r.canary_is_accounted_for(&leak.canary.value) {
+        if r.canary_is_accounted_for(&leak.canary.value, leak.channel) {
             // A more specific check (path traversal, say) already reported
-            // this exact value showing up, with better evidence and a more
-            // useful fix. Reporting it again here would be the same root
-            // cause under a second rule id.
+            // this exact value showing up on this exact channel, with
+            // better evidence and a more useful fix. Reporting it again
+            // here would be the same root cause under a second rule id --
+            // but the same value leaking through a *different* channel is
+            // still new information and is still reported below.
+            already_explained += 1;
             continue;
         }
         let (what, cwe) = match leak.canary.kind {
@@ -58,6 +76,11 @@ pub(crate) async fn run(r: &mut Runner<'_>) -> Result<(), Stop> {
             note: Some(format!("seen in {channel}")),
             highlights: vec![leak.canary.value],
         });
+    }
+    if already_explained > 0 {
+        r.note(format!(
+            "{already_explained} leak(s) seen are already reported by a more specific finding"
+        ));
     }
     r.finish(Ok(()))
 }
