@@ -61,6 +61,14 @@ pub(crate) struct Outline {
     pub opaque: bool,
     /// Statements that do something when the module is loaded.
     pub load: Vec<Range>,
+    /// Modules loaded along with this one, so that what they do at load happens too.
+    pub imports: Vec<String>,
+    /// Statements with a function that registers this file's code into another module.
+    pub registers: Vec<Range>,
+    /// Written with `import` or `export`.
+    pub esm: bool,
+    /// `module.exports` is given a value other than an object written there.
+    assigned: bool,
     /// For each top-level variable, the statements that may put code into it.
     pub writers: HashMap<String, Vec<Range>>,
 }
@@ -127,6 +135,7 @@ impl Outline {
     /// The value of `module.exports = value` or `export = value`.
     fn single(&mut self, file: &SourceFile, value: Node<'_>) {
         let value = unwrap_expr(value);
+        self.assigned |= value.kind() != "object";
         if let Some(spec) = required(file, value) {
             self.stars.push(spec);
         } else if value.kind() == "identifier" {
@@ -317,10 +326,27 @@ impl Outline {
             self.opaque = true;
             return;
         }
-        let Some(assignment) = parent.parent().filter(|p| is_left(parent, *p)) else {
+        let mut chain = parent;
+        while let Some(outer) = chain.parent().filter(|p| {
+            matches!(p.kind(), "member_expression" | "subscript_expression")
+                && field(*p, "object") == Some(chain)
+        }) {
+            chain = outer;
+        }
+        let Some(assignment) = chain.parent().filter(|p| is_left(chain, *p)) else {
             // Reading one export: followed where it happens.
             return;
         };
+        if chain != parent {
+            match field(parent, "property") {
+                Some(name) if at_top_level(assignment) => {
+                    let name = file.text(name).to_owned();
+                    self.provide(name, Provider::Code(range(assignment)));
+                }
+                _ => self.opaque = true,
+            }
+            return;
+        }
         let name = field(parent, "property").map(|p| file.text(p).to_owned());
         match (name, field(assignment, "right")) {
             (Some(name), Some(value)) if at_top_level(assignment) => {
@@ -463,9 +489,15 @@ fn writes(
             let (Some(left), Some(right)) = (field(node, "left"), field(node, "right")) else {
                 return;
             };
-            let name = root_name(file, left);
-            if variables.contains(name) && carries(right) {
-                note(name);
+            let written = if matches!(left.kind(), "object_pattern" | "array_pattern") {
+                pattern_names(left).into_iter().map(|n| file.text(n)).collect()
+            } else {
+                vec![root_name(file, left)]
+            };
+            for name in written {
+                if variables.contains(name) && carries(right) {
+                    note(name);
+                }
             }
         }
         "call_expression" => {
@@ -497,27 +529,100 @@ fn writes(
     });
 }
 
-/// The top-level variables that are not simply functions or other modules.
+/// What the file declares at its top that could be given something to keep.
 fn variables(file: &SourceFile, statements: &[Node<'_>]) -> HashSet<String> {
     let mut names = HashSet::new();
     for statement in statements {
         let declaration = field(*statement, "declaration").unwrap_or(*statement);
-        if !matches!(
-            declaration.kind(),
-            "lexical_declaration" | "variable_declaration"
-        ) {
-            continue;
-        }
-        for one in named(declaration) {
-            let value = field(one, "value");
-            let skip = value.is_some_and(|v| is_definition(v) || loaded(file, v).is_some());
-            if let Some(pattern) = field(one, "name").filter(|_| !skip) {
-                let bound = pattern_names(pattern).into_iter();
-                names.extend(bound.map(|n| file.text(n).to_owned()));
+        match declaration.kind() {
+            "lexical_declaration" | "variable_declaration" => {
+                for one in named(declaration) {
+                    let value = field(one, "value");
+                    let skip = value.is_some_and(|v| loaded(file, v).is_some());
+                    if let Some(pattern) = field(one, "name").filter(|_| !skip) {
+                        let bound = pattern_names(pattern).into_iter();
+                        names.extend(bound.map(|n| file.text(n).to_owned()));
+                    }
+                }
             }
+            "function_declaration" | "class_declaration" => {
+                if let Some(name) = field(declaration, "name") {
+                    names.insert(file.text(name).to_owned());
+                }
+            }
+            _ => {}
         }
     }
     names
+}
+
+/// Method names that hand something over to be kept.
+fn registering(name: &str) -> bool {
+    matches!(
+        name,
+        "use" | "on" | "once" | "hook" | "define" | "provide" | "extend" | "mixin" | "plugin"
+            | "decorate" | "handle" | "intercept" | "subscribe"
+    ) || ["register", "add", "set", "serialize", "deserialize", "before", "after"]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
+/// Whether something in `statement` gives this file's code to another module.
+fn registers(
+    file: &SourceFile,
+    bindings: &Bindings,
+    statement: Node<'_>,
+    imported: &HashSet<&str>,
+    budget: &mut usize,
+) -> bool {
+    let mut stack = vec![statement];
+    while let Some(node) = stack.pop() {
+        stack.extend(named(node));
+        if node.kind() != "call_expression" {
+            continue;
+        }
+        let (Some(callee), Some(arguments)) = (field(node, "function"), field(node, "arguments"))
+        else {
+            continue;
+        };
+        let method = field(callee, "property").unwrap_or(callee);
+        if registering(file.text(method))
+            && imported.contains(root_name(file, callee))
+            && carries_code(file, bindings, arguments, 2, budget)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The modules loaded as soon as `statement` runs, which is when the file is.
+fn loads(file: &SourceFile, statement: Node<'_>, found: &mut Vec<String>) {
+    if matches!(statement.kind(), "import_statement" | "export_statement") {
+        if is_type_only(statement) {
+            return;
+        }
+        let source = field(statement, "source").or_else(|| {
+            named(statement)
+                .into_iter()
+                .find(|c| c.kind() == "import_require_clause")
+                .and_then(|c| named(c).last().copied())
+        });
+        if let Some(spec) = source.and_then(|s| pc_js::string_value(file, s)) {
+            found.push(spec);
+            return;
+        }
+    }
+    let mut stack = vec![statement];
+    while let Some(node) = stack.pop() {
+        if let Some(spec) = required(file, node) {
+            found.push(spec);
+        }
+        // What a function loads, it loads when it is called.
+        if !is_function_kind(node.kind()) {
+            stack.extend(named(node));
+        }
+    }
 }
 
 pub(crate) fn outline(file: &SourceFile, bindings: &Bindings, nodes: &[Node<'_>]) -> Outline {
@@ -525,11 +630,21 @@ pub(crate) fn outline(file: &SourceFile, bindings: &Bindings, nodes: &[Node<'_>]
     let mut budget = MAX_STORED;
     let statements = named(file.root());
     let variables = variables(file, &statements);
+    let imported: HashSet<&str> = bindings
+        .iter()
+        .filter(|(_, list)| list.iter().any(|(_, b)| matches!(b, Bound::Import(..))))
+        .map(|(name, _)| name.as_str())
+        .collect();
     for statement in &statements {
+        loads(file, *statement, &mut outline.imports);
+        outline.esm |= matches!(statement.kind(), "import_statement" | "export_statement");
         match statement.kind() {
             "import_statement" => continue,
             "export_statement" => outline.export(file, *statement),
             _ => {}
+        }
+        if registers(file, bindings, *statement, &imported, &mut budget) {
+            outline.registers.push(range(*statement));
         }
         // Assigning an export does nothing by itself; working out its value may.
         if has_effect(file, exported_value(file, *statement).unwrap_or(*statement)) {
@@ -539,5 +654,7 @@ pub(crate) fn outline(file: &SourceFile, bindings: &Bindings, nodes: &[Node<'_>]
         writes(file, bindings, *statement, &variables, writers, &mut budget);
     }
     outline.commonjs(file, nodes);
+    // What is assigned as a whole replaces, or is replaced by, what is added by name.
+    outline.opaque |= outline.assigned && outline.names.keys().any(|n| n != "default");
     outline
 }

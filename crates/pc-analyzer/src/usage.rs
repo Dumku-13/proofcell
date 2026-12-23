@@ -42,9 +42,14 @@ enum Work {
     File(String),
     /// What one export of a file needs.
     Export(String, String),
+    /// What happens because a file is loaded.
+    Load(usize),
 }
 
 struct Walker<'a> {
+    /// Follow imports by the name that is used. Without this every file that is reached
+    /// counts whole: less exact, but it misses less.
+    by_name: bool,
     root: &'a Path,
     analysis: &'a Analysis,
     function_files: BTreeSet<usize>,
@@ -56,7 +61,7 @@ struct Walker<'a> {
     queued: HashSet<String>,
     exported: HashSet<(String, String)>,
     opened: BTreeSet<usize>,
-    /// Files whose load-time code has been queued.
+    /// Files whose loading has been followed.
     ran: HashSet<usize>,
     visits: usize,
     usage: Usage,
@@ -136,6 +141,9 @@ impl Walker<'_> {
                     .is_some_and(|id| self.function_files.contains(&id));
                 if registration && holds_a_function {
                     return;
+                }
+                if !self.by_name {
+                    return self.queue_file(target);
                 }
                 match pick {
                     Pick::Namespace => self.queue_file(target),
@@ -226,11 +234,13 @@ impl Walker<'_> {
             })
     }
 
-    /// A default import of a module without a default export is the module itself.
+    /// A default import of CommonJS, or of a module without a default export, is the
+    /// module itself.
     fn effective(&mut self, file: usize, spec: &str, pick: &Pick) -> Pick {
         if *pick == Pick::Default
             && let Some(target) = self.target_of(file, spec)
-            && !self.provides(target, "default", &mut HashSet::new())
+            && (!self.outline_of(target).esm
+                || !self.provides(target, "default", &mut HashSet::new()))
         {
             return Pick::Namespace;
         }
@@ -265,7 +275,7 @@ impl Walker<'_> {
             top_level |= *from == 0 && *to == end;
             match bound {
                 Bound::Import(spec, pick) => {
-                    if node.is_some_and(|n| is_binding_site(n) || in_type(n)) {
+                    if self.by_name && node.is_some_and(|n| is_binding_site(n) || in_type(n)) {
                         continue;
                     }
                     let pick = match (self.effective(file, spec, pick), node) {
@@ -282,7 +292,7 @@ impl Walker<'_> {
             }
         }
         // What the file's functions put into one of its own variables is part of it.
-        if top_level {
+        if top_level && self.by_name {
             let outline = self.outline_of(file);
             let writers = outline.writers.get(name).map_or(&[][..], Vec::as_slice);
             if !self.charge(writers.len()) {
@@ -302,6 +312,9 @@ impl Walker<'_> {
         if !self.opened.insert(file) {
             return;
         }
+        if self.by_name {
+            self.queue.push(Work::Load(file));
+        }
         let analysis = self.analysis;
         let source = &analysis.files[file];
         for statement in named(source.root()) {
@@ -317,6 +330,33 @@ impl Walker<'_> {
             };
             if let Some(spec) = spec {
                 self.follow(file, &spec, &Pick::Namespace, false);
+            }
+        }
+    }
+
+    /// What loading a file does: its own statements and functions that register
+    /// something elsewhere, and the same for every module it loads.
+    fn effects(&mut self, file: usize) {
+        let analysis = self.analysis;
+        // A file that registers routes loads what serves the other routes.
+        if analysis.registrars.contains(&file) || !self.ran.insert(file) {
+            return;
+        }
+        let outline = self.outline_of(file);
+        if !outline.load.is_empty() || !outline.registers.is_empty() {
+            self.open(file);
+            let facts = &analysis.facts[file];
+            self.usage.env.extend(facts.env.keys().cloned());
+            if facts.dynamic_require || facts.aliased_import {
+                self.queue_file(analysis.paths[file].clone());
+            }
+            for &(start, end) in outline.load.iter().chain(&outline.registers) {
+                self.queue_part((file, start, end), false);
+            }
+        }
+        for spec in &outline.imports {
+            if let Some(target) = self.target_of(file, spec) {
+                self.queue.push(Work::Load(target));
             }
         }
     }
@@ -365,15 +405,28 @@ impl Walker<'_> {
 
     /// `exports.name` read inside a CommonJS file: its own export of that name.
     fn own_export(&mut self, file: usize, source: &SourceFile, node: Node<'_>) {
-        let of_exports = field(node, "object")
-            .is_some_and(|o| matches!(source.text(o), "exports" | "module.exports"));
+        let Some(object) = field(node, "object") else {
+            return;
+        };
+        let name = field(node, "property").map(|p| source.text(p).to_owned());
+        // `this.x` in a function of an exported object is that object's `x`.
+        if object.kind() == "this"
+            && let Some(name) = name
+        {
+            if self.by_name && self.outline_of(file).names.contains_key(&name) {
+                let path = self.analysis.paths[file].clone();
+                self.queue_export(path, &name);
+            }
+            return;
+        }
+        let of_exports = matches!(source.text(object), "exports" | "module.exports");
         let assigned = node
             .parent()
             .is_some_and(|p| p.kind() == "assignment_expression" && field(p, "left") == Some(node));
         if !of_exports || assigned {
             return;
         }
-        if let Some(Pick::Member(name)) = field(node, "object").map(|o| read_off(source, o)) {
+        if let Pick::Member(name) = read_off(source, object) {
             let path = self.analysis.paths[file].clone();
             self.queue_export(path, &name);
         }
@@ -386,6 +439,9 @@ impl Walker<'_> {
         };
         let at = wrapped(call);
         let is_import = field(call, "function").is_some_and(|f| f.kind() == "import");
+        if !self.by_name {
+            return self.follow(file, &spec, &Pick::Namespace, registration);
+        }
         let pick = match at.parent() {
             // Bound to names: how those are used decides.
             Some(p) if p.kind() == "variable_declarator" && field(p, "value") == Some(at) => return,
@@ -416,14 +472,6 @@ impl Walker<'_> {
             return self.whole(path);
         }
         self.open(id);
-        // A file that registers routes holds every route's imports, so there only what
-        // the export itself names is followed.
-        if !analysis.registrars.contains(&id) && self.ran.insert(id) {
-            self.usage.env.extend(facts.env.keys().cloned());
-            for &(start, end) in &outline.load {
-                self.queue_part((id, start, end), false);
-            }
-        }
         let Some(providers) = outline.names.get(name) else {
             for spec in &outline.stars {
                 if let Some(target) = self.target_of(id, spec)
@@ -483,13 +531,26 @@ impl Walker<'_> {
                 Work::Part(span, registration) => self.part(span, registration),
                 Work::File(path) => self.whole(path),
                 Work::Export(path, name) => self.export(path, &name),
+                Work::Load(file) => self.effects(file),
             }
         }
     }
 }
 
+/// What the endpoint uses, followed by name.
 pub(crate) fn usage(root: &Path, analysis: &Analysis, route: &Route) -> Usage {
+    walk(root, analysis, route, true)
+}
+
+/// What it uses if every file it reaches counts whole. A net under [`usage`]: what only
+/// this finds is not certain to be unused.
+pub(crate) fn whole_files(root: &Path, analysis: &Analysis, route: &Route) -> Usage {
+    walk(root, analysis, route, false)
+}
+
+fn walk(root: &Path, analysis: &Analysis, route: &Route, by_name: bool) -> Usage {
     let mut walker = Walker {
+        by_name,
         root,
         analysis,
         function_files: route.functions.iter().map(|f| f.0).collect(),

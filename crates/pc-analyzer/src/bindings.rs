@@ -212,6 +212,12 @@ pub(crate) fn bindings(file: &SourceFile) -> Bindings {
                     add(name, here());
                 }
             }
+            // TypeScript's `import b = ns.b`.
+            "import_alias" => {
+                if let Some(name) = named(node).first() {
+                    add(*name, here());
+                }
+            }
             "assignment_expression" => {
                 if let Some(left) = field(node, "left").filter(|l| l.kind() == "identifier") {
                     add(left, here());
