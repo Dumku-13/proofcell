@@ -456,12 +456,15 @@ async fn scan_files(
     endpoint_id: &str,
     graph: &pc_core::DependencyGraph,
 ) -> Result<()> {
-    let files: Vec<&str> = graph
+    let real = |n: &&pc_core::GraphNode| n.status == pc_core::NodeStatus::Real;
+    // A file the app only loads in order to start serves other routes.
+    let (others, own): (Vec<_>, Vec<_>) = graph
         .nodes
         .iter()
-        .filter(|n| n.status == pc_core::NodeStatus::Real)
-        .filter_map(|n| n.file.as_deref())
-        .collect();
+        .filter(real)
+        .filter(|n| n.file.is_some())
+        .partition(|n| n.used_by_endpoint == Some(false));
+    let files: Vec<&str> = own.iter().filter_map(|n| n.file.as_deref()).collect();
     let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);
     let scan = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
     // Informational notes are not failures.
@@ -535,7 +538,14 @@ async fn scan_files(
         } else {
             CheckOutcome::Passed
         },
-        format!("{read} files read, {found} findings"),
+        match others.len() {
+            0 => format!("{read} files read, {found} findings"),
+            n => format!(
+                "{read} files read, {found} findings. The app loads {n} more {} that this \
+                 endpoint does not use; the source scan of the project covers the whole app",
+                if n == 1 { "file" } else { "files" }
+            ),
+        },
     )];
     checks[0].covered = covered;
     if !missed.is_empty() {

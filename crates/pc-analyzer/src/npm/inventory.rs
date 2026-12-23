@@ -208,16 +208,11 @@ fn source_problem(
         }
         match registries {
             Some(known) if known.elsewhere(name) => Some(ELSEWHERE),
-            // What was installed is checked against this, so it names one published file.
-            Some(_) if has_integrity(entry) => None,
-            _ => Some(NOT_SAID),
+            // The project sets up no other registry for it, so npm asks the public one.
+            Some(_) => None,
+            None => Some(NOT_SAID),
         }
     })
-}
-
-fn has_integrity(entry: &Value) -> bool {
-    let value = entry.get("integrity").and_then(Value::as_str);
-    value.is_some_and(|v| v.starts_with("sha512-") || v.starts_with("sha1-"))
 }
 
 /// Whether a registry address downloads `name` at `version`. What is installed is what the
@@ -703,7 +698,7 @@ mod tests {
             [
                 "@corp/ui@1.0.0 unknown",
                 "@open/kit@2.0.0",
-                "bare@1.0.0 unknown",
+                "bare@1.0.0",
                 "express@5.1.0",
             ]
         );

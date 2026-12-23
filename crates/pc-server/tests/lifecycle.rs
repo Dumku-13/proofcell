@@ -29,6 +29,8 @@ struct Fake {
     clean: AtomicBool,
     replay_panics: AtomicBool,
     unreadable_file: AtomicBool,
+    /// The app has a file for `/x` and one that only another route uses, both flawed.
+    two_files: AtomicBool,
     started: Mutex<Vec<String>>,
     destroyed: Mutex<Vec<String>>,
     sweeps: AtomicUsize,
@@ -107,7 +109,21 @@ impl Engine for Fake {
     }
     fn trace(&self, _: &Path, _: &Endpoint) -> Result<DependencyGraph> {
         self.traces.fetch_add(1, SeqCst);
-        Ok(DependencyGraph::default())
+        let mut graph = DependencyGraph::default();
+        if self.two_files.load(SeqCst) {
+            graph.nodes = [("own.js", true), ("other.js", false)]
+                .map(|(file, used)| GraphNode {
+                    id: format!("file:{file}"),
+                    kind: NodeKind::File,
+                    label: file.into(),
+                    status: NodeStatus::Real,
+                    file: Some(file.into()),
+                    note: None,
+                    used_by_endpoint: Some(used),
+                })
+                .into();
+        }
+        Ok(graph)
     }
     fn config(&self, _: &Path) -> Result<ProjectConfig> {
         Ok(ProjectConfig::default())
@@ -115,10 +131,34 @@ impl Engine for Fake {
     fn plan(&self, _: &Path, _: &Endpoint) -> Result<BuildPlan> {
         Ok(BuildPlan::default())
     }
-    fn scan(&self, _: &Path, _: Uuid) -> Result<pc_scanners::StaticScan> {
+    fn scan(&self, _: &Path, project_id: Uuid) -> Result<pc_scanners::StaticScan> {
+        let files: &[&str] = if self.two_files.load(SeqCst) {
+            &["own.js", "other.js"]
+        } else {
+            &[]
+        };
+        let flaw = |file: &&str| Finding {
+            id: Uuid::new_v4(),
+            project_id,
+            session_id: None,
+            source: FindingSource::Static,
+            rule_id: "static.sqli".into(),
+            title: "SQL injection".into(),
+            severity: Severity::Critical,
+            confidence: Confidence::High,
+            cwe: "CWE-89".into(),
+            file: Some((*file).into()),
+            line: Some(1),
+            endpoint_id: None,
+            param: None,
+            fingerprint: format!("sqli-{file}"),
+            description: "d".into(),
+            evidence: Evidence::default(),
+            recommendation: "r".into(),
+        };
         Ok(pc_scanners::StaticScan {
-            findings: vec![],
-            files_read: vec![],
+            findings: files.iter().map(flaw).collect(),
+            files_read: files.iter().map(|f| (*f).to_owned()).collect(),
             skipped: if self.unreadable_file.load(SeqCst) {
                 vec![("big.js".into(), "too deep".into())]
             } else {
@@ -680,6 +720,36 @@ async fn untested_is_never_shown_as_clean() {
         .json("POST", &format!("/api/projects/{project}/scan"), None)
         .await;
     assert_eq!(scan, json!([]));
+}
+
+#[tokio::test]
+async fn a_run_reports_source_findings_only_of_files_its_endpoint_uses() {
+    let app = App::new().await;
+    app.fake.two_files.store(true, SeqCst);
+    let project = app.import().await;
+    let run = json!({ "project_id": project, "endpoint_id": "GET /x", "suites": ["static"] });
+    let session = app.json("POST", "/api/sessions", Some(run)).await;
+    let id = session["id"].as_str().unwrap();
+    app.finish(id).await;
+    let result = app
+        .json("GET", &format!("/api/sessions/{id}/result"), None)
+        .await;
+    let files: Vec<_> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["own.js"]);
+    let check = &result["checks"][0];
+    assert_eq!(check["covered"], json!(["own.js"]));
+    assert!(
+        check["note"]
+            .as_str()
+            .unwrap()
+            .contains("loads 1 more file"),
+        "{check}"
+    );
 }
 
 #[tokio::test]

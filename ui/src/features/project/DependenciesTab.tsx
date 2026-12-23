@@ -133,8 +133,8 @@ function Status({ projectId, report, rows }: { projectId: string; report: Depend
           vulnerability database. No source code, file paths or settings are sent.
         </p>
         <p className="mt-2 text-ink-2">
-          Only packages the lockfile shows as coming from registry.npmjs.org, or its other address registry.yarnpkg.com, are
-          included. Private packages hosted there cannot be told apart from public ones, so their names are sent too. Packages
+          Only packages from registry.npmjs.org, or its other address registry.yarnpkg.com, are included. Where the lockfile
+          names no source and the project's .npmrc sets up no other registry, npm's is assumed. Private packages hosted there cannot be told apart from public ones, so their names are sent too. Packages
           from other registries, Git and folders are never sent.
         </p>
         <div className="mt-4 flex justify-end gap-2">
