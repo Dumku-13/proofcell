@@ -300,6 +300,7 @@ impl<'a> Walk<'_, 'a> {
             .filter_map(written)
             .collect();
         let mut functions = Vec::new();
+        let mut form = params::Form::default();
         let funcs: Vec<Func<'a>> = std::iter::once(handler)
             .chain(middlewares)
             .flat_map(Item::funcs)
@@ -307,8 +308,10 @@ impl<'a> Walk<'_, 'a> {
         for func in funcs {
             chain_files.insert(func.file);
             functions.push(span(func.file, with_factory(func.node)));
-            params::collect(self.interp, func, &mut read, &mut self.scan);
+            params::collect(self.interp, func, &mut read, &mut form, &mut self.scan);
         }
+        let items: Vec<&Item<'a>> = std::iter::once(handler).chain(middlewares).collect();
+        params::uploads(method, &items, form, self.interp.files, &mut read);
 
         let mut all: Vec<Param> = path_params(path)
             .into_iter()

@@ -780,6 +780,93 @@ fn a_folder_counts_as_used_only_when_the_endpoints_code_names_it() {
 }
 
 #[test]
+fn upload_middleware_names_the_file_fields() {
+    let dir = project(&[
+        ("ready.js", "module.exports = () => new Promise((done) => done());"),
+        (
+            "upload.js",
+            "const multer = require('multer');
+             const disk = multer({ dest: 'u' });
+             exports.avatar = disk.single('avatar');
+             exports.disk = disk;",
+        ),
+        (
+            "server.js",
+            "const app = require('express')();
+             const multer = require('multer');
+             const fileUpload = require('express-fileupload');
+             const formidable = require('formidable');
+             const { avatar, disk } = require('./upload');
+             const upload = multer();
+             const NAME = 'cv';
+             app.post('/single', multer({ dest: 'u' }).single('photo'), (req, res) => res.send(req.file.path));
+             app.post('/variable', upload.array(NAME, 3), (req, res) => res.send(req.files.length));
+             app.post('/module', avatar, (req, res) => res.send(req.body.title));
+             app.post('/fields', disk.fields([{ name: 'a' }, { name: 'b' }]), (req, res) => res.send(req.files.a[0]));
+             app.post('/any-read', upload.any(), (req, res) => res.send(req.files.doc));
+             app.post('/any', upload.any(), (req, res) => res.send(req.files.map((f) => f.path)));
+             app.post('/none', upload.none(), (req, res) => res.send(req.body.title));
+             app.post('/inside', (req, res) => upload.single('pic')(req, res, () => res.send(req.file)));
+             app.post('/unknown', upload.single(process.env.FIELD), (req, res) => res.send('ok'));
+             app.post('/express', fileUpload(), (req, res) => {
+                 const { sheet } = req.files;
+                 res.send(sheet.name);
+             });
+             app.post('/keys', (req, res) => res.send(Object.keys(req.files)));
+             app.post('/parsed', (req, res) => {
+                 formidable().parse(req, (err, fields, files) => res.send(fields.note + files.scan));
+             });
+             app.post('/busboy', (req, res) => {
+                 const parser = require('busboy')({ headers: req.headers });
+                 parser.on('file', (name, stream) => stream.resume());
+                 req.pipe(parser);
+             });
+             app.post('/plain', (req, res) => res.send(req.body.file));
+             require('./ready')().then(() => {
+                 app.post('/later', later.single('late'), ({ file }, res) => res.send(file));
+             });
+             const later = multer();
+             app.post('/destructured', ({ file }, res) => res.send(file));
+             app.use(upload.single('everywhere'));
+             app.get('/after', (req, res) => res.send('ok'));
+             app.listen(3000);",
+        ),
+    ]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let files = |endpoint: &str| {
+        let inputs = &get(&endpoints, endpoint).params;
+        let files = inputs.iter().filter(|p| p.location == ParamLocation::File);
+        files.map(|p| p.name.as_str()).collect::<Vec<_>>()
+    };
+    for (endpoint, expected) in [
+        ("POST /single", vec!["photo"]),
+        ("POST /variable", vec!["cv"]),
+        ("POST /module", vec!["avatar"]),
+        ("POST /fields", vec!["a", "b"]),
+        ("POST /any-read", vec!["doc"]),
+        ("POST /any", vec!["file"]),
+        ("POST /none", vec![]),
+        ("POST /inside", vec!["pic"]),
+        ("POST /unknown", vec!["file"]),
+        ("POST /express", vec!["sheet"]),
+        ("POST /keys", vec!["file"]),
+        ("POST /parsed", vec!["scan"]),
+        ("POST /busboy", vec!["file"]),
+        ("POST /plain", vec![]),
+        ("POST /later", vec!["late"]),
+        ("POST /destructured", vec!["file"]),
+        ("GET /after", vec![]),
+    ] {
+        assert_eq!(files(endpoint), expected, "{endpoint}");
+    }
+    // The text fields of the form stay what they were.
+    let body = |endpoint: &str, name: &str| {
+        params(get(&endpoints, endpoint)).contains(&(ParamLocation::Body, name))
+    };
+    assert!(body("POST /module", "title") && body("POST /parsed", "note"));
+}
+
+#[test]
 fn secret_files_never_reach_a_plan() {
     use crate::select::is_secret;
     for path in [

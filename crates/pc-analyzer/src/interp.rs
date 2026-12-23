@@ -34,6 +34,8 @@ pub(crate) const MAX_PATH: usize = 512;
 pub(crate) const MAX_NAME: usize = 200;
 const MAX_WRAPPED: usize = 8;
 const MAX_PACKAGE: usize = 200;
+/// File fields of one upload.
+const MAX_FIELDS: usize = 20;
 const MAX_OBJECTS: usize = 100_000;
 const MAX_LAYERS: u32 = 5_000;
 pub(crate) const METHODS: [&str; 7] = ["get", "post", "put", "patch", "delete", "head", "options"];
@@ -60,6 +62,16 @@ pub(crate) enum Value<'a> {
     /// An npm package or a member of one: `express`, `express.Router`, `express.json`.
     Package(Rc<str>),
 }
+
+/// Middleware that reads a multipart form is a `Value::Package` with this in front, so that
+/// it is still known after being kept in a variable or exported. After it: [`ANY_FILE`],
+/// [`NO_FILE`], or `=` and the field names, separated by [`NAMES`].
+pub(crate) const FORM: &str = "form:";
+pub(crate) const ANY_FILE: &str = "any";
+pub(crate) const NO_FILE: &str = "none";
+pub(crate) const NAMES: char = '\u{1f}';
+/// What `multer(..)` returns.
+pub(crate) const MULTER: &str = "multer()";
 
 /// An array value. Its size is kept so that nothing has to walk it to measure it.
 pub(crate) struct List<'a> {
@@ -1253,6 +1265,15 @@ impl<'a> Interp<'a> {
         }
         let values = self.items(file, args, scope);
         let handed: Vec<Func<'a>> = values.iter().flat_map(Item::funcs).collect();
+        if let Value::Package(p) = &target {
+            if matches!(&**p, "multer" | "multer.default") {
+                return self.package(MULTER);
+            }
+            if let Some(method) = p.strip_prefix(MULTER).and_then(|m| m.strip_prefix('.')) {
+                let form = self.form(method, &values);
+                return form.map_or(Value::Unknown, |form| self.package(&form));
+            }
+        }
         let result = match target {
             Value::Func(f) => self.invoke(f, values),
             Value::Wrapped(fs) => match fs.first() {
@@ -1283,6 +1304,40 @@ impl<'a> Interp<'a> {
             return Value::Unknown;
         }
         Value::Wrapped(funcs.into())
+    }
+
+    /// The middleware that `multer().method(..)` makes.
+    fn form(&mut self, method: &str, args: &[Item<'a>]) -> Option<String> {
+        let first = args.first().map(|a| &a.value);
+        let names: Vec<Rc<str>> = match (method, first) {
+            ("single" | "array", Some(Value::Str(name))) => vec![name.clone()],
+            ("fields", Some(Value::Array(list))) => {
+                self.work(list.items.len());
+                let name = |item: &Item<'a>| match &item.value {
+                    Value::Obj(id) => match &self.objects[*id] {
+                        Object::Plain(map) => match map.get("name") {
+                            Some(Value::Str(name)) => Some(name.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                list.items
+                    .iter()
+                    .filter_map(name)
+                    .take(MAX_FIELDS)
+                    .collect()
+            }
+            ("none", _) => return Some(format!("{FORM}{NO_FILE}")),
+            ("single" | "array" | "fields" | "any", _) => Vec::new(),
+            _ => return None,
+        };
+        if names.is_empty() {
+            return Some(format!("{FORM}{ANY_FILE}"));
+        }
+        let names = names.join(&NAMES.to_string());
+        Some(format!("{FORM}={names}"))
     }
 
     pub fn invoke(&mut self, func: Func<'a>, args: Vec<Item<'a>>) -> Value<'a> {

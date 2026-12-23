@@ -277,8 +277,6 @@ pub(crate) async fn inspect(docker: &Docker, name: &str) -> Result<ContainerInsp
         .with_context(|| format!("inspect container {name}"))
 }
 
-/// Writes a small private file inside a running container, as the container's user.
-/// The content goes through an `exec`, so it is in no environment the app can read.
 /// What a command in a running container prints, up to a bound.
 pub(crate) async fn output(docker: &Docker, name: &str, command: &[&str]) -> Result<String> {
     const MOST: usize = 64 * 1024;
@@ -303,6 +301,8 @@ pub(crate) async fn output(docker: &Docker, name: &str, command: &[&str]) -> Res
     Ok(text)
 }
 
+/// Writes a small private file inside a running container, as the container's user.
+/// The content goes through an `exec`, so it is in no environment the app can read.
 pub(crate) async fn write_file(
     docker: &Docker,
     name: &str,
