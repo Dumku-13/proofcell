@@ -12,7 +12,7 @@ import { cx, Empty, ErrorNote, Loading, Page, Panel, RunError, Screen, SeverityS
 import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { countOutcomes } from "../../lib/checks";
 import { toGrid } from "../../lib/matrix";
-import { formatDateTime, formatDuration, isFinal, plural } from "../../lib/format";
+import { formatDateTime, formatDuration, isFinal, plural, SUITES, suiteLabel } from "../../lib/format";
 import { countSeverities } from "../../lib/severity";
 import { useTitle } from "../../lib/useTitle";
 import { DependencyView } from "../endpoint/DependencyMap";
@@ -52,6 +52,7 @@ function Result({ result }: { result: SessionResult }) {
   const done = isFinal(session.status);
   const project = useQuery(projectQuery(session.project_id));
   const outcomes = countOutcomes(checks);
+  const notRun = SUITES.map((s) => s.id).filter((s) => !session.suites.includes(s));
   // A run that failed only because of its clean-up still ran every test.
   const ranToTheEnd = session.status === "completed" || failedOnlyAtTheEnd(session.error);
   // No count on the tab where nothing could be judged: "0" would read as none found.
@@ -127,6 +128,8 @@ function Result({ result }: { result: SessionResult }) {
         </p>
         </>
         )}
+        {/* What the figures above say nothing about. */}
+        {notRun.length > 0 && <p className="font-medium text-medium">Not run: {notRun.map(suiteLabel).join(", ")}</p>}
         {standIns.length > 0 && (
           <p>
             <Link to="/runs/$sessionId/result" params={{ sessionId: session.id }} search={{ tab: "environment" }} className="link link-target text-mocked">

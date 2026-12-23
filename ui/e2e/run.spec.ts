@@ -84,6 +84,21 @@ test("a replay that does not reproduce is not presented as fixed", async ({ page
   await expect(page.getByRole("status").filter({ hasText: "Did not reproduce" })).toContainText("does not show it is fixed");
 });
 
+test("a result names the suites that were not run", async ({ page }) => {
+  const project = await firstProject(page);
+  const response = await page.request.post("/api/sessions", {
+    data: { project_id: project, endpoint_id: "GET /users/search", suites: ["injection", "static"] },
+  });
+  const { id } = (await response.json()) as { id: string };
+  await page.goto(`/runs/${id}`);
+  await page.getByRole("link", { name: "View result" }).click();
+  const summary = page.getByRole("region", { name: "Summary" });
+  await expect(summary).toContainText("Not run: Input validation, Authentication, Authorization, Secret canaries");
+
+  await page.goto(`/runs/${await finishedRun(page, "GET /users/search")}/result`);
+  await expect(summary).not.toContainText("Not run");
+});
+
 test("stand-ins are named in the result and listed with the sandbox", async ({ page }) => {
   await reset(page, { standins: true });
   const id = await finishedRun(page, "GET /users/search");
