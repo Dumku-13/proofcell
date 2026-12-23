@@ -8,7 +8,12 @@ source_path: string,
 /**
  * Our private copy that analysis and sandboxes use.
  */
-workspace_path: string, created_at: string, endpoint_count: number, 
+workspace_path: string, created_at: string, 
+/**
+ * When the code was last copied from the original folder. Older results are about older
+ * code. `None` if that was before Proofcell recorded it.
+ */
+copied_at: string | null, endpoint_count: number, 
 /**
  * What the import left out or could not do, in plain words for the user.
  */
