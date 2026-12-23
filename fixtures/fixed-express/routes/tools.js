@@ -33,4 +33,36 @@ router.post("/ping", (req, res) => {
   });
 });
 
+// Only ever talks to the app itself: an allow-list of hosts, checked
+// against the parsed URL's own hostname field, not a substring search.
+const http = require("node:http");
+const ALLOWED_FETCH_HOSTS = new Set(["127.0.0.1", "localhost"]);
+router.get("/fetch", (req, res) => {
+  let target;
+  try {
+    target = new URL(req.query.url || "http://127.0.0.1:3000/debug");
+  } catch {
+    return res.status(400).type("text/plain").send("invalid url");
+  }
+  if (target.protocol !== "http:" || !ALLOWED_FETCH_HOSTS.has(target.hostname)) {
+    return res.status(400).type("text/plain").send("host not allowed");
+  }
+  http
+    .get(target, (upstream) => {
+      let body = "";
+      upstream.on("data", (c) => (body += c));
+      upstream.on("end", () => res.type("text/plain").send(`status ${upstream.statusCode}`));
+    })
+    .on("error", (err) => res.status(502).type("text/plain").send(err.code || "fetch failed"));
+});
+
+// Only ever redirects to a local, single-slash path.
+router.get("/go", (req, res) => {
+  const to = String(req.query.to || "/");
+  if (!to.startsWith("/") || to.startsWith("//")) {
+    return res.status(400).type("text/plain").send("invalid redirect target");
+  }
+  res.redirect(to);
+});
+
 module.exports = router;

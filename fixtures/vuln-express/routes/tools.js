@@ -1,6 +1,7 @@
 const express = require("express");
 const fs = require("node:fs");
 const path = require("node:path");
+const http = require("node:http");
 const { exec } = require("node:child_process");
 
 const router = express.Router();
@@ -20,6 +21,23 @@ router.post("/ping", (req, res) => {
   exec("echo pinging " + host, (err, stdout) => {
     res.type("text/plain").send(err ? err.message : stdout);
   });
+});
+
+// Server-side request forgery: fetches any URL the caller names.
+router.get("/fetch", (req, res) => {
+  const url = req.query.url || "http://127.0.0.1:3000/debug";
+  http
+    .get(url, (upstream) => {
+      let body = "";
+      upstream.on("data", (c) => (body += c));
+      upstream.on("end", () => res.type("text/plain").send(`status ${upstream.statusCode}`));
+    })
+    .on("error", (err) => res.status(502).type("text/plain").send(err.code || err.message));
+});
+
+// Open redirect: sends the browser anywhere the caller names.
+router.get("/go", (req, res) => {
+  res.redirect(req.query.to || "/");
 });
 
 module.exports = router;

@@ -218,3 +218,29 @@ async fn canary_leak_on_debug_endpoint() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn ssrf_via_callback() {
+    twins(
+        endpoint(
+            "GET",
+            "/tools/fetch",
+            "routes/tools.js",
+            &[],
+            &["query:url"],
+        ),
+        &["ssrf.callback"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn open_redirect_to_an_invented_host() {
+    twins(
+        endpoint("GET", "/tools/go", "routes/tools.js", &[], &["query:to"]),
+        &["redirect.open"],
+    )
+    .await;
+}
