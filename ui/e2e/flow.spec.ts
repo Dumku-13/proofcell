@@ -147,4 +147,9 @@ test("a second run is compared with the first, problems first", async ({ page })
   expect(at.every((position) => position >= 0)).toBe(true);
   expect([...at].sort((a, b) => a - b)).toEqual(at);
   await expect(panel.getByRole("button", { name: "Copy again" })).toBeVisible();
+
+  // On a phone the strip scrolls so the open tab is in view.
+  await page.setViewportSize({ width: 375, height: 780 });
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "Changes" })).toBeInViewport({ ratio: 1 });
 });
