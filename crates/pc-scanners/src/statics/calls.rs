@@ -55,7 +55,9 @@ static PRISMA_IMPORT: LazyLock<Regex> =
     LazyLock::new(|| rx(r#"(?:from|require\()\s*['"](@prisma/client|prisma)['"]"#));
 
 pub(crate) fn is_sql_orm_file(source: &str) -> bool {
-    SQL_ORM_IMPORT.is_match(source) && !NOSQL_DRIVER_IMPORT.is_match(source)
+    SQL_ORM_IMPORT.is_match(source)
+        && !NOSQL_DRIVER_IMPORT.is_match(source)
+        && !PRISMA_IMPORT.is_match(source)
 }
 
 pub(crate) fn is_prisma_file(source: &str) -> bool {
