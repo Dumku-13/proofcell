@@ -1,9 +1,9 @@
 // Shared by the acceptance scripts: a real server on a free port with a throwaway data folder.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 
 export const root = resolve(import.meta.dirname, "..");
 const exe = join(root, "target", process.env.PROFILE ?? "debug", process.platform === "win32" ? "pc-server.exe" : "pc-server");
@@ -22,7 +22,10 @@ const freePort = () => new Promise((done) => {
 export async function startServer() {
   const port = await freePort();
   const data = mkdtempSync(join(tmpdir(), "proofcell-e2e-"));
-  const server = spawn(exe, ["--port", String(port), "--data", data], { cwd: root });
+  // A private copy, so that a run neither blocks the next build nor is stopped with other servers.
+  const copy = join(data, `proofcell-test${extname(exe)}`);
+  copyFileSync(exe, copy);
+  const server = spawn(copy, ["--port", String(port), "--data", data], { cwd: root });
   let output = "";
   for (const stream of [server.stdout, server.stderr]) stream.on("data", (d) => (output += d));
   const token = await new Promise((done, fail) => {
@@ -55,7 +58,7 @@ export async function startServer() {
       server.removeAllListeners("exit");
       server.kill();
       await new Promise((r) => setTimeout(r, 500));
-      rmSync(data, { recursive: true, force: true });
+      rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     },
   };
 }
