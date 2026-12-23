@@ -75,7 +75,7 @@ function Result({ result }: { result: SessionResult }) {
       actions={<Actions result={result} />}
       bodyClass="flex flex-col lg:overflow-hidden"
     >
-      <RunError message={session.error} failed={session.status === "failed"} className="mx-4 my-2 shrink-0 lg:max-h-[45%] lg:overflow-auto" />
+      <RunError error={session.error} warnings={session.warnings} failed={session.status === "failed"} className="mx-4 my-2 shrink-0 lg:max-h-[45%] lg:overflow-auto" />
       {session.status === "cancelled" && (
         <p className="hatch mx-4 my-2 shrink-0 rounded-md border border-dashed border-medium px-3 py-2 text-sm text-medium">
           This run was cancelled. What follows is only what finished before that.

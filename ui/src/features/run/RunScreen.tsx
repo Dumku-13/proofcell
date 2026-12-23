@@ -102,7 +102,7 @@ function Run({ session }: { session: Session }) {
       bodyClass="flex flex-col lg:overflow-hidden"
     >
       {cancel.isError && <ErrorNote error={cancel.error} className="mx-4 my-2" />}
-      <RunError message={failure} failed={status === "failed"} className="mx-4 my-2 shrink-0 lg:max-h-[40%] lg:overflow-auto" />
+      <RunError error={failure} warnings={session.warnings} failed={status === "failed"} className="mx-4 my-2 shrink-0 lg:max-h-[40%] lg:overflow-auto" />
       <PhaseTrack phases={phases(state.phases, now)} />
 
       <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_21rem] lg:overflow-hidden">

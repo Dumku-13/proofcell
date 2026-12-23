@@ -4,7 +4,7 @@ import { findingsQuery, projectsQuery } from "../../api/queries";
 import type { Finding, Severity } from "../../api/types";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
 import { cx, Empty, ErrorNote, Loading, Screen, SeverityMark } from "../../components/ui";
-import { filterFindings } from "../../lib/filters";
+import { filterFindings, onePerProblem } from "../../lib/filters";
 import { plural } from "../../lib/format";
 import { countSeverities, SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT } from "../../lib/severity";
 import { useTitle } from "../../lib/useTitle";
@@ -29,7 +29,7 @@ export function FindingsScreen() {
     set({ severity: on.size ? SEVERITIES.filter((s) => on.has(s)) : undefined });
   };
 
-  const all: Finding[] = findings.data ?? [];
+  const all: Finding[] = onePerProblem(findings.data ?? []);
   const shown = filterFindings(all, search);
   // Severity buttons count what the other filters leave.
   const counts = countSeverities(filterFindings(all, { ...search, severity: undefined }));

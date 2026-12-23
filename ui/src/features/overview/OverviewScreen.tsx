@@ -6,6 +6,7 @@ import type { Finding, Health, Project, Session, Stats } from "../../api/types";
 import { Plate, PlateLegend, WellGlyph } from "../../components/Plate";
 import { SessionLink } from "../../components/SessionTable";
 import { cx, ErrorNote, Loading, Page, Prose, Screen, SeveritySummary, SeverityTag, StatusTag } from "../../components/ui";
+import { onePerProblem } from "../../lib/filters";
 import { formatAgo, formatDateTime, plural } from "../../lib/format";
 import { buildPlate, type Plate as PlateData, type Well } from "../../lib/plate";
 import { bySeverity, SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../../lib/severity";
@@ -119,7 +120,7 @@ function OpenProblems({ stats }: { stats: Stats }) {
 function Next({ projects, plates }: { projects: Project[]; plates: { project: Project; plate: PlateData | null }[] }) {
   const findings = useQuery(findingsQuery());
   const names = new Map(projects.map((p) => [p.id, p.name]));
-  const worst = [...(findings.data ?? [])].sort(bySeverity);
+  const worst = onePerProblem(findings.data ?? []).sort(bySeverity);
   const untested = plates.flatMap(({ project, plate }) =>
     (plate?.rows ?? [])
       .flatMap((row) => row.wells)
@@ -242,6 +243,9 @@ function RecentRuns({ sessions, projects }: { sessions: Session[]; projects: Pro
                 <span className="flex flex-wrap items-center gap-x-3 text-xs text-ink-3">
                   <StatusTag status={session.status} />
                   <SeveritySummary counts={session.counts} empty={session.status === "completed" ? "No findings" : ""} />
+                  {session.warnings.length > 0 && (
+                    <span className="font-semibold text-danger">{plural(session.warnings.length, "warning")}</span>
+                  )}
                   <span>{names.get(session.project_id) ?? "Deleted project"}</span>
                   <time dateTime={session.created_at} title={formatDateTime(session.created_at)}>
                     {formatAgo(session.created_at)}

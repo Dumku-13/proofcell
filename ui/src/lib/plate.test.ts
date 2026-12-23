@@ -21,6 +21,7 @@ const run = (
   suites: extra.suites ?? ["injection", "static"],
   created_at: extra.at ?? "2026-01-02T10:00:00Z",
   finished_at: null,
+  warnings: [],
   error: null,
   counts: { ...none, ...extra.counts },
 });

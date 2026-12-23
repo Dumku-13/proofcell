@@ -475,6 +475,29 @@ function scan(projectId) {
 }
 
 const allFindings = () => [...[...db.scans.values()].flat(), ...[...db.sessions.values()].flatMap((s) => s.findings)];
+// What `GET /api/findings` without a session returns: each open problem once, newest first, and
+// nothing a later completed run of the same endpoint no longer finds.
+function openFindings() {
+  const runs = [...db.sessions.values()];
+  const gone = (f, run) =>
+    runs.slice(runs.indexOf(run) + 1).some(
+      (later) =>
+        later.session.status === "completed" &&
+        later.session.project_id === f.project_id &&
+        later.session.endpoint_id === f.endpoint_id &&
+        run.session.suites.every((s) => later.session.suites.includes(s)) &&
+        !later.findings.some((x) => x.fingerprint === f.fingerprint),
+    );
+  const found = [...runs]
+    .reverse()
+    .flatMap((run) => run.findings.filter((f) => !gone(f, run)))
+    .concat([...db.scans.values()].flat());
+  const seen = new Set();
+  return found.filter((f) => {
+    const key = `${f.project_id}:${f.source === "static"}:${f.fingerprint}`;
+    return !seen.has(key) && seen.add(key);
+  });
+}
 const RANK = ["critical", "high", "medium", "low", "info"];
 const sortFindings = (list) => [...list].sort((a, b) => RANK.indexOf(a.severity) - RANK.indexOf(b.severity));
 
@@ -693,9 +716,8 @@ async function simulate(run, project, endpoint) {
     if (run.sandbox) update({ state: "destroyed", containers: [] });
     // As the real server: a failed clean-up is appended to whatever stopped the run.
     if (db.leftBehind) {
-      const message = "the sandbox could not be removed: could not remove everything: mock network is in use";
-      run.session.error = [run.session.error, message].filter(Boolean).join(". ");
-      emit(run, "error", { message });
+      run.session.warnings = ["the sandbox could not be removed: could not remove everything: mock network is in use"];
+      emit(run, "error", { message: run.session.warnings[0] });
     }
     setStatus(run, error.message === "cancelled" ? "cancelled" : "failed");
   }
@@ -766,7 +788,7 @@ async function route(method, url, body) {
   if (head === "health") return { ok: true, version: "mock", docker: db.docker, docker_version: db.docker ? "29.6.1 (mock)" : null, kill_switch: db.kill, mock: true };
   if (head === "stats") {
     const sessions = [...db.sessions.values()].map((s) => s.session).reverse();
-    return { projects: db.projects.size, sessions: sessions.length, findings: count(allFindings()), recent_sessions: sessions.slice(0, 8) };
+    return { projects: db.projects.size, sessions: sessions.length, findings: count(openFindings()), recent_sessions: sessions.slice(0, 8) };
   }
   if (head === "fs") {
     const path = resolve(q.get("path") || FIXTURES);
@@ -839,7 +861,7 @@ async function route(method, url, body) {
       throw new Problem(409, "The kill switch is engaged.");
     }
     if (!db.docker) throw new Problem(503, "Docker is not running.");
-    const session = { id: randomUUID(), project_id: p.id, endpoint_id: endpoint.id, status: "queued", suites: body.suites ?? [], created_at: now(), finished_at: null, error: null, counts: zero() };
+    const session = { id: randomUUID(), project_id: p.id, endpoint_id: endpoint.id, status: "queued", suites: body.suites ?? [], created_at: now(), finished_at: null, error: null, warnings: [], counts: zero() };
     const state = { session, events: [], clients: new Set(), findings: [], checks: [], graph: null, sandbox: null, matrix: null, requestCount: 0, cancelled: false };
     db.sessions.set(session.id, state);
     audit(`start run ${endpoint.id}`, true, null, session.id);
@@ -862,7 +884,8 @@ async function route(method, url, body) {
     }
   }
   if (head === "findings" && !id) {
-    return sortFindings(allFindings().filter((f) => (!q.get("project") || f.project_id === q.get("project")) && (!q.get("session") || f.session_id === q.get("session"))));
+    const list = q.get("session") ? allFindings().filter((f) => f.session_id === q.get("session")) : openFindings();
+    return sortFindings(list.filter((f) => !q.get("project") || f.project_id === q.get("project")));
   }
   if (head === "findings" && sub === "replay") {
     const f = need(allFindings().find((x) => x.id === id), "finding");

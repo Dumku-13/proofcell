@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Endpoint, Finding, Session } from "../api/types";
 import { matchesExchange } from "../features/run/exchangeFilter";
 import { countOutcomes, sortChecks } from "./checks";
-import { filterEndpoints, filterFindings, filterSessions, severityList } from "./filters";
+import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
 import { bigFolders, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup } from "./graph";
 import { toGrid } from "./matrix";
@@ -81,6 +81,14 @@ describe("filters", () => {
     expect(severityList(["low"])).toEqual(["low"]);
     expect(severityList("")).toBeUndefined();
     expect(severityList(5)).toBeUndefined();
+  });
+});
+
+describe("one row per problem", () => {
+  it("keeps the first copy, and keeps apart other projects and the source scan", () => {
+    const copy = (id: string, extra: Partial<Finding> = {}) => finding("high", { id, fingerprint: "same", ...extra });
+    const list = [copy("new"), copy("old"), copy("elsewhere", { project_id: "q" }), copy("scanned", { source: "static" })];
+    expect(onePerProblem(list).map((f) => f.id)).toEqual(["new", "elsewhere", "scanned"]);
   });
 });
 

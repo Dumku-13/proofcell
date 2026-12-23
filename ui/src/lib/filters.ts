@@ -64,3 +64,17 @@ export function severityList(value: unknown): Severity[] | undefined {
   const list = SEVERITIES.filter((s) => parts.includes(s));
   return list.length ? list : undefined;
 }
+
+/**
+ * One row per problem, keeping the first of each. The server already does this; the
+ * screen must not show a problem twice if a list ever holds two copies of it.
+ */
+export function onePerProblem(findings: Finding[]): Finding[] {
+  const seen = new Set<string>();
+  return findings.filter((f) => {
+    const key = `${f.project_id}:${f.source === "static"}:${f.fingerprint}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
