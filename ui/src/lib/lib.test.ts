@@ -20,6 +20,8 @@ const endpoint = (method: string, path: string, extra: Partial<Endpoint> = {}): 
   file: "server.js",
   line: 1,
   handler: null,
+  handler_file: null,
+  handler_line: null,
   middlewares: [],
   params: [],
   ...extra,

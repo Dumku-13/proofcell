@@ -118,6 +118,9 @@ const ENDPOINTS = [
   file,
   line,
   handler,
+  // As the real server: where the handler is written, when known. One is unknown on purpose.
+  handler_file: path === "/admin/stats" ? null : file,
+  handler_line: path === "/admin/stats" ? null : line + 1,
   middlewares,
   params: params.map(([name, location, at]) => ({ name, location, file, line: at })),
 }));

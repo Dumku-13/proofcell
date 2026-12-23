@@ -5,6 +5,7 @@ import { endpointsQuery } from "../../api/queries";
 import type { Endpoint } from "../../api/types";
 import { Empty, ErrorNote, Loading, Method, Panel } from "../../components/ui";
 import { filterEndpoints } from "../../lib/filters";
+import { handlerPlace } from "../../lib/endpoint";
 import { plural } from "../../lib/format";
 
 const ROW = "a[data-endpoint]";
@@ -115,7 +116,7 @@ function EndpointRow({ projectId, endpoint }: { projectId: string; endpoint: End
           <span className="min-w-0 font-mono text-sm font-medium [overflow-wrap:anywhere]">{endpoint.path}</span>
         </span>
         <span className="min-w-0 font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">
-          {endpoint.file}:{endpoint.line}
+          {handlerPlace(endpoint).file}:{handlerPlace(endpoint).line}
         </span>
         <span className="min-w-0 font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">
           {endpoint.middlewares.length ? endpoint.middlewares.join(", ") : <span className="hidden text-ink-3 lg:inline">none</span>}

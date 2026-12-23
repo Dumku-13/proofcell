@@ -12,7 +12,7 @@ const matches = (haystack: (string | null | undefined)[], query: string) => {
 export function filterEndpoints(endpoints: Endpoint[], query: string): Endpoint[] {
   if (!query.trim()) return endpoints;
   return endpoints.filter((e) =>
-    matches([e.method, e.path, e.file, e.handler, ...e.middlewares, ...e.params.map((p) => p.name)], query),
+    matches([e.method, e.path, e.file, e.handler_file, e.handler, ...e.middlewares, ...e.params.map((p) => p.name)], query),
   );
 }
 

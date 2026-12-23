@@ -5,6 +5,7 @@ import { Fragment, useMemo, useState } from "react";
 import { configQuery, endpointsQuery, graphQuery, healthQuery, projectQuery, useStartSession } from "../../api/queries";
 import type { Endpoint, GraphNode, Suite } from "../../api/types";
 import { Empty, ErrorNote, Loading, Page, PageHeader, Panel } from "../../components/ui";
+import { handlerPlace, registeredElsewhere } from "../../lib/endpoint";
 import { SUITES } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
 import { FileView } from "../project/FileBrowser";
@@ -54,7 +55,8 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
   const project = useQuery(projectQuery(projectId));
   const graph = useQuery(graphQuery(projectId, endpoint.id));
   const [node, setNode] = useState<GraphNode | null>(null);
-  const [file, setFile] = useState<{ path: string; line: number | undefined }>({ path: endpoint.file, line: endpoint.line });
+  const handler = handlerPlace(endpoint);
+  const [file, setFile] = useState<{ path: string; line: number | undefined }>({ path: handler.file, line: handler.line });
   const marks = useMemo(
     () => endpoint.params.filter((p) => p.file === file.path).map((p) => ({ line: p.line })),
     [endpoint.params, file.path],
@@ -62,7 +64,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
 
   const select = (next: GraphNode) => {
     setNode(next);
-    if (next.file) setFile({ path: next.file, line: next.file === endpoint.file ? endpoint.line : undefined });
+    if (next.file) setFile({ path: next.file, line: next.file === handler.file ? handler.line : undefined });
   };
 
   return (
@@ -77,12 +79,20 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
         meta={
           <span className="[overflow-wrap:anywhere]">
             <span className="font-mono">
-              {endpoint.file}:{endpoint.line}
+              {handler.file}:{handler.line}
             </span>
             {endpoint.handler && (
               <>
                 {", handler "}
                 <span className="font-mono">{endpoint.handler}</span>
+              </>
+            )}
+            {registeredElsewhere(endpoint) && (
+              <>
+                {", registered at "}
+                <span className="font-mono">
+                  {endpoint.file}:{endpoint.line}
+                </span>
               </>
             )}
             {", middleware "}
@@ -110,8 +120,8 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
           <Panel
             title={<span className="font-mono text-sm font-medium [overflow-wrap:anywhere]">{file.path}</span>}
             actions={
-              file.path !== endpoint.file && (
-                <button type="button" className="btn" onClick={() => setFile({ path: endpoint.file, line: endpoint.line })}>
+              file.path !== handler.file && (
+                <button type="button" className="btn" onClick={() => setFile({ path: handler.file, line: handler.line })}>
                   Back to handler
                 </button>
               )
