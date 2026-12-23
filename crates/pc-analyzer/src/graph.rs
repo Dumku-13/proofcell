@@ -205,7 +205,10 @@ pub(crate) fn build(
             if !missing && refused.is_none() && !selection.packages.contains(name) {
                 continue;
             }
-            let (status, note) = if let Some(reason) = refused {
+            let stand_in = crate::STAND_INS.iter().find(|(n, _)| n == name);
+            let (status, note) = if let Some((_, why)) = stand_in {
+                (NodeStatus::Mocked, (*why).to_owned())
+            } else if let Some(reason) = refused {
                 (NodeStatus::Missing, format!("not installed: {reason}"))
             } else if missing {
                 (
@@ -342,11 +345,41 @@ pub(crate) fn build(
             b.edge(&file_id(&selection.entry), &to, "queries");
         }
     }
-    // An embedded database is there if a library that uses one is.
+    // A stand-in is shown also when only a library loads the package.
     let orm = usage
         .packages
         .iter()
         .any(|p| LOADS_DRIVERS.contains(&p.as_str()));
+    for (name, why) in crate::STAND_INS {
+        if !selection.packages.contains(name) {
+            continue;
+        }
+        let entry = file_id(&selection.entry);
+        let why = Some(why.to_owned());
+        let to = b.node(
+            NodeKind::Package,
+            "package",
+            name,
+            NodeStatus::Mocked,
+            None,
+            why,
+        );
+        b.edge(&entry, &to, "imports");
+        b.mark(&to, orm || usage.packages.contains(name));
+        if name == "sqlite3" {
+            let note = "runs inside the app, starting from what the code creates";
+            let database = b.node(
+                NodeKind::Database,
+                "database",
+                "SQLite",
+                NodeStatus::Real,
+                None,
+                Some(note.to_owned()),
+            );
+            b.edge(&entry, &database, "queries");
+        }
+    }
+    // An embedded database is there if a library that uses one is.
     if orm {
         b.mark("database:SQLite", true);
     }

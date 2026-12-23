@@ -868,6 +868,8 @@ fn an_endpoint_uses_what_its_handler_and_middleware_reach_and_no_more() {
         used,
         [
             "LIMIT",
+            "SQLite",
+            "sqlite3",
             "cors",
             "express",
             "lib/log.ts",

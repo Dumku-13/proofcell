@@ -23,6 +23,14 @@ pub use config::load_config;
 
 pub use select::is_secret;
 
+/// Packages the sandbox replaces with a stand-in of its own, and why. Each needs an install
+/// script for its native part, and those are never run.
+pub const STAND_INS: [(&str, &str); 1] = [(
+    "sqlite3",
+    "not the real package: a stand-in on Node's built-in SQLite, because sqlite3 needs an \
+     install script and install scripts are never run. Queries still run on real SQLite",
+)];
+
 use analysis::Analysis;
 use anyhow::Result;
 use pc_core::{BuildPlan, DependencyGraph, Endpoint};

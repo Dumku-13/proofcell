@@ -18,6 +18,19 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 const TSX_VERSION: &str = "4.23.16";
+/// The files of each stand-in named in `pc_analyzer::STAND_INS`.
+const STAND_IN_FILES: [(&str, &str, &str); 2] = [
+    (
+        "sqlite3",
+        "index.js",
+        include_str!("../assets/sqlite3/index.js"),
+    ),
+    (
+        "sqlite3",
+        "package.json",
+        include_str!("../assets/sqlite3/package.json"),
+    ),
+];
 /// Flags rather than `ENV`, so that nothing of the build is left in the app's environment.
 /// The `allow` flags stop npm fetching anything but registry packages, also for
 /// dependencies of dependencies, which the check of this project's files cannot see.
@@ -59,6 +72,10 @@ pub(crate) struct Context_ {
     pub tag: String,
     /// Needs the TypeScript loader.
     pub typescript: bool,
+    /// Packages replaced by a stand-in.
+    pub stand_ins: Vec<&'static str>,
+    /// Packages whose install script is not run and which have no stand-in.
+    pub scripted: Vec<String>,
 }
 
 /// A path from the plan that is safe to copy: relative and inside the project.
@@ -166,6 +183,46 @@ fn reduced_manifest(
     manifest.into()
 }
 
+/// The packages a lockfile installs for running the app, with whether each has an install
+/// script.
+fn locked_packages(lock: &[u8]) -> Vec<(String, bool)> {
+    let lock: serde_json::Value = serde_json::from_slice(lock).unwrap_or_default();
+    let packages = lock.get("packages").and_then(|p| p.as_object());
+    packages
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| entry.get("dev") != Some(&true.into()))
+        .filter_map(|(path, entry)| {
+            let (_, name) = path.rsplit_once("node_modules/")?;
+            let scripted = entry.get("hasInstallScript") == Some(&true.into());
+            Some((name.to_owned(), scripted))
+        })
+        .collect()
+}
+
+/// What a native module says when the part its install script would have made is not there.
+const NOT_BUILT: [&str; 5] = [
+    "Could not locate the bindings file",
+    "No native build was found",
+    "ERR_DLOPEN_FAILED",
+    ".node'",
+    "MODULE_NOT_FOUND",
+];
+
+/// The package, among those whose install script was not run, that the app's output blames.
+pub(crate) fn blocked_script<'a>(output: &str, scripted: &'a [String]) -> Option<&'a str> {
+    if !NOT_BUILT.iter().any(|sign| output.contains(sign)) {
+        return None;
+    }
+    scripted
+        .iter()
+        .find(|name| {
+            output.contains(&format!("node_modules/{name}/"))
+                || output.contains(&format!("Cannot find module '{name}'"))
+        })
+        .map(String::as_str)
+}
+
 /// Packages that would need an install script, which we do not run.
 fn warn_about_scripts(lock: &[u8], packages: &[String], sink: &dyn EventSink) {
     let Ok(lock) = serde_json::from_slice::<serde_json::Value>(lock) else {
@@ -184,7 +241,12 @@ fn warn_about_scripts(lock: &[u8], packages: &[String], sink: &dyn EventSink) {
     }
 }
 
-fn dockerfile(typescript: bool, has_dependencies: bool, owner: ImageOwner<'_>) -> String {
+fn dockerfile(
+    typescript: bool,
+    has_dependencies: bool,
+    stand_ins: &[&str],
+    owner: ImageOwner<'_>,
+) -> String {
     let mut lines = vec![format!("FROM {NODE_IMAGE}"), format!("LABEL {LABEL}=1")];
     if typescript || has_dependencies {
         lines.push(NPM_CAN_REFUSE.to_owned());
@@ -197,6 +259,13 @@ fn dockerfile(typescript: bool, has_dependencies: bool, owner: ImageOwner<'_>) -
     lines.push("COPY deps/ ./".to_owned());
     if has_dependencies {
         lines.push(format!("RUN {NPM_INSTALL} --omit=dev"));
+        // Also copies another package brought along, at any depth.
+        lines.extend(stand_ins.iter().map(|name| {
+            format!("RUN find . -type d -path '*/node_modules/{name}' -prune -exec rm -rf {{}} +")
+        }));
+    }
+    if !stand_ins.is_empty() {
+        lines.push("COPY mocks/ ./node_modules/".to_owned());
     }
     lines.push("COPY app/ ./".to_owned());
     lines.push("COPY pc/ /pc/".to_owned());
@@ -263,10 +332,40 @@ pub(crate) fn context(
             &format!("refused {name}, which is not installed: {reason}"),
         );
     }
+    let lockfile = npm::LOCKFILES.iter().find(|n| root.join(n).is_file());
+    // Refuses a lockfile that is a link to somewhere else.
+    let lock = lockfile
+        .map(|name| read_inside(root, &canonical_root, name))
+        .transpose()?;
+    let locked_names = lock.as_deref().map(locked_packages).unwrap_or_default();
+    let stand_ins: Vec<&'static str> = pc_analyzer::STAND_INS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| {
+            plan.packages.iter().any(|p| p == name) || locked_names.iter().any(|(n, _)| n == name)
+        })
+        .collect();
+    for (name, why) in pc_analyzer::STAND_INS {
+        if stand_ins.contains(&name) {
+            sink.log("build", &format!("{name} is {why}"));
+        }
+    }
+    for (name, file, content) in STAND_IN_FILES {
+        if stand_ins.contains(&name) {
+            entries.insert(format!("mocks/{name}/{file}"), content.as_bytes().to_vec());
+        }
+    }
+    let mut scripted: Vec<String> = locked_names
+        .into_iter()
+        .filter(|(name, scripted)| *scripted && !stand_ins.contains(&name.as_str()))
+        .map(|(name, _)| name)
+        .collect();
+    scripted.sort();
+    scripted.dedup();
     let wanted: Vec<String> = plan
         .packages
         .iter()
-        .filter(|p| !refused.contains_key(*p))
+        .filter(|p| !refused.contains_key(*p) && !stand_ins.contains(&p.as_str()))
         .cloned()
         .collect();
     let manifest = reduced_manifest(&original, &wanted, sink);
@@ -278,9 +377,7 @@ pub(crate) fn context(
 
     let mut locked = false;
     // Only the one npm would go by.
-    if let Some(name) = npm::LOCKFILES.iter().find(|n| root.join(n).is_file()) {
-        // Refuses a lockfile that is a link to somewhere else.
-        let lock = read_inside(root, &canonical_root, name)?;
+    if let (Some(name), Some(lock)) = (lockfile, lock) {
         let cleaned = npm::clean_project_lockfile(root, name, &lock);
         for r in cleaned.refused.iter().take(MAX_REFUSALS_LOGGED) {
             sink.log(
@@ -319,7 +416,7 @@ pub(crate) fn context(
     let typescript = plan.files.iter().any(|f| is_typescript(f));
     entries.insert(
         "Dockerfile".to_owned(),
-        dockerfile(typescript, has_dependencies, owner).into_bytes(),
+        dockerfile(typescript, has_dependencies, &stand_ins, owner).into_bytes(),
     );
 
     let size: usize = entries.values().map(Vec::len).sum();
@@ -347,6 +444,8 @@ pub(crate) fn context(
         tar,
         tag: format!("proofcell-app:{hash}"),
         typescript,
+        stand_ins,
+        scripted,
     })
 }
 
@@ -600,6 +699,62 @@ mod tests {
         assert_eq!(built.tag, again.tag);
     }
 
+    #[test]
+    fn sqlite3_is_replaced_by_a_stand_in_and_other_install_scripts_are_noted() {
+        let dir = project();
+        let manifest = r#"{"dependencies":{"sqlite3":"^5","bcrypt":"^5","express":"^5"}}"#;
+        std::fs::write(dir.path().join("package.json"), manifest).unwrap();
+        let entry = |name: &str, extra: &str| {
+            format!(
+                r#""node_modules/{name}":{{"version":"1.0.0","resolved":"https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"{extra}}}"#
+            )
+        };
+        let script = r#","hasInstallScript":true"#;
+        let lock = format!(
+            r#"{{"lockfileVersion":3,"packages":{{{},{},{},{}}}}}"#,
+            entry("express", ""),
+            entry("bcrypt", script),
+            entry("sqlite3", script),
+            entry("cypress", r#","hasInstallScript":true,"dev":true"#),
+        );
+        std::fs::write(dir.path().join("package-lock.json"), lock).unwrap();
+        let mut wanted = plan(&["server.js"]);
+        wanted.packages = vec!["bcrypt".into(), "express".into(), "sqlite3".into()];
+        let sink = MemorySink::default();
+        let built = context(dir.path(), &wanted, "", OWNER, &sink).unwrap();
+        assert_eq!(built.stand_ins, ["sqlite3"]);
+        assert_eq!(built.scripted, ["bcrypt"]);
+        let files = entries(&built.tar);
+        assert!(files["mocks/sqlite3/index.js"].contains("node:sqlite"));
+        assert!(!files["deps/package.json"].contains("sqlite3"));
+        let dockerfile = &files["Dockerfile"];
+        let removed = dockerfile.find("-path '*/node_modules/sqlite3'").unwrap();
+        assert!(removed > dockerfile.find("--omit=dev").unwrap());
+        assert!(removed < dockerfile.find("COPY mocks/ ./node_modules/").unwrap());
+        let said: Vec<String> = sink.events().iter().map(|(_, d)| d.to_string()).collect();
+        assert!(
+            said.iter()
+                .any(|d| d.contains("sqlite3 is not the real package"))
+        );
+        assert!(
+            !said
+                .iter()
+                .any(|d| d.contains("sqlite3 has an install script"))
+        );
+    }
+
+    #[test]
+    fn a_native_module_that_was_not_built_is_named() {
+        let scripted = vec!["bcrypt".to_owned(), "other".to_owned()];
+        let missing = "Error: Cannot find module '/app/node_modules/bcrypt/lib/binding/bcrypt_lib.node'\n  code: 'MODULE_NOT_FOUND'";
+        assert_eq!(blocked_script(missing, &scripted), Some("bcrypt"));
+        // An ordinary error passing through the package is not its install script.
+        let ordinary = "TypeError: x is undefined\n at /app/node_modules/bcrypt/bcrypt.js:3";
+        assert_eq!(blocked_script(ordinary, &scripted), None);
+        let elsewhere = "code: 'MODULE_NOT_FOUND'\n at /app/node_modules/express/index.js";
+        assert_eq!(blocked_script(elsewhere, &scripted), None);
+    }
+
     /// A build of one step, labelled so that the test can find what it leaves.
     fn one_step(mark: &str, run: &str) -> Context_ {
         let dockerfile =
@@ -614,6 +769,8 @@ mod tests {
             tar: tar.into_inner().unwrap(),
             tag: format!("proofcell-test-step:{mark}"),
             typescript: false,
+            stand_ins: Vec::new(),
+            scripted: Vec::new(),
         }
     }
 

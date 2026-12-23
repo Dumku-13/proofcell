@@ -313,6 +313,9 @@ pub struct SandboxInfo {
     pub files_excluded: u32,
     /// Sibling route modules replaced by an empty router.
     pub stubbed: Vec<String>,
+    /// Packages replaced by a stand-in, each with why. They are not the originals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mocked: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
