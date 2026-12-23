@@ -37,8 +37,9 @@ pub struct Lockfile {
     /// The lockfile without the refused entries; `None` if it cannot be read at all.
     pub bytes: Option<Vec<u8>>,
     pub refused: Vec<Refusal>,
-    /// A package from elsewhere that others need and that this format cannot leave out:
-    /// npm would install whatever the public registry has under the name.
+    /// A refused package that another one asks for by version. It cannot safely be
+    /// left out: npm reads what a package needs from the registry whenever a lockfile is
+    /// old or out of date, and would install whatever is public under that name.
     pub confusable: Option<String>,
 }
 
@@ -218,10 +219,10 @@ pub fn clean_lockfile(name: &str, bytes: &[u8]) -> Lockfile {
             .ok()
             .and_then(|mut lock| {
                 if let Some(packages) = lock.get_mut("packages").and_then(Value::as_object_mut) {
-                    clean_packages(packages, &mut refused);
+                    clean_packages(packages, &mut refused, &mut confusable);
                 }
                 if let Some(lock) = lock.as_object_mut() {
-                    clean_tree(lock, true, &mut refused, &mut Vec::new());
+                    clean_tree(lock, true, &mut refused, &mut confusable, &mut Vec::new());
                 }
                 // Written again, so that npm reads exactly what was checked.
                 serde_json::to_vec_pretty(&lock).ok()
@@ -297,8 +298,12 @@ fn installed_at(paths: &BTreeSet<String>, mut from: &str, name: &str) -> Option<
 }
 
 /// `packages` of lockfile version 2 and 3.
-fn clean_packages(packages: &mut Map<String, Value>, refused: &mut Vec<Refusal>) {
-    let mut dropped = BTreeSet::new();
+fn clean_packages(
+    packages: &mut Map<String, Value>,
+    refused: &mut Vec<Refusal>,
+    confusable: &mut Option<String>,
+) {
+    let mut dropped = BTreeMap::new();
     for (path, entry) in packages.iter_mut() {
         if path.is_empty() {
             continue;
@@ -321,18 +326,24 @@ fn clean_packages(packages: &mut Map<String, Value>, refused: &mut Vec<Refusal>)
                 direct: path.matches("node_modules/").count() == 1,
                 reason,
             });
-            dropped.insert(path.clone());
+            dropped.insert(path.clone(), reason);
         }
     }
     let paths: BTreeSet<String> = packages.keys().cloned().collect();
-    packages.retain(|path, _| !dropped.contains(path));
+    packages.retain(|path, _| !dropped.contains_key(path));
     for (path, entry) in packages.iter_mut() {
         strip_specs(entry, &TABLES);
-        // Left named, npm would look a dropped package up again, on the public registry.
         for table in TABLES {
+            // The project's own list is matched by the package.json the build writes, and
+            // what a dependency needs only for its own development is not installed.
+            let needed = !path.is_empty() && table != "devDependencies";
             if let Some(specs) = entry.get_mut(table).and_then(Value::as_object_mut) {
                 specs.retain(|name, _| {
-                    installed_at(&paths, path, name).is_none_or(|at| !dropped.contains(&at))
+                    let reason = installed_at(&paths, path, name).and_then(|at| dropped.get(&at));
+                    if needed && reason.is_some() {
+                        confusable.get_or_insert_with(|| shown(name));
+                    }
+                    reason.is_none()
                 });
             }
         }
@@ -344,13 +355,14 @@ fn clean_packages(packages: &mut Map<String, Value>, refused: &mut Vec<Refusal>)
 }
 
 /// `dependencies` of lockfile version 1 and 2, under the lockfile itself or one of its
-/// entries. `scopes` says, level by level, which names were dropped: an entry's `requires`
-/// reaches the nearest copy, at its own level or any above.
+/// entries. `scopes` says, level by level, why a name was dropped, if it was: an entry's
+/// `requires` reaches the nearest copy, at its own level or any above.
 fn clean_tree(
     node: &mut Map<String, Value>,
     direct: bool,
     refused: &mut Vec<Refusal>,
-    scopes: &mut Vec<BTreeMap<String, bool>>,
+    confusable: &mut Option<String>,
+    scopes: &mut Vec<BTreeMap<String, Option<&'static str>>>,
 ) {
     let mut own_level = false;
     if let Some(tree) = node.get_mut("dependencies").and_then(Value::as_object_mut) {
@@ -361,7 +373,7 @@ fn clean_tree(
             } else {
                 Some(BAD_SOURCE)
             };
-            level.insert(name.clone(), problem.is_some());
+            level.insert(name.clone(), problem);
             if let Some(reason) = problem {
                 refused.push(Refusal {
                     package: shown(name),
@@ -379,12 +391,17 @@ fn clean_tree(
         scopes.push(level);
         own_level = true;
         for entry in tree.values_mut().filter_map(Value::as_object_mut) {
-            clean_tree(entry, false, refused, scopes);
+            clean_tree(entry, false, refused, confusable, scopes);
         }
     }
-    // Left named, npm would look a dropped package up again, on the public registry.
     if let Some(needs) = node.get_mut("requires").and_then(Value::as_object_mut) {
-        needs.retain(|name, _| scopes.iter().rev().find_map(|l| l.get(name)) != Some(&true));
+        needs.retain(|name, _| {
+            let reason = scopes.iter().rev().find_map(|l| l.get(name)).copied();
+            if reason.flatten().is_some() {
+                confusable.get_or_insert_with(|| shown(name));
+            }
+            reason.flatten().is_none()
+        });
     }
     if own_level {
         scopes.pop();
@@ -449,7 +466,7 @@ fn clean_yarn(
             continue;
         }
         // Asked for by version, yet taken from elsewhere: the name exists somewhere else.
-        if bad_source {
+        if bad_source || bad_header {
             elsewhere.append(&mut by_version);
         }
         refused.push(Refusal {
@@ -538,6 +555,7 @@ mod tests {
         assert_eq!(tree["a"]["requires"], json!({ "b": "^1" }));
         assert_eq!(tree["a"]["dependencies"]["b"]["requires"], json!({}));
         assert_eq!(tree["c"]["requires"], json!({ "private": "^2" }));
+        assert_eq!(cleaned.confusable.as_deref(), Some("private"));
     }
 
     #[test]
@@ -555,6 +573,30 @@ mod tests {
         );
         let cleaned = clean_lockfile("yarn.lock", lock.as_bytes());
         assert_eq!(cleaned.confusable.as_deref(), Some("private"));
+        // A folder dependency often has no address at all.
+        let lock = lock.replace(
+            "  resolved \"https://npm.corp.invalid/private-1.0.0.tgz\"\n",
+            "",
+        );
+        let cleaned = clean_lockfile("yarn.lock", lock.as_bytes());
+        assert_eq!(cleaned.confusable.as_deref(), Some("private"));
+    }
+
+    #[test]
+    fn a_folder_package_others_ask_for_by_version_is_not_simply_left_out() {
+        // Version 1 names a folder in `version`, with no address to judge it by.
+        let v1 = json!({"lockfileVersion": 1, "dependencies": {
+            "a": {"version": "1.0.0", "requires": {"private": "^1"}},
+            "private": {"version": "file:vendor/private"}
+        }});
+        let v3 = json!({"lockfileVersion": 3, "packages": {
+            "node_modules/a": {"version": "1.0.0", "dependencies": {"private": "^1"}},
+            "node_modules/private": {"version": "file:vendor/private"}
+        }});
+        for lock in [v1, v3] {
+            let cleaned = clean_lockfile("package-lock.json", lock.to_string().as_bytes());
+            assert_eq!(cleaned.confusable.as_deref(), Some("private"), "{lock}");
+        }
     }
 
     #[test]
@@ -646,7 +688,23 @@ mod tests {
         assert_eq!(needs("node_modules/a"), json!({"ok": "1"}));
         // Its own copy comes from the registry, so it keeps it.
         assert_eq!(needs("node_modules/b"), json!({"private": "^2"}));
-        assert!(cleaned.confusable.is_none());
+        assert_eq!(cleaned.confusable.as_deref(), Some("private"));
+    }
+
+    #[test]
+    fn a_package_only_the_project_needs_is_simply_left_out() {
+        let lock = json!({"packages": {
+            "": {"dependencies": {"private": "^1", "a": "^1"}},
+            // Needed by nothing that is installed: `a` only develops with it.
+            "node_modules/a": {"version": "1.0.0", "devDependencies": {"private": "^1"}},
+            "node_modules/private": {"version": "1.0.0", "resolved": "https://registry.mycorp.invalid/p.tgz"},
+            // Asked for as the git repository it is, so no version of it is looked up.
+            "node_modules/b": {"version": "1.0.0", "dependencies": {"forked": "github:u/forked"}},
+            "node_modules/forked": {"version": "1.0.0", "resolved": "git+ssh://git@x.invalid/f.git"}
+        }});
+        let cleaned = clean_lockfile("package-lock.json", &serde_json::to_vec(&lock).unwrap());
+        assert_eq!(cleaned.confusable, None);
+        assert_eq!(cleaned.refused.len(), 2);
     }
 
     #[test]
