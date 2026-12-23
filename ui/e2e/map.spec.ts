@@ -126,6 +126,8 @@ test("a failed run shows the line that matters, with the trace folded under Deta
 test("a file the endpoint may use is marked so, in words and by its outline", async ({ page }) => {
   await open(page, "maybe");
   await expect(node(page, "f:lib/audit.js")).toContainText("may be used");
+  // In full: the box has no room to say both what it is and that it is real.
+  expect(await node(page, "f:lib/audit.js").locator(".text-xs").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(node(page, "f:lib/audit.js").locator(".border-dashed")).toHaveCount(1);
   await expect(node(page, "f:server.js")).not.toContainText("may be used");
   await expect(row(page, "lib/audit.js")).toContainText("may be used");

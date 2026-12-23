@@ -86,7 +86,8 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
           counted(folder)
         ) : node.use_uncertain ? (
           <>
-            <span className={style.text}>{style.label.toLowerCase()}</span> {KIND[node.kind]}, may be used
+            {/* Room for one of the two only: what it is, or that it is not as in your source. */}
+            {node.status === "real" ? (node.kind === "package" ? "package" : KIND[node.kind]) : <span className={style.text}>{style.label.toLowerCase()}</span>}, may be used
           </>
         ) : node.used_by_endpoint === false ? (
           // Shorter wording, so that it fits the box.
