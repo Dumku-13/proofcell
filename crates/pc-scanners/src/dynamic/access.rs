@@ -1,8 +1,6 @@
 //! Authentication and authorization: who gets an answer, and whose data it is.
 
-use super::request::{
-    Baseline, credential_headers, identity, is_auth_middleware, required_role, spec_for,
-};
+use super::request::{Baseline, credential_headers, guards, identity, required_role, spec_for};
 use super::response::shape;
 use super::runner::{Draft, Meta, Reply, Runner, Stop};
 use pc_core::{
@@ -131,16 +129,12 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
 
 /// Why this endpoint should demand a sign-in, if anything says it should.
 fn protection(r: &Runner<'_>, anonymous: &Reply) -> Option<String> {
-    match required_role(r.ctx.endpoint, r.ctx.config) {
+    match required_role(r.ctx.endpoint, r.ctx.endpoints, r.ctx.config) {
         Some((Role::Anonymous, _)) => None,
         Some((role, basis)) => Some(format!("it should need at least {} ({basis})", name(role))),
         None if refused(anonymous) => Some("it refuses anonymous requests".into()),
-        None => r
-            .ctx
-            .endpoint
-            .middlewares
-            .iter()
-            .find(|m| is_auth_middleware(m))
+        None => guards(r.ctx.endpoint, r.ctx.endpoints)
+            .next()
             .map(|m| format!("it runs the middleware `{m}`")),
     }
 }
@@ -259,10 +253,20 @@ fn empty(value: &str) -> String {
     }
 }
 
+/// Changes one character in the middle of the last part, which is a JWT's signature. Not the
+/// very last character: part of its bits mean nothing in base64, so the signature could stay
+/// the same.
 fn tampered(value: &str) -> String {
     let mut chars: Vec<char> = value.chars().collect();
-    if let Some(last) = chars.last_mut() {
-        *last = if *last == 'x' { 'y' } else { 'x' };
+    let end = chars.len();
+    let start = chars
+        .iter()
+        .rposition(|c| matches!(c, '.' | ' ' | '='))
+        .map_or(0, |i| i + 1);
+    let start = if start < end { start } else { 0 };
+    let at = start + (end - start) / 2;
+    if let Some(c) = chars.get_mut(at) {
+        *c = if *c == 'x' { 'y' } else { 'x' };
     }
     chars.into_iter().collect()
 }
@@ -369,7 +373,7 @@ async fn authorization(
         return Ok(());
     }
     let param = owner_param(r, base);
-    let declared = required_role(endpoint, config);
+    let declared = required_role(endpoint, r.ctx.endpoints, config);
     let (required, basis) = match declared {
         Some((role, basis)) => (Some(role), basis.to_owned()),
         None if refused(anonymous) => (
@@ -448,6 +452,11 @@ async fn authorization(
     if matrix.cells.iter().any(open_question) {
         r.inconclusive("a request that should be refused got no clear answer");
     }
+    if r.has_rule_prefix(BAD_CREDENTIALS.rule_id) {
+        r.inconclusive(
+            "the endpoint accepts altered credentials, so anyone can claim to be someone else, reported by auth.invalid-credentials",
+        );
+    }
     if !attempts.iter().any(|a| granted(&a.reply)) {
         r.inconclusive("no identity was granted access, so refusals prove nothing");
     } else if required.is_none() {
@@ -459,7 +468,7 @@ async fn authorization(
             }
             // An anonymous success on an unprotected route is one flaw, already reported.
             if attempt.who == Role::Anonymous && already_open {
-                r.note("anonymous access is reported by auth.missing");
+                r.inconclusive("the endpoint is open to everyone, reported by auth.missing");
                 continue;
             }
             let ownership = attempt.owner.is_some()
@@ -599,5 +608,24 @@ fn judge(
         endpoint_id: r.ctx.endpoint.id.clone(),
         cells,
         basis: basis.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_altered_token_really_differs() {
+        // `w` and `x` at the end of a 32-byte signature decode to the same bytes.
+        let token = format!("Bearer aaa.bbb.{}w", "A".repeat(42));
+        let forged = tampered(&token);
+        assert_eq!(forged.len(), token.len());
+        assert!(forged.starts_with("Bearer aaa.bbb.") && forged.ends_with("Aw"));
+        assert_ne!(forged, token);
+        for value in ["k", "sid=abc", "abc=", "Bearer x"] {
+            assert_ne!(tampered(value), value);
+        }
+        assert_eq!(tampered(""), "");
     }
 }

@@ -261,8 +261,11 @@ async fn supervise(
         Ok(()) => (SessionStatus::Completed, None),
     };
     let lost = lost.map(|e| format!("part of the results could not be saved: {e}"));
-    let errors: Vec<String> = [stopped, left_behind, lost].into_iter().flatten().collect();
-    session.error = (!errors.is_empty()).then(|| errors.join(". "));
+    session.warnings = [left_behind, lost].into_iter().flatten().collect();
+    session.error = stopped.or_else(|| {
+        (status == SessionStatus::Failed)
+            .then(|| "The tests ended, but the run was not closed properly".into())
+    });
     session.status = status;
     session.counts = sink.queue().counts;
     // Saved before the final event goes out: clients reload the session when they see it.
@@ -277,7 +280,7 @@ async fn supervise(
     }
     sink.push(
         EventKind::Status,
-        json!({ "status": status, "error": session.error }),
+        json!({ "status": status, "error": session.error, "warnings": session.warnings }),
     );
     // Close the queue even if some task still holds the sink, then wait for the rest.
     sink.queue().sender = None;
@@ -343,9 +346,8 @@ async fn work(
     sink: Arc<SessionSink>,
 ) -> Result<()> {
     let root = PathBuf::from(&project.workspace_path);
-    let endpoint = state
-        .endpoints(&project)
-        .await?
+    let endpoints = state.endpoints(&project).await?;
+    let endpoint = endpoints
         .iter()
         .find(|e| e.id == session.endpoint_id)
         .cloned()
@@ -421,6 +423,7 @@ async fn work(
             project_id: project.id,
             session_id: session.id,
             endpoint: &endpoint,
+            endpoints: &endpoints,
             config: &config,
             suites: &dynamic,
             target: target.as_ref(),

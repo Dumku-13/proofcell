@@ -178,6 +178,9 @@ pub fn markdown(r: &SessionResult) -> String {
     if let Some(e) = &r.session.error {
         let _ = writeln!(o, "- Error: {}", md(e));
     }
+    for w in &r.session.warnings {
+        let _ = writeln!(o, "- Warning: {}", md(w));
+    }
     let _ = writeln!(o, "\n{}\n\n## Findings\n", summary(r));
     if r.findings.is_empty() {
         let _ = writeln!(o, "None.\n");
@@ -331,6 +334,9 @@ pub fn html(r: &SessionResult) -> String {
     );
     if let Some(e) = &r.session.error {
         let _ = write!(o, "<p class=\"bad\">{}</p>", esc(e));
+    }
+    for w in &r.session.warnings {
+        let _ = write!(o, "<p class=\"bad\">Warning: {}</p>", esc(w));
     }
     o.push_str("<h2>Findings</h2>");
     if r.findings.is_empty() {

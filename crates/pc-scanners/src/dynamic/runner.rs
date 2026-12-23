@@ -116,7 +116,7 @@ pub(crate) struct Leak {
 struct Current {
     meta: Meta,
     requests: u32,
-    /// Requests that reached the handler: answered, and not turned away.
+    /// Requests that were answered, and not with a refusal: 401, 403 or 429.
     exercised: u32,
     found: bool,
     inconclusive: Option<String>,
@@ -149,6 +149,9 @@ pub(crate) struct Runner<'a> {
     /// rate limiting to a real answer. A check with nothing to observe
     /// because every request was turned away must not read as exercised.
     answered_any: bool,
+    /// On a sign-in endpoint whose ordinary request works, a refusal is the app's verdict on
+    /// the input we changed. Anywhere else it may only mean that a session has ended.
+    pub refusal_is_answer: bool,
 }
 
 impl<'a> Runner<'a> {
@@ -171,6 +174,7 @@ impl<'a> Runner<'a> {
             findings: Vec::new(),
             accounted_canaries: std::collections::HashSet::new(),
             answered_any: false,
+            refusal_is_answer: false,
         }
     }
 
@@ -302,7 +306,10 @@ impl<'a> Runner<'a> {
             } else if c.exercised == 0 {
                 (
                     CheckOutcome::Inconclusive,
-                    Some("no test request reached the handler".into()),
+                    Some(
+                        "every test request was refused or went unanswered, so nothing was proven"
+                            .into(),
+                    ),
                 )
             } else {
                 (CheckOutcome::Passed, None)
@@ -416,7 +423,7 @@ impl<'a> Runner<'a> {
             }
         };
         if let Some(r) = &response
-            && !matches!(r.status, 401 | 403 | 429)
+            && (!matches!(r.status, 401 | 403 | 429) || (self.refusal_is_answer && r.status != 429))
         {
             self.answered_any = true;
             if let Some(c) = &mut self.current {
@@ -549,6 +556,11 @@ impl<'a> Runner<'a> {
             r.body.truncate(end);
             r.truncated = true;
         }
+        // The code to fix is in the handler, not where its route is registered.
+        let (file, line) = match (&endpoint.handler_file, endpoint.handler_line) {
+            (Some(file), Some(line)) => (file, line),
+            _ => (&endpoint.file, endpoint.line),
+        };
         let finding = Finding {
             id: Uuid::new_v4(),
             project_id: self.ctx.project_id,
@@ -559,8 +571,8 @@ impl<'a> Runner<'a> {
             severity: draft.severity,
             confidence: draft.confidence,
             cwe: draft.cwe.into(),
-            file: Some(endpoint.file.clone()),
-            line: Some(endpoint.line),
+            file: Some(file.clone()),
+            line: Some(line),
             endpoint_id: Some(endpoint.id.clone()),
             param: draft.param,
             fingerprint,

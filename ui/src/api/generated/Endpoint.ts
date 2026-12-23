@@ -23,6 +23,11 @@ file: string, line: number,
  */
 handler: string | null, 
 /**
+ * Where the handler is written, when that is known. `file` and `line` are where
+ * the route is registered, often another file.
+ */
+handler_file: string | null, handler_line: number | null, 
+/**
  * Middleware names applied to this route, outermost first.
  */
 middlewares: Array<string>, 

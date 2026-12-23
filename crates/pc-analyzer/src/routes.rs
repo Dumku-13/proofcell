@@ -338,6 +338,8 @@ impl<'a> Walk<'_, 'a> {
                 file: path_file,
                 line,
                 handler: handler.name.as_deref().map(str::to_owned),
+                handler_file: None,
+                handler_line: None,
                 middlewares: middlewares
                     .iter()
                     .map(|m| m.name.as_deref().unwrap_or("inline").to_owned())

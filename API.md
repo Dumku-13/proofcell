@@ -27,7 +27,10 @@ user to open the link that Proofcell printed at start. The token is new at every
 | POST `/api/projects/{id}/sync` | | `Project`. Copies the original folder again, so a fix can be tested and compared (409 while a run is active) |
 | GET `/api/projects/{id}/tree` | | `{ path, dir: bool, size }[]` |
 | GET `/api/projects/{id}/file?path=` | | `{ path, content }` |
-| GET `/api/projects/{id}/config` | | `ProjectConfig` |
+| GET `/api/projects/{id}/config` | | `ProjectConfig` as the server understands it, with what it detected itself |
+| GET `/api/projects/{id}/settings` | | `{ text: string\|null, saved: bool }`: the `proofcell.json` in use, `null` if there is none. `saved` means it was saved in Proofcell and replaces the project's own |
+| PUT `/api/projects/{id}/settings` | `{ text }` | `Project`. Keeps the text in Proofcell and uses it for this and every later copy; the original folder is not changed. 400 with the reason if it is not valid, and then nothing changes; 409 while the project is in use |
+| DELETE `/api/projects/{id}/settings` | | `Project`. Back to the project's own file. Copies the original folder again, like `sync` |
 | GET `/api/projects/{id}/endpoints` | | `Endpoint[]` |
 | GET `/api/projects/{id}/graph?endpoint=` | | `DependencyGraph` |
 | POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan). A file that could not be fully read is an `info` finding `static.coverage` |
@@ -94,6 +97,7 @@ pub struct DynamicContext<'a> {
     pub project_id: Uuid,
     pub session_id: Uuid,
     pub endpoint: &'a Endpoint,
+    pub endpoints: &'a [Endpoint],
     pub config: &'a ProjectConfig,
     pub suites: &'a [Suite],
     pub target: &'a dyn Target,

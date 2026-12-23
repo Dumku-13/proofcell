@@ -34,6 +34,12 @@ pub struct Endpoint {
     pub line: u32,
     /// Handler name if it has one.
     pub handler: Option<String>,
+    /// Where the handler is written, when that is known. `file` and `line` are where
+    /// the route is registered, often another file.
+    #[serde(default)]
+    pub handler_file: Option<String>,
+    #[serde(default)]
+    pub handler_line: Option<u32>,
     /// Middleware names applied to this route, outermost first.
     pub middlewares: Vec<String>,
     /// Inputs the handler reads, as far as analysis can tell.
@@ -246,7 +252,12 @@ pub struct Session {
     pub suites: Vec<Suite>,
     pub created_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// Why the run itself stopped.
     pub error: Option<String>,
+    /// What else went wrong and needs attention whatever the status is, such as a sandbox
+    /// that could not be removed.
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub counts: SeverityCounts,
 }
 

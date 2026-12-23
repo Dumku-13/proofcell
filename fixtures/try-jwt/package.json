@@ -1,0 +1,12 @@
+{
+  "name": "try-jwt",
+  "private": true,
+  "version": "1.0.0",
+  "description": "INTENTIONALLY VULNERABLE in /v1 routes. Proofcell try-app. Never deploy.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": {
+    "express": "^5.1.0",
+    "jsonwebtoken": "^9.0.2"
+  }
+}

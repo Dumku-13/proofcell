@@ -10,6 +10,7 @@ throwaway Docker sandbox. Read `API.md` (contracts) and `DECISIONS.md` (why) bef
 | `crates/pc-core`, `pc-server`, `pc-store`, `pc-deps`, `pc-scanners`, `fixtures/*-express`, `scripts/`, docs | shared types, API, storage, detectors | lead (`build/proofcell`, project root) |
 | `crates/pc-analyzer`, `pc-js`, `pc-sandbox`, `fixtures/engine-*` | endpoints, dependency map, sandbox | engine (`claude/engine-ac21cc`) |
 | `ui/` except `ui/src/api/generated` | React app | UI (`claude/ui-51aae2`) |
+| `fixtures/try-*` | small apps for trying the product | tester (`claude/tester`) |
 
 `rangeforge/` is an old Python prototype; leave it alone. Change only what you own; ask the owner for
 the rest. `pc-core` and `API.md` are the contract: fields are added, never renamed, by the lead only.
@@ -46,7 +47,8 @@ The project path has a space: quote every path.
   `clean`, stash, branch or worktree deletion, push or deploy. The lead merges.
 - Stop processes by the id you started, never by name. No broad Docker clean-up: other projects' databases
   run on this machine.
-- 16 GB RAM and little disk: `cargo -j6` at most, one heavy job at a time per session, no second target folder.
+- 16 GB RAM and little disk: `cargo -j6` at most, no second target folder. Builds, Docker suites and Playwright
+  runs go through `node overnight/heavy.mjs <command>`: at most one build and one other at a time on the whole machine.
 - UTF-8 with LF. Files in `.proofcell/` are local scratch and are not committed.
 
 ## Sessions
