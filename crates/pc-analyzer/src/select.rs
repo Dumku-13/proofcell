@@ -225,7 +225,7 @@ impl Selection {
         add_assets(&files, &strings, &mut sources, &mut assets);
         let libraries = reached.iter().filter_map(facts_of);
         if libraries.flat_map(|f| &f.packages).any(|p| p == "config") {
-            add_config_folder(&files, &mut assets);
+            add_config_folder(&files, &analysis.config.env, &mut assets);
         }
         // `tsx` reads these to follow the same aliases the analyzer did.
         if sources.iter().any(|p| {
@@ -375,21 +375,35 @@ fn add_assets(
     }
 }
 
-/// The `config` package loads `config/` by its own convention, so no code names the files.
-/// `local*` is left out: it holds what is particular to one machine, often passwords.
-fn add_config_folder(files: &[(String, u64)], assets: &mut BTreeSet<String>) {
+/// What the `config` package reads in this sandbox: the defaults, the names of variables, and
+/// the one environment the app runs as. Other environments' files stay out, as they are
+/// where real passwords are usually written.
+fn add_config_folder<'a>(
+    files: &[(String, u64)],
+    env: impl IntoIterator<Item = (&'a String, &'a String)>,
+    assets: &mut BTreeSet<String>,
+) {
     let formats = [
-        ".json", ".json5", ".yml", ".yaml", ".toml", ".js", ".cjs", ".mjs", ".ts",
+        "json", "json5", "yml", "yaml", "toml", "js", "cjs", "mjs", "ts",
     ];
+    let env: BTreeMap<&str, &str> = env
+        .into_iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let running = env.get("NODE_CONFIG_ENV").or_else(|| env.get("NODE_ENV"));
+    let mut loaded: BTreeSet<&str> = running.unwrap_or(&"development").split(',').collect();
+    loaded.extend(["default", "custom-environment-variables"]);
     for (path, size) in files {
-        let Some(name) = path.strip_prefix("config/") else {
+        let Some((stem, extension)) = path
+            .strip_prefix("config/")
+            .and_then(|name| name.rsplit_once('.'))
+        else {
             continue;
         };
         if *size <= MAX_ASSET_BYTES
-            && !name.contains('/')
-            && !name.to_lowercase().starts_with("local")
+            && loaded.contains(stem)
+            && formats.contains(&extension)
             && !is_secret(path)
-            && formats.iter().any(|f| name.ends_with(f))
         {
             assets.insert(path.clone());
         }
