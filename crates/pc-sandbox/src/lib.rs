@@ -324,6 +324,7 @@ async fn launch(
 
     // Build first: it needs the network and may take a while.
     docker::ensure_image(&docker, NODE_IMAGE, sink.as_ref()).await?;
+    let base = docker::image_id(&docker, NODE_IMAGE).await?;
     let port = spec.config.port.unwrap_or(3000);
     let settings = json!({ "port": port, "entry": spec.plan.entry });
     let preload = PRELOAD.replace("__SETTINGS__", &settings.to_string());
@@ -331,7 +332,14 @@ async fn launch(
         instance: &spec.instance,
         project: &spec.project,
     };
-    let context = image::context(&spec.root, &spec.plan, &preload, images, sink.as_ref())?;
+    let context = image::context(
+        &spec.root,
+        &spec.plan,
+        &preload,
+        images,
+        &base,
+        sink.as_ref(),
+    )?;
     let (tag, typescript) = (context.app.tag.clone(), context.typescript);
     let scripted = context.scripted.clone();
     let placeholders = context.placeholders.iter();

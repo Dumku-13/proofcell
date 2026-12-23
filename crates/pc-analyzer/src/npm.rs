@@ -5,6 +5,8 @@
 //! Only versions, tags and `npm:` aliases are installed, and lockfiles are cleared of
 //! everything else. No refused address is repeated in a message: it may hold a password.
 
+mod stale;
+pub use stale::out_of_sync;
 mod inventory;
 mod pnpm;
 mod registries;

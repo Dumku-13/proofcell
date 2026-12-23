@@ -1727,6 +1727,8 @@ async fn a_package_that_needs_an_install_script_is_named() {
             "package-lock.json",
             r#"{"lockfileVersion":3,"requires":true,"packages":{
                 "":{"dependencies":{"express":"^5","bcrypt":"5.1.1"}},
+                "node_modules/express":{"version":"5.1.0",
+                  "resolved":"https://registry.npmjs.org/express/-/express-5.1.0.tgz"},
                 "node_modules/bcrypt":{"version":"5.1.1",
                   "resolved":"https://registry.npmjs.org/bcrypt/-/bcrypt-5.1.1.tgz",
                   "hasInstallScript":true,
