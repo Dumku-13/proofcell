@@ -195,6 +195,45 @@ fn nosql() {
     quiet(r#"await Users.findOne({ name: String(req.body.name) });"#);
     quiet(r#"await Users.findOne({ _id: req.params.id });"#);
     quiet(r#"const list = [1]; list.find((x) => x === req.body.id);"#);
+    // Sequelize's and TypeORM's own `{ where: {...} }` convention: SQL, not
+    // a MongoDB-style operator object, regardless of whether a string
+    // operator like `$ne` would ever reach it -- a SQL ORM compares it as
+    // a plain string or rejects it by the column's type.
+    quiet(
+        r#"await AddressModel.findOne({ where: { id: req.params.id, UserId: req.body.UserId } });"#,
+    );
+    quiet(r#"await UserModel.findOne({ where: { id: req.body.id, role: "admin" } });"#);
+    // A `$`-prefixed key sitting next to `where` is not a shape either
+    // ORM's own options object has: kept flagged rather than trusting the
+    // `where` key alone, since this scanner cannot yet trace the call's
+    // receiver back to confirm it really is a SQL ORM model.
+    found(
+        r#"await Model.findOne({ where: { id: 1 }, $where: req.body.x });"#,
+        "static.nosqli",
+    );
+}
+
+#[test]
+fn nosql_is_quiet_in_a_file_that_imports_a_sql_orm() {
+    // Even without a `where` key (e.g. a primary-key lookup), find/findOne
+    // on a model from one of these packages is that ORM's own API.
+    quiet(
+        r#"const { Model } = require("sequelize");
+await Model.findOne(req.body);"#,
+    );
+    quiet(
+        r#"const { getRepository } = require("typeorm");
+await Model.find(req.query);"#,
+    );
+    // Not exempt when the file also imports a MongoDB-style driver: the
+    // two models are not necessarily the same one, and this scanner
+    // cannot yet trace a call's receiver back to which import defined it.
+    found(
+        r#"const { Model } = require("sequelize");
+const mongoose = require("mongoose");
+await Other.find(req.body);"#,
+        "static.nosqli",
+    );
 }
 
 #[test]
@@ -484,5 +523,38 @@ fn a_utf16_source_file_is_skipped_not_scanned_as_garbled_utf8() {
     assert!(
         !scan.files_read.contains(&"routes.js".to_owned()),
         "a UTF-16 file must not also be listed as read"
+    );
+}
+
+#[test]
+fn config_scan_on_a_large_file_stays_fast() {
+    // config::scan() used to call SourceFile::line_text for every node it
+    // visited, not only the rare one that becomes a finding; line_text
+    // itself rescans from the start of the file each call, so a large file
+    // made the whole walk quadratic in its size. 4000 lines of plain object
+    // literals -- large enough that the old behavior would take tens of
+    // seconds even in a debug build, small enough that a fixed one finishes
+    // in a blink.
+    let mut body = String::new();
+    for i in 0..4000 {
+        body.push_str(&format!(
+            "const o{i} = {{ a: {i}, b: 'x', c: {{ nested: {i} }} }};\n"
+        ));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("big.js"), body).unwrap();
+
+    let start = std::time::Instant::now();
+    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+    let elapsed = start.elapsed();
+
+    assert!(
+        scan.skipped.is_empty(),
+        "unexpected skip: {:?}",
+        scan.skipped
+    );
+    assert!(
+        elapsed.as_secs() < 5,
+        "config::scan should stay roughly linear in file size, took {elapsed:?}"
     );
 }

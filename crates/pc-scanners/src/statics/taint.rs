@@ -80,6 +80,12 @@ pub(crate) struct Engine<'t> {
     /// as "this count did not move while it was computed": checking
     /// `overflowed.len()` instead would miss a second cut in the same file.
     pub(super) truncations: u64,
+    /// Files that import a SQL ORM (sequelize, typeorm, prisma, knex).
+    /// `find`/`findOne`/etc. there is that ORM's own API, not a NoSQL
+    /// query object -- computed once up front, not per call site, so
+    /// checking it never repeats the per-call-site cost a large file would
+    /// otherwise pay again and again.
+    pub(super) sql_orm_files: HashSet<usize>,
 }
 
 const REQUEST_NAMES: [&str; 2] = ["req", "request"];
@@ -141,6 +147,12 @@ pub(crate) fn first_named(node: Node<'_>) -> Option<Node<'_>> {
 
 impl<'t> Engine<'t> {
     pub fn new(files: &'t [SourceFile], root: &'t Path) -> Self {
+        let sql_orm_files = files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| super::calls::is_sql_orm_file(&f.source))
+            .map(|(index, _)| index)
+            .collect();
         Self {
             files,
             root,
@@ -156,6 +168,7 @@ impl<'t> Engine<'t> {
             steps: 0,
             overflowed: HashSet::new(),
             truncations: 0,
+            sql_orm_files,
         }
     }
 
