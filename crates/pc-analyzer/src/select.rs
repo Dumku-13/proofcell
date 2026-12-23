@@ -223,6 +223,10 @@ impl Selection {
             .flat_map(|f| f.strings.iter().map(String::as_str))
             .collect();
         add_assets(&files, &strings, &mut sources, &mut assets);
+        let libraries = reached.iter().filter_map(facts_of);
+        if libraries.flat_map(|f| &f.packages).any(|p| p == "config") {
+            add_config_folder(&files, &mut assets);
+        }
         // `tsx` reads these to follow the same aliases the analyzer did.
         if sources.iter().any(|p| {
             [".ts", ".tsx", ".mts", ".cts"]
@@ -246,12 +250,17 @@ impl Selection {
                 || analysis.package.dev_dependencies.contains_key(*name)
         };
         packages.extend(analysis.aliases.packages.iter().filter(declared).cloned());
-        let refused = npm::refused_packages(root, &packages).map_err(anyhow::Error::msg)?;
         let services = if analysis.config.services.is_empty() {
             detect_services(analysis, &sources, &packages, &known)
         } else {
             analysis.config.services.clone()
         };
+        // A program that reads its own manifest may check that all it lists is there.
+        if assets.contains("package.json") {
+            let listed = analysis.package.dependencies.keys();
+            packages.extend(listed.filter(|p| !p.starts_with("@types/")).cloned());
+        }
+        let refused = npm::refused_packages(root, &packages).map_err(anyhow::Error::msg)?;
 
         packages.retain(|p| !refused.contains_key(p));
 
@@ -359,6 +368,30 @@ fn add_assets(
             assets.insert(path.clone());
         } else if ASSET_DIRS.iter().any(|d| inside(d)) {
             sources.insert(path.clone());
+        } else if inside("dist") || inside("build") {
+            // Built output that is named: served or checked for, not read as source.
+            assets.insert(path.clone());
+        }
+    }
+}
+
+/// The `config` package loads `config/` by its own convention, so no code names the files.
+/// `local*` is left out: it holds what is particular to one machine, often passwords.
+fn add_config_folder(files: &[(String, u64)], assets: &mut BTreeSet<String>) {
+    let formats = [
+        ".json", ".json5", ".yml", ".yaml", ".toml", ".js", ".cjs", ".mjs", ".ts",
+    ];
+    for (path, size) in files {
+        let Some(name) = path.strip_prefix("config/") else {
+            continue;
+        };
+        if *size <= MAX_ASSET_BYTES
+            && !name.contains('/')
+            && !name.to_lowercase().starts_with("local")
+            && !is_secret(path)
+            && formats.iter().any(|f| name.ends_with(f))
+        {
+            assets.insert(path.clone());
         }
     }
 }
