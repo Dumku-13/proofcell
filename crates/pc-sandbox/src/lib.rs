@@ -374,7 +374,7 @@ async fn launch(
         guard.check(id, "sandbox.start")?;
         let definition = services::definition(service.kind);
         sink.log("system", &format!("starting {}", definition.role));
-        let name = services::create(
+        let (name, seed) = services::create(
             &docker,
             owner,
             &network,
@@ -384,6 +384,9 @@ async fn launch(
         )
         .await?;
         docker::start(&docker, &name).await?;
+        if let Some(seed) = seed {
+            services::plant(&docker, &name, &seed).await?;
+        }
         wait_for(
             &docker,
             &gateway,
