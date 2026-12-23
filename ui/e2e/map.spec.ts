@@ -126,6 +126,8 @@ test("a failed run shows the line that matters, with the trace folded under Deta
 test("a file the endpoint may use is marked so, in words and by its outline", async ({ page }) => {
   await open(page, "maybe");
   await expect(node(page, "f:lib/audit.js")).toContainText("may be used");
+  await expect(node(page, "f:lib/audit.js").locator("[title]")).toHaveCSS("border-top-style", "dashed");
+  await expect(node(page, "f:server.js").locator("[title]")).toHaveCSS("border-top-style", "solid");
   // In full: the box has no room to say both what it is and that it is real.
   expect(await node(page, "f:lib/audit.js").locator(".text-xs").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(node(page, "f:lib/audit.js").locator(".border-dashed")).toHaveCount(1);
@@ -157,7 +159,7 @@ test("run-time folders by the dozen are a few boxes, with the two top levels in 
   await open(page, "wide");
   const frontend = node(page, "folders:frontend/src");
   await expect(frontend).toContainText("frontend/src/");
-  await expect(frontend).toContainText("84 folders read");
+  await expect(frontend).toContainText("17 folders read");
   await expect(node(page, "file:frontend/src/app/about")).toHaveCount(0);
 
   // Endpoint, what it uses, and what that uses: all of it without panning.
@@ -185,4 +187,29 @@ test("run-time folders by the dozen are a few boxes, with the two top levels in 
   await expect(node(page, "file:frontend/src/app/about")).toHaveCount(1);
   await page.getByRole("button", { name: "Close frontend/src/" }).click();
   await expect(frontend).toHaveCount(1);
+});
+
+test("folders that only may be used are left out, counted, and shown on request", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "wide");
+  const frontend = node(page, "folders:frontend/src");
+  const show = page.getByRole("checkbox", { name: "Show 67 folders the endpoint may use" });
+  await expect(show).not.toBeChecked();
+  await expect(frontend).toContainText("17 folders read");
+  // Code stays in view however unsure it is.
+  await expect(node(page, "file:routes/verify.js")).toContainText("may be used");
+
+  await show.check();
+  await expect(frontend).toContainText("67 of 84 may be used");
+  await expect(row(page, "frontend/src/")).toContainText("84 folders read at run time, 67 may be used");
+  await expectNoViolations(page);
+  expect(await smallTargets(page)).toEqual([]);
+
+  await show.uncheck();
+  await expect(frontend).toContainText("17 folders read");
+  // The phone's list follows the same switch.
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(show).toBeVisible();
+  await expect(row(page, "frontend/src/")).toContainText("17 folders read at run time");
+  await expect(row(page, "frontend/src/")).not.toContainText("may be used");
 });
