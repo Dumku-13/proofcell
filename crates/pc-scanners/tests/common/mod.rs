@@ -52,6 +52,8 @@ pub fn endpoint(
         file: file.into(),
         line: 1,
         handler: None,
+        handler_file: None,
+        handler_line: None,
         middlewares: middlewares.iter().map(|m| (*m).to_owned()).collect(),
         params: params
             .iter()
