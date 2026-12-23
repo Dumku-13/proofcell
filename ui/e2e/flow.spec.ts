@@ -109,3 +109,42 @@ test("says when Docker is off, the server is gone or the window is signed out", 
   await page.goto("/findings");
   await expect(page.getByRole("heading", { name: "Open Proofcell with the link it printed when it started." })).toBeVisible();
 });
+
+test("the dependency map keeps a margin as the window changes", async ({ page }) => {
+  const project = await firstProject(page);
+  await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /orders/:id")}`);
+  const nodes = page.locator(".react-flow__node");
+  for (const width of [1440, 1100, 760, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(nodes.first()).toBeVisible();
+    // Polled: the map refits a frame after the panel changes size.
+    await expect
+      .poll(
+        () =>
+          page.locator(".react-flow").evaluate((map) => {
+          const edge = map.getBoundingClientRect();
+          return Math.min(
+            ...[...map.querySelectorAll(".react-flow__node")].map((node) => {
+              const box = node.getBoundingClientRect();
+              return Math.min(box.left - edge.left, edge.right - box.right, box.top - edge.top, edge.bottom - box.bottom);
+            }),
+          );
+        }),
+        { message: `smallest margin at ${String(width)} px wide` },
+      )
+      .toBeGreaterThanOrEqual(24);
+  }
+});
+
+test("a second run is compared with the first, problems first", async ({ page }) => {
+  await finishedRun(page, "GET /users/search");
+  const second = await finishedRun(page, "GET /users/search");
+  await page.goto(`/runs/${second}/result?tab=changes`);
+  const panel = page.getByRole("tabpanel");
+  await expect(panel.getByText("Compared with the run of")).toBeVisible();
+  const order = await panel.innerText();
+  const at = ["New", "Not verified", "Still there", "Fixed"].map((title) => order.search(new RegExp(`^${title}\\b`, "m")));
+  expect(at.every((position) => position >= 0)).toBe(true);
+  expect([...at].sort((a, b) => a - b)).toEqual(at);
+  await expect(panel.getByRole("button", { name: "Copy again" })).toBeVisible();
+});
