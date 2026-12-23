@@ -27,6 +27,12 @@ The lead edits this file. Workers take the first open task in their list and log
 4. **Project settings screen** once the lead has merged `PUT /api/projects/{id}/config`.
 5. Check it on the real server, not only on the mock.
 
+## Tester
+
+1. Try the release build on varied small Express apps written for it, and on Juice Shop; report wrong, missing and misleading
+   results with the exact evidence. Details in `overnight/roles/tester.md`.
+2. Regression runs on `build/proofcell` when the lead asks.
+
 ## Lead
 
 1. `handler_file` / `handler_line` in `pc-core`; findings point at the handler.

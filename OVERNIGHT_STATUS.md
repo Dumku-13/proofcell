@@ -7,6 +7,7 @@ Kept by the lead. Started 2026-12-23, 22:55. Checkpoints: tags `checkpoint/*`.
 | Lead | `build/proofcell` | running |
 | Engine | `claude/engine-ac21cc` | see `overnight/engine.md` |
 | UI | `claude/ui-51aae2` | see `overnight/ui.md` |
+| Tester | `claude/tester` | see `overnight/tester.md` |
 
 ## Verified tonight
 

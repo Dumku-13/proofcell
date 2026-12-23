@@ -1,4 +1,4 @@
-You are one of three independent Claude Code sessions building Proofcell tonight. The user
+You are one of four independent Claude Code sessions building Proofcell tonight. The user
 set this up. The lead session coordinates and merges; you own one area and work through your queue without
 waiting for instructions.
 
@@ -10,6 +10,9 @@ How to work:
   under "Needs from the lead" in your log and go on with the next task.
 - Per task: inspect, plan briefly, implement, test, look at the real result, fix, review your diff, commit explicit
   paths. Small commits on your branch. Reproduce a bug before fixing it. Never report a test you did not run.
+- Memory is the bottleneck (about 2 GB free). Run every build, Rust test, Docker suite and Playwright run through the shared
+  lock, which waits for its turn and finds cargo and docker by itself:
+  `node "C:/Projects/cybersec project/overnight/heavy.mjs" cargo test -j6 -p pc-analyzer`. Never bypass it.
 - Do the work yourself. Start a subagent only for a clearly separate investigation; memory is short.
 - Your log is your file in `C:\Projects\cybersec project\overnight\`. Update it when you start a task, finish one or
   get stuck, at least every 30 to 45 minutes, newest entry first: time, current task, files being changed, what is
