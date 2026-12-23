@@ -4,7 +4,7 @@
 
 use super::{
     BAD_SOURCE, BAD_SPEC, ELSEWHERE, LOCKFILES, Registries, entry_problem, name_and_spec, read,
-    refused_spec, registry_path, shown, valid_name,
+    readable, refused_spec, registry_path, shown, valid_name,
 };
 use pc_core::Dependency;
 use serde_json::{Map, Value};
@@ -122,9 +122,9 @@ fn listing(root: &Path, original: Option<&Path>) -> Result<Inventory, String> {
             Ok(Some(bytes)) if name == "yarn.lock" => {
                 yarn(&String::from_utf8_lossy(&bytes), &declared).map_err(str::to_owned)
             }
-            Ok(Some(bytes)) => {
-                package_lock(&bytes, &declared, registries.as_ref()).map_err(str::to_owned)
-            }
+            Ok(Some(bytes)) => readable(name, bytes)
+                .and_then(|lock| package_lock(&lock.bytes, &declared, registries.as_ref()))
+                .map_err(str::to_owned),
             Err(why) => Err(why),
         };
         return Ok(match listed {
