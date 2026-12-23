@@ -169,6 +169,32 @@ fn flow_finding(project_id: Uuid, hit: &Hit, nth: usize) -> Finding {
     out
 }
 
+/// A relative path for reporting even when the real one is not valid
+/// Unicode: `pc_js::relative` (which `read_other`'s own output otherwise
+/// uses) returns `None` for that case, which must never mean the file is
+/// silently left out of `skipped` too.
+fn relative_lossy(root: &Path, path: &Path) -> String {
+    pc_js::relative(root, path).unwrap_or_else(|| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    })
+}
+
+/// A byte-order mark, or enough NUL bytes in the first stretch of the file
+/// to say this is UTF-16 or similar, not UTF-8: decoding it as UTF-8 regardless
+/// (lossily) would turn every secret and every brace in it to replacement
+/// characters, which must read as "not checked", never as "checked and
+/// clean".
+fn looks_like_utf16(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return true;
+    }
+    let sample = &bytes[..bytes.len().min(256)];
+    sample.len() >= 4 && sample.iter().filter(|b| **b == 0).count() * 3 >= sample.len()
+}
+
 /// `skipped` gets a `(path, reason)` for every config-like file this could
 /// not read, the same honesty the source files get: a secret in a file
 /// this never actually looked at must never read as one it checked and
@@ -180,9 +206,10 @@ fn read_other(root: &Path, skipped: &mut Vec<(String, String)>) -> Vec<(String, 
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) => {
-                if let Some(rel) = pc_js::relative(root, &dir) {
-                    skipped.push((rel, format!("could not list this folder: {e}")));
-                }
+                skipped.push((
+                    relative_lossy(root, &dir),
+                    format!("could not list this folder: {e}"),
+                ));
                 continue;
             }
         };
@@ -191,23 +218,21 @@ fn read_other(root: &Path, skipped: &mut Vec<(String, String)>) -> Vec<(String, 
                 Ok(entry) => entry,
                 Err(e) => {
                     skipped.push((
-                        pc_js::relative(root, &dir).unwrap_or_default(),
+                        relative_lossy(root, &dir),
                         format!("could not read an entry in this folder: {e}"),
                     ));
                     continue;
                 }
             };
             let path = entry.path();
-            let rel = pc_js::relative(root, &path);
+            let rel = relative_lossy(root, &path);
             let kind = match entry.file_type() {
                 Ok(kind) => kind,
                 Err(e) => {
-                    if let Some(rel) = rel {
-                        skipped.push((
-                            rel,
-                            format!("could not tell what kind of entry this is: {e}"),
-                        ));
-                    }
+                    skipped.push((
+                        rel,
+                        format!("could not tell what kind of entry this is: {e}"),
+                    ));
                     continue;
                 }
             };
@@ -228,12 +253,14 @@ fn read_other(root: &Path, skipped: &mut Vec<(String, String)>) -> Vec<(String, 
             if !kind.is_file() || !config || skip {
                 continue;
             }
-            let Some(rel) = rel else { continue };
             match entry.metadata() {
                 Ok(m) if m.len() > 512 * 1024 => {
                     skipped.push((rel, "it is over 512 KiB".into()));
                 }
                 Ok(_) => match std::fs::read(&path) {
+                    Ok(bytes) if looks_like_utf16(&bytes) => {
+                        skipped.push((rel, "it looks like UTF-16, not UTF-8".into()));
+                    }
                     Ok(bytes) => out.push((rel, String::from_utf8_lossy(&bytes).into_owned())),
                     Err(e) => skipped.push((rel, format!("could not read it: {e}"))),
                 },
@@ -296,18 +323,36 @@ pub struct StaticScan {
 /// guessing. The server already drops a finding that names a different
 /// endpoint than the one being tested, so a wrong guess here would hide a
 /// real finding, not merely mislabel it.
+///
+/// Known limit: this has no handler span from `pc_analyzer`, only each
+/// route's own registration line, so "nearest preceding registration" is
+/// an approximation of "which handler the finding's line is inside", not
+/// the thing itself. It is exact for the common shape every fixture here
+/// uses (one handler's body between its own registration and the next
+/// one's), but a helper function defined between two registrations and
+/// called from a *later* one, not the nearer one, would be attributed to
+/// the wrong route. Fixing that needs `pc_analyzer` to expose where a
+/// handler (or a traced call chain into a shared helper) actually starts
+/// and ends, not just where it is registered.
 fn attribute_routes(root: &Path, findings: &mut [Finding]) {
     let Ok(endpoints) = pc_analyzer::list_endpoints(root) else {
         return;
     };
     // Per file, route registration lines in descending order, so the first
-    // one at or before a finding's line is its nearest enclosing route.
-    let mut by_file: HashMap<&str, Vec<(u32, &str)>> = HashMap::new();
+    // one at or before a finding's line is its nearest enclosing route --
+    // `None` when more than one distinct endpoint registers on that exact
+    // line (an array of routes built in one expression, say), since there
+    // is then no single right answer and guessing one could hide the
+    // finding from whichever endpoint it was not attributed to: the server
+    // only shows a finding under the endpoint it names.
+    let mut by_file: HashMap<&str, Vec<(u32, Option<&str>)>> = HashMap::new();
     for endpoint in &endpoints {
-        by_file
-            .entry(endpoint.file.as_str())
-            .or_default()
-            .push((endpoint.line, endpoint.id.as_str()));
+        let lines = by_file.entry(endpoint.file.as_str()).or_default();
+        match lines.iter_mut().find(|(line, _)| *line == endpoint.line) {
+            Some((_, slot)) if *slot != Some(endpoint.id.as_str()) => *slot = None,
+            Some(_) => {}
+            None => lines.push((endpoint.line, Some(endpoint.id.as_str()))),
+        }
     }
     for lines in by_file.values_mut() {
         lines.sort_by_key(|(line, _)| std::cmp::Reverse(*line));
@@ -322,7 +367,7 @@ fn attribute_routes(root: &Path, findings: &mut [Finding]) {
         let Some(routes) = by_file.get(file) else {
             continue;
         };
-        if let Some((_, id)) = routes.iter().find(|(route_line, _)| *route_line <= line) {
+        if let Some((_, Some(id))) = routes.iter().find(|(route_line, _)| *route_line <= line) {
             found.endpoint_id = Some((*id).to_owned());
         }
     }
