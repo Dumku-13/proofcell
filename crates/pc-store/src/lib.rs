@@ -3,12 +3,13 @@
 
 use anyhow::{Context, Result};
 use pc_core::{
-    EventKind, Finding, FindingSource, Project, Session, SessionEvent, SessionStatus,
+    CheckResult, EventKind, Finding, FindingSource, Project, Session, SessionEvent, SessionStatus,
     SeverityCounts,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
+use std::collections::HashSet;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -186,6 +187,10 @@ impl Store {
             s.status = SessionStatus::Failed;
             s.error = Some("Proofcell stopped while this run was in progress".into());
             s.finished_at = Some(chrono::Utc::now());
+            s.counts = SeverityCounts::default();
+            for f in self.findings(None, Some(s.id)).await? {
+                s.counts.add(f.severity);
+            }
             self.save_session(&s).await?;
             let last: i64 =
                 sqlx::query("SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?")
@@ -280,8 +285,15 @@ impl Store {
         Ok(())
     }
 
-    /// Swaps the results of the last project-wide static scan for new ones.
-    pub async fn replace_scan(&self, project: Uuid, findings: &[Finding]) -> Result<()> {
+    /// Swaps the results of the last project-wide static scan for new ones. A `complete`
+    /// scan, one that read every file, also closes what earlier runs found in the source
+    /// and it did not.
+    pub async fn replace_scan(
+        &self,
+        project: Uuid,
+        findings: &[Finding],
+        complete: bool,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM findings WHERE project_id = ? AND session_id IS NULL")
             .bind(project.to_string())
@@ -289,6 +301,67 @@ impl Store {
             .await?;
         for f in findings {
             insert_finding(&mut tx, f).await?;
+        }
+        if complete {
+            sqlx::query(
+                "UPDATE findings SET resolved_by = 'scan'
+                 WHERE project_id = ?1 AND session_id IS NOT NULL AND resolved_by IS NULL
+                   AND data ->> 'source' = 'static'
+                   AND data ->> 'fingerprint' NOT IN (
+                       SELECT data ->> 'fingerprint' FROM findings
+                       WHERE project_id = ?1 AND session_id IS NULL)",
+            )
+            .bind(project.to_string())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Closes the earlier findings of this endpoint that a completed run proves gone.
+    pub async fn resolve(&self, after: &Session, checks: &[CheckResult]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let found: HashSet<String> =
+            sqlx::query("SELECT data ->> 'fingerprint' FROM findings WHERE session_id = ?")
+                .bind(after.id.to_string())
+                .fetch_all(&mut *tx)
+                .await?
+                .iter()
+                .map(|r| r.try_get(0))
+                .collect::<Result<_, _>>()?;
+        let earlier = sqlx::query(
+            "SELECT f.data, s.data AS session FROM findings f JOIN sessions s ON s.id = f.session_id
+             WHERE s.project_id = ? AND s.endpoint_id = ? AND s.id <> ? AND s.created_at < ?
+               AND f.resolved_by IS NULL",
+        )
+        .bind(after.project_id.to_string())
+        .bind(&after.endpoint_id)
+        .bind(after.id.to_string())
+        .bind(after.created_at.to_rfc3339())
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in &earlier {
+            let finding: Finding = from_json(row)?;
+            let before: Session = serde_json::from_str(row.try_get("session")?)?;
+            if found.contains(&finding.fingerprint)
+                || !finding.proven_gone(&before.suites, &after.suites, checks)
+            {
+                continue;
+            }
+            let is_static = matches!(finding.source, FindingSource::Static);
+            // The project-wide scan may hold a copy of the same source finding.
+            sqlx::query(
+                "UPDATE findings SET resolved_by = ?1 WHERE id = ?2
+                 OR (?3 AND session_id IS NULL AND project_id = ?4 AND data ->> 'fingerprint' = ?5)",
+            )
+            .bind(after.id.to_string())
+            .bind(finding.id.to_string())
+            .bind(is_static)
+            .bind(finding.project_id.to_string())
+            .bind(&finding.fingerprint)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -324,23 +397,19 @@ impl Store {
             .transpose()
     }
 
-    /// What is wrong right now, most severe first. Each problem appears once, although
-    /// every run stores its own copy: only the latest completed run of each endpoint
-    /// counts, plus the latest scan.
+    /// What is wrong as far as we know, most severe first: everything found that no later
+    /// run or scan proved gone. Each problem appears once, with its newest evidence,
+    /// although every run stores its own copy.
     pub async fn open_findings(&self, project: Option<Uuid>) -> Result<Vec<Finding>> {
         let rows = sqlx::query(
-            "SELECT f.data FROM findings f LEFT JOIN sessions s ON s.id = f.session_id
-             WHERE (?1 IS NULL OR f.project_id = ?1) AND (f.session_id IS NULL OR s.id = (
-                 SELECT id FROM sessions l
-                 WHERE l.project_id = s.project_id AND l.endpoint_id = s.endpoint_id
-                   AND l.status = 'completed'
-                 ORDER BY l.created_at DESC LIMIT 1))
-             ORDER BY f.severity DESC, f.session_id IS NULL, f.rowid",
+            "SELECT data FROM findings
+             WHERE (?1 IS NULL OR project_id = ?1) AND resolved_by IS NULL
+             ORDER BY severity DESC, session_id IS NULL, rowid DESC",
         )
         .bind(project.map(|p| p.to_string()))
         .fetch_all(&self.pool)
         .await?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut open = Vec::new();
         for row in &rows {
             let f: Finding = from_json(row)?;
@@ -384,14 +453,16 @@ impl Store {
 }
 
 async fn insert_finding(tx: &mut sqlx::SqliteConnection, f: &Finding) -> Result<()> {
-    sqlx::query("INSERT INTO findings VALUES (?, ?, ?, ?, ?)")
-        .bind(f.id.to_string())
-        .bind(f.project_id.to_string())
-        .bind(f.session_id.map(|s| s.to_string()))
-        .bind(f.severity as i64)
-        .bind(to_json(f)?)
-        .execute(tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO findings (id, project_id, session_id, severity, data) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(f.id.to_string())
+    .bind(f.project_id.to_string())
+    .bind(f.session_id.map(|s| s.to_string()))
+    .bind(f.severity as i64)
+    .bind(to_json(f)?)
+    .execute(tx)
+    .await?;
     Ok(())
 }
 
@@ -399,7 +470,7 @@ async fn insert_finding(tx: &mut sqlx::SqliteConnection, f: &Finding) -> Result<
 mod tests {
     use super::*;
     use chrono::{Duration, Utc};
-    use pc_core::{Confidence, Evidence, Severity, Suite};
+    use pc_core::{CheckOutcome, Confidence, Evidence, Severity, Suite};
 
     async fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
@@ -496,27 +567,94 @@ mod tests {
         assert!(db.findings(None, None).await.unwrap().is_empty());
     }
 
+    fn a_check(rule: &str, suite: Suite, outcome: CheckOutcome) -> CheckResult {
+        CheckResult {
+            rule_id: rule.into(),
+            title: String::new(),
+            suite,
+            outcome,
+            requests: 1,
+            note: None,
+            covered: vec!["q".into(), "a.js".into()],
+        }
+    }
+
     #[tokio::test]
-    async fn counts_only_the_latest_run_and_each_problem_once() {
+    async fn a_problem_stays_open_until_a_run_proves_it_gone() {
         let (_dir, db) = store().await;
         let p = a_project();
         db.save_project(&p).await.unwrap();
-        let old = a_session(&p, SessionStatus::Completed, 10);
-        let new = a_session(&p, SessionStatus::Completed, 1);
-        for s in [&old, &new] {
+        let first = a_session(&p, SessionStatus::Completed, 10);
+        let failed = a_session(&p, SessionStatus::Failed, 5);
+        let last = a_session(&p, SessionStatus::Completed, 1);
+        for s in [&first, &failed, &last] {
             db.save_session(s).await.unwrap();
         }
         db.add_findings(&[
-            a_finding(&p, Some(&old), "fixed-since", Severity::Critical),
-            a_finding(&p, Some(&new), "same", Severity::High),
-            a_finding(&p, Some(&new), "same", Severity::High),
+            a_finding(&p, Some(&first), "a", Severity::Critical),
+            a_finding(&p, Some(&first), "b", Severity::High),
+            a_finding(&p, Some(&failed), "b", Severity::High),
+            a_finding(&p, Some(&failed), "c", Severity::Low),
         ])
         .await
         .unwrap();
-        let counts = db.open_counts().await.unwrap();
-        assert_eq!((counts.critical, counts.high), (0, 1));
-        assert_eq!(db.previous_session(&new).await.unwrap().unwrap().id, old.id);
-        assert!(db.previous_session(&old).await.unwrap().is_none());
+        let open = async || {
+            let c = db.open_counts().await.unwrap();
+            (c.critical, c.high, c.low)
+        };
+        assert_eq!(open().await, (1, 1, 1), "once each, a failed run's too");
+        let other = a_check("other", Suite::Authentication, CheckOutcome::Passed);
+        db.resolve(&last, &[other]).await.unwrap();
+        assert_eq!(open().await, (1, 1, 1), "nothing was tested again");
+        db.add_findings(&[a_finding(&p, Some(&last), "b", Severity::High)])
+            .await
+            .unwrap();
+        let same = a_check("r", Suite::Injection, CheckOutcome::Passed);
+        let baseline = a_check("baseline", Suite::Injection, CheckOutcome::Passed);
+        db.resolve(&last, &[baseline, same]).await.unwrap();
+        assert_eq!(open().await, (0, 1, 0), "only what is still found");
+        assert_eq!(db.findings(None, Some(first.id)).await.unwrap().len(), 2);
+        let previous = db.previous_session(&last).await.unwrap().unwrap();
+        assert_eq!(previous.id, first.id);
+        assert!(db.previous_session(&first).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn runs_and_scans_close_each_others_source_findings() {
+        let (_dir, db) = store().await;
+        let p = a_project();
+        db.save_project(&p).await.unwrap();
+        let (old, new) = (
+            a_session(&p, SessionStatus::Completed, 9),
+            a_session(&p, SessionStatus::Completed, 1),
+        );
+        db.save_session(&old).await.unwrap();
+        db.save_session(&new).await.unwrap();
+        let source = |s, print| Finding {
+            source: FindingSource::Static,
+            file: Some("a.js".into()),
+            ..a_finding(&p, s, print, Severity::High)
+        };
+        db.add_findings(&[source(Some(&old), "a"), source(Some(&old), "b")])
+            .await
+            .unwrap();
+        let open = async || {
+            let list = db.open_findings(Some(p.id)).await.unwrap();
+            let mut prints: Vec<_> = list.into_iter().map(|f| f.fingerprint).collect();
+            prints.sort();
+            prints.concat()
+        };
+        db.replace_scan(p.id, &[source(None, "a")], false)
+            .await
+            .unwrap();
+        assert_eq!(open().await, "ab", "an incomplete scan closes nothing");
+        db.replace_scan(p.id, &[source(None, "a")], true)
+            .await
+            .unwrap();
+        assert_eq!(open().await, "a");
+        let check = a_check("static", Suite::Static, CheckOutcome::Passed);
+        db.resolve(&new, &[check]).await.unwrap();
+        assert_eq!(open().await, "", "the scan's copy is closed too");
     }
 
     #[tokio::test]
@@ -530,7 +668,7 @@ mod tests {
             .await
             .unwrap();
         for print in ["scan1", "scan2"] {
-            db.replace_scan(p.id, &[a_finding(&p, None, print, Severity::Low)])
+            db.replace_scan(p.id, &[a_finding(&p, None, print, Severity::Low)], true)
                 .await
                 .unwrap();
         }
@@ -554,7 +692,12 @@ mod tests {
         for s in [&running, &done] {
             db.save_session(s).await.unwrap();
         }
+        db.add_findings(&[a_finding(&p, Some(&running), "x", Severity::High)])
+            .await
+            .unwrap();
         assert_eq!(db.fail_interrupted().await.unwrap(), 1);
+        let counts = db.session(running.id).await.unwrap().unwrap().counts;
+        assert_eq!(counts.high, 1, "what it proved is counted");
         assert_eq!(
             db.event_count(running.id, EventKind::Status).await.unwrap(),
             1

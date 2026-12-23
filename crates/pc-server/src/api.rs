@@ -10,8 +10,8 @@ use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::Stream;
 use pc_core::{
-    AuthzMatrix, CheckOutcome, CheckResult, Endpoint, EventKind, Finding, FindingSource, Project,
-    Session, SessionDiff, SessionResult, SessionStatus, SeverityCounts, Suite,
+    AuthzMatrix, CheckResult, Endpoint, EventKind, Finding, FindingSource, Project, Session,
+    SessionDiff, SessionResult, SessionStatus, SeverityCounts, Suite,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,7 @@ pub fn router(state: Shared, ui: Option<PathBuf>) -> Router {
         .route("/findings/{id}/replay", post(replay))
         .route("/audit", get(audit))
         .route("/kill", post(kill))
+        .merge(crate::deps::routes())
         .fallback(|| async { missing("API route") })
         .with_state(state.clone());
     let mut app = Router::new().nest("/api", api);
@@ -333,17 +334,24 @@ async fn sync_project(
     State(s): State<Shared>,
     UrlPath(id): UrlPath<Uuid>,
 ) -> ApiResult<Json<Project>> {
-    let project = find_project(&s, id).await?;
-    if s.has_runs(Some(id)) {
-        return Err(conflict(
-            "A run of this project is active. Wait for it or cancel it first.",
-        ));
-    }
-    let source = import::check_source(&project.source_path, &s.data_dir).map_err(bad)?;
-    let old = project.workspace_path.clone();
-    let project = load(&s, source, project).await?;
-    drop_workspace(&s, &old).await;
-    Ok(Json(project))
+    // A task of its own: a client that hangs up must not end this halfway.
+    tokio::spawn(async move {
+        let _change = s.change_project(id).ok_or_else(in_use)?;
+        let project = find_project(&s, id).await?;
+        let source = import::check_source(&project.source_path, &s.data_dir).map_err(bad)?;
+        let old = project.workspace_path.clone();
+        let project = load(&s, source, project).await?;
+        drop_workspace(&s, &old).await;
+        Ok(Json(project))
+    })
+    .await
+    .map_err(bad)?
+}
+
+fn in_use() -> ApiError {
+    conflict(
+        "This project is in use by a run, replay, scan or copy. Wait for it or cancel it first.",
+    )
 }
 
 /// Deletes one of our own copies, and refuses any other path.
@@ -361,14 +369,16 @@ async fn delete_project(
     State(s): State<Shared>,
     UrlPath(id): UrlPath<Uuid>,
 ) -> ApiResult<StatusCode> {
+    let _change = s.change_project(id).ok_or_else(in_use)?;
     let project = find_project(&s, id).await?;
-    if s.has_runs(Some(id)) {
-        return Err(conflict(
-            "A run of this project is active. Cancel it first.",
-        ));
-    }
     s.store.delete_project(id).await?;
     drop_workspace(&s, &project.workspace_path).await;
+    if s.engine.docker_version().await.is_some() {
+        match s.engine.remove_images(id).await {
+            Ok(n) => tracing::info!("removed {n} images of project {id}"),
+            Err(e) => tracing::warn!("could not remove the images of project {id}: {e:#}"),
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -480,13 +490,15 @@ async fn scan(
     State(s): State<Shared>,
     UrlPath(id): UrlPath<Uuid>,
 ) -> ApiResult<Json<Vec<Finding>>> {
+    let _hold = s.use_project(id).ok_or_else(in_use)?;
     let project = find_project(&s, id).await?;
     let engine = s.engine.clone();
     let found = tokio::task::spawn_blocking(move || {
         engine.scan(Path::new(&project.workspace_path), project.id)
     });
     let mut scan = found.await.map_err(bad)??;
-    if !scan.skipped.is_empty() {
+    let complete = scan.skipped.is_empty();
+    if !complete {
         // A file this scan could not (fully) read must not read as clean: do
         // not wipe out whatever a previous, complete scan found there.
         tracing::warn!(
@@ -510,13 +522,48 @@ async fn scan(
                 scan.findings.push(old);
             }
         }
+        // Said where the results are, not only in the server's log.
+        let gaps = scan.skipped.iter().map(|(f, why)| not_analyzed(id, f, why));
+        let gaps: Vec<Finding> = gaps
+            .filter(|gap| {
+                !scan
+                    .findings
+                    .iter()
+                    .any(|f| f.fingerprint == gap.fingerprint)
+            })
+            .collect();
+        scan.findings.extend(gaps);
     }
-    s.store.replace_scan(id, &scan.findings).await?;
+    s.store.replace_scan(id, &scan.findings, complete).await?;
     // Read back, so the order is the same as everywhere else.
     let all = s.store.findings(Some(id), None).await?;
     Ok(Json(
         all.into_iter().filter(|f| f.session_id.is_none()).collect(),
     ))
+}
+
+/// A gap in the scan, shown among its results: "nothing found" must never mean "not read".
+fn not_analyzed(project_id: Uuid, file: &str, why: &str) -> Finding {
+    let rule = "static.coverage";
+    Finding {
+        id: Uuid::new_v4(),
+        project_id,
+        session_id: None,
+        source: FindingSource::Static,
+        rule_id: rule.into(),
+        title: "This file could not be fully analyzed".into(),
+        severity: pc_core::Severity::Info,
+        confidence: pc_core::Confidence::High,
+        cwe: "CWE-1059".into(),
+        file: Some(file.into()),
+        line: None,
+        endpoint_id: None,
+        param: None,
+        fingerprint: Finding::fingerprint_of(&[rule, file]),
+        description: format!("Not fully analyzed: {why}. Problems in this file can go unnoticed."),
+        evidence: pc_core::Evidence::default(),
+        recommendation: "Review this file by hand, or split it up and scan again.".into(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -548,6 +595,7 @@ async fn add_session(
             "The kill switch is on. Turn it off to start a run.",
         ));
     }
+    let hold = s.use_project(body.project_id).ok_or_else(in_use)?;
     let project = find_project(&s, body.project_id).await?;
     if !s
         .endpoints(&project)
@@ -575,7 +623,7 @@ async fn add_session(
         error: None,
         counts: SeverityCounts::default(),
     };
-    run::start(&s, session.clone(), project).await?;
+    run::start(&s, session.clone(), project, hold).await?;
     Ok(Json(session))
 }
 
@@ -659,31 +707,6 @@ async fn diff(
     Ok(Json(compare(before, old, after)))
 }
 
-/// Did the check that found this run properly the second time, so that its absence means
-/// something?
-fn vouched_for(finding: &Finding, checks: &[CheckResult]) -> bool {
-    match finding.source {
-        // Source analysis reads everything again whatever else it finds, unless it had to
-        // leave files out.
-        FindingSource::Static => {
-            let mut outcomes = checks
-                .iter()
-                .filter(|c| c.suite == Suite::Static)
-                .map(|c| c.outcome)
-                .peekable();
-            outcomes.peek().is_some()
-                && outcomes.all(|o| matches!(o, CheckOutcome::Passed | CheckOutcome::Failed))
-        }
-        FindingSource::Dynamic => checks.iter().any(|c| {
-            c.outcome == CheckOutcome::Passed
-                && finding
-                    .rule_id
-                    .strip_prefix(&c.rule_id)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        }),
-    }
-}
-
 fn compare(before: Session, old: Vec<Finding>, after: SessionResult) -> SessionDiff {
     let prints = |list: &[Finding]| -> HashSet<String> {
         list.iter().map(|f| f.fingerprint.clone()).collect()
@@ -696,7 +719,10 @@ fn compare(before: Session, old: Vec<Finding>, after: SessionResult) -> SessionD
     let (fixed, unverified) = old
         .into_iter()
         .filter(|f| !new_prints.contains(&f.fingerprint))
-        .partition(|f| vouched_for(f, &after.checks));
+        .partition(|f| {
+            after.session.status == SessionStatus::Completed
+                && f.proven_gone(&before.suites, &after.session.suites, &after.checks)
+        });
     SessionDiff {
         before,
         after: after.session,
@@ -860,8 +886,9 @@ async fn replay(
     if finding.evidence.request.is_none() {
         return Err(bad("This finding has no request to replay"));
     }
+    let hold = s.use_project(finding.project_id).ok_or_else(in_use)?;
     let project = find_project(&s, finding.project_id).await?;
-    Ok(Json(run::replay(s, project, finding).await?))
+    Ok(Json(run::replay(s, project, finding, hold).await?))
 }
 
 #[derive(Deserialize)]
@@ -905,7 +932,7 @@ async fn kill(State(s): State<Shared>, Json(body): Json<Kill>) -> ApiResult<Json
         s.store.set(KILL_SETTING, "on").await?;
         // Every run removes its own sandbox. Give them a moment, then sweep.
         for _ in 0..60 {
-            if !s.has_runs(None) {
+            if !s.has_runs() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;

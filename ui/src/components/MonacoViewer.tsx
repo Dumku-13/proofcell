@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { reveal } from "../lib/text";
 import type { CodeViewerProps } from "./CodeViewer";
 import { monaco } from "./monaco";
 
@@ -52,10 +51,7 @@ export default function MonacoViewer({ path, content, line, marks }: CodeViewerP
   useEffect(() => {
     const instance = editor.current;
     if (!instance) return;
-    const all = [
-      ...(marks ?? []).map((m) => ({ line: m.line, note: m.note, main: false })),
-      ...(line ? [{ line, note: "", main: true }] : []),
-    ];
+    const all = [...(marks ?? []).map((m) => ({ line: m.line, main: false })), ...(line ? [{ line, main: true }] : [])];
     decorations.current?.set(
       all.map((m) => ({
         range: new monaco.Range(m.line, 1, m.line, 1),
@@ -63,7 +59,6 @@ export default function MonacoViewer({ path, content, line, marks }: CodeViewerP
           isWholeLine: true,
           className: m.main ? "code-line-main" : "code-line-mark",
           linesDecorationsClassName: m.main ? "code-gutter-main" : "code-gutter-mark",
-          ...(m.note ? { hoverMessage: { value: reveal(m.note).replace(/[\\`*_[\]<>]/g, "\\$&") } } : {}),
         },
       })),
     );

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowClockwiseIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
@@ -54,7 +55,7 @@ function Result({ result }: { result: SessionResult }) {
 
   return (
     <Page wide>
-      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link text-sm">
+      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link link-target text-sm">
         {result.project_name}
       </Link>
       <div className="mt-1" />
@@ -95,8 +96,14 @@ function Result({ result }: { result: SessionResult }) {
         <div>
           <p className="text-xs text-ink-3">Checks</p>
           <p className="text-sm tabular-nums">
-            <span className="text-high">{outcomes.failed} failed</span>, <span className="text-pass">{outcomes.passed} passed</span>,{" "}
-            <span className="text-medium">{outcomes.inconclusive} inconclusive</span>, <span className="text-ink-3">{outcomes.skipped} skipped</span>
+            {(["failed", "passed", "inconclusive", "skipped"] as const).map((outcome, i) => (
+              <Fragment key={outcome}>
+                {i > 0 && ", "}
+                <span className={outcomes[outcome] ? OUTCOME_TONE[outcome] : "text-ink-3"}>
+                  {outcomes[outcome]} {outcome}
+                </span>
+              </Fragment>
+            ))}
           </p>
         </div>
       </section>
@@ -142,6 +149,8 @@ function Result({ result }: { result: SessionResult }) {
     </Page>
   );
 }
+
+const OUTCOME_TONE = { failed: "text-high", passed: "text-pass", inconclusive: "text-medium", skipped: "text-ink-3" };
 
 const FORMATS = [
   ["md", "Markdown"],

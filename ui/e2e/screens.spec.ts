@@ -1,9 +1,11 @@
-import { expect, expectNoViolations, finishedRun, firstProject, test } from "./support";
+import { expect, expectNoViolations, finishedRun, firstProject, smallTargets, test } from "./support";
 
 async function screens(page: import("@playwright/test").Page) {
   const project = await firstProject(page);
   const run = await finishedRun(page, "GET /users/search");
+  const result = (await (await page.request.get(`/api/sessions/${run}/result`)).json()) as { findings: { id: string }[] };
   return [
+    `/runs/${run}/result?finding=${result.findings[0]?.id ?? ""}`,
     "/",
     "/import",
     "/projects",
@@ -31,7 +33,7 @@ for (const [name, viewport] of [
   test.describe(name, () => {
     test.use({ viewport });
 
-    test("every screen passes axe and fits the width", async ({ page }) => {
+    test("every screen passes axe, fits the width and has targets big enough", async ({ page }) => {
       test.setTimeout(150_000);
       for (const path of await screens(page)) {
         await test.step(path, async () => {
@@ -40,6 +42,7 @@ for (const [name, viewport] of [
           await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
           expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
           await expectNoViolations(page);
+          if (name === "phone") expect.soft(await smallTargets(page), path).toEqual([]);
         });
       }
     });

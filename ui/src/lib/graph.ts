@@ -9,6 +9,10 @@ export const PER_ROW = 4;
 /** How many nodes a row can hold in a drawing this wide without shrinking the text too much. */
 export const perRowFor = (width: number) => Math.min(PER_ROW, Math.max(2, Math.floor(width / 195)));
 
+/** The smallest zoom at which the labels still read, and the room kept around the drawing. */
+export const MIN_ZOOM = 0.7;
+export const MAP_MARGIN = 32;
+
 export type Point = { x: number; y: number };
 export type Placed = { node: GraphNode; x: number; y: number };
 export type Routed = DependencyGraph["edges"][number] & { points: Point[] };
@@ -94,6 +98,18 @@ function route(from: Point, to: Point, via: Point[], rows: number[]): Point[] {
     { x: to.x, y: to.y - half - stub },
     { x: to.x, y: to.y - half },
   ];
+}
+
+/** The fullest rows that still fit a panel this wide, else the narrowest drawing there is. */
+export function fitLayout(graph: DependencyGraph, width: number) {
+  const most = perRowFor(width);
+  let narrowest = { ...layoutGraph(graph, most), perRow: most };
+  for (let perRow = most; perRow >= 2; perRow -= 1) {
+    const layout = { ...layoutGraph(graph, perRow), perRow };
+    if (layout.width * MIN_ZOOM + 2 * MAP_MARGIN <= width) return layout;
+    if (layout.width < narrowest.width) narrowest = layout;
+  }
+  return narrowest;
 }
 
 const ORDER = { missing: 0, mocked: 1, real: 2 } as const;

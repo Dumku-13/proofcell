@@ -7,6 +7,7 @@ use pc_core::{
     Finding, FindingSource, HttpRequest, HttpResponse, Role, Severity, Suite, TargetError,
 };
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -115,6 +116,9 @@ struct Current {
     found: bool,
     inconclusive: Option<String>,
     note: Option<String>,
+    /// Keys of the inputs that got a payload, and of those where one went unanswered.
+    probed: BTreeSet<String>,
+    unanswered: BTreeSet<String>,
 }
 
 pub(crate) struct Runner<'a> {
@@ -124,6 +128,8 @@ pub(crate) struct Runner<'a> {
     pub scanned: u32,
     total: u32,
     current: Option<Current>,
+    /// Name and key of every input of the endpoint, set once they are known.
+    pub inputs: Vec<(String, String)>,
     findings: Vec<Finding>,
     /// (Canary value, channel) a more specific check already explained (path
     /// traversal reading the planted file out of the *response*, say). The
@@ -156,6 +162,7 @@ impl<'a> Runner<'a> {
             scanned: 0,
             total: 0,
             current: None,
+            inputs: Vec::new(),
             findings: Vec::new(),
             accounted_canaries: std::collections::HashSet::new(),
             answered_any: false,
@@ -200,6 +207,8 @@ impl<'a> Runner<'a> {
             found: false,
             inconclusive: None,
             note: None,
+            probed: BTreeSet::new(),
+            unanswered: BTreeSet::new(),
         });
     }
 
@@ -224,6 +233,41 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// Records that a payload in this input was sent and what became of it. An input counts
+    /// as examined only if the app dealt with every payload.
+    pub fn probed(&mut self, input: String, reply: &Reply) {
+        let headers = &reply.request.headers;
+        if headers.values().any(|v| v.contains(char::is_control)) {
+            // HTTP cannot carry this value, so an attacker could not send it either.
+            return;
+        }
+        let silent = reply.response.is_none() || reply.status() == 429;
+        if silent {
+            self.inconclusive(format!("a payload in {input} got no answer from the app"));
+        }
+        if let Some(c) = &mut self.current {
+            // The same answers `send` does not count as reaching the handler.
+            if silent || matches!(reply.status(), 401 | 403) {
+                c.unanswered.insert(input.clone());
+            }
+            c.probed.insert(input);
+        }
+    }
+
+    /// Names whose every input was examined; the same name may exist in the query and body.
+    fn covered(&self, check: &Current) -> Vec<String> {
+        let examined = |key| check.probed.contains(key) && !check.unanswered.contains(key);
+        let names: BTreeSet<&String> = self.inputs.iter().map(|(name, _)| name).collect();
+        names
+            .into_iter()
+            .filter(|name| {
+                let mut same = self.inputs.iter().filter(|(n, _)| n == *name);
+                same.all(|(_, key)| examined(key))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// For a check whose proof does not come from a normal answer.
     pub fn mark_exercised(&mut self) {
         if let Some(c) = &mut self.current {
@@ -245,6 +289,7 @@ impl<'a> Runner<'a> {
             }
         };
         if let Some(c) = self.current.take() {
+            let examined = self.covered(&c);
             let (outcome, reason) = if c.found {
                 (CheckOutcome::Failed, None)
             } else if let Some(reason) = c.inconclusive {
@@ -261,7 +306,12 @@ impl<'a> Runner<'a> {
                 (Some(a), Some(b)) => Some(format!("{a}; {b}")),
                 (a, b) => a.or(b),
             };
-            self.emit_check(c.meta, outcome, c.requests, note);
+            let covered = if outcome == CheckOutcome::Passed {
+                examined
+            } else {
+                Vec::new()
+            };
+            self.emit_check(c.meta, outcome, c.requests, note, covered);
         }
         match refused {
             Some(reason) => Err(Stop::Refused(reason)),
@@ -270,7 +320,13 @@ impl<'a> Runner<'a> {
     }
 
     pub fn skip(&mut self, meta: Meta, reason: impl Into<String>) {
-        self.emit_check(meta, CheckOutcome::Skipped, 0, Some(reason.into()));
+        self.emit_check(
+            meta,
+            CheckOutcome::Skipped,
+            0,
+            Some(reason.into()),
+            Vec::new(),
+        );
     }
 
     pub fn emit_check(
@@ -279,6 +335,7 @@ impl<'a> Runner<'a> {
         outcome: CheckOutcome,
         requests: u32,
         note: Option<String>,
+        covered: Vec<String>,
     ) {
         let check = CheckResult {
             rule_id: meta.rule_id.into(),
@@ -287,6 +344,7 @@ impl<'a> Runner<'a> {
             outcome,
             requests,
             note,
+            covered,
         };
         self.emit(EventKind::Check, json!(check));
     }
@@ -501,7 +559,7 @@ impl<'a> Runner<'a> {
             fingerprint,
             description: draft.description,
             evidence: Evidence {
-                highlights: Vec::new(),
+                highlights: draft.highlights,
                 request: Some(draft.request),
                 response,
                 trace: Vec::new(),

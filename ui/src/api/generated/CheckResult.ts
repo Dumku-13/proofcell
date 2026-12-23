@@ -5,4 +5,9 @@ import type { Suite } from "./Suite";
 /**
  * The outcome of one detector, so a report says what was tested, not only what was found.
  */
-export type CheckResult = { rule_id: string, title: string, suite: Suite, outcome: CheckOutcome, requests: number, note: string | null, };
+export type CheckResult = { rule_id: string, title: string, suite: Suite, outcome: CheckOutcome, requests: number, note: string | null, 
+/**
+ * What was really examined: input names, or files for source analysis. Only this can
+ * be called fixed when nothing is found.
+ */
+covered?: Array<string>, };

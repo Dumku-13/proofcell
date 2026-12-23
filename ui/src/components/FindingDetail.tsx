@@ -125,7 +125,7 @@ export function SourceLink({ projectId, file, line }: { projectId: string; file:
       to="/projects/$projectId"
       params={{ projectId }}
       search={line ? { tab: "files", file, line } : { tab: "files", file }}
-      className="link font-mono text-xs [overflow-wrap:anywhere]"
+      className="link link-target font-mono text-xs [overflow-wrap:anywhere]"
     >
       {file}
       {line ? `:${line}` : ""}

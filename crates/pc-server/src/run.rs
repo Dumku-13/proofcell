@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedRwLockReadGuard, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -33,6 +33,10 @@ struct SessionSink {
 struct Queue {
     last_seq: u64,
     counts: SeverityCounts,
+    /// Suites that reported at least one check.
+    checked: Vec<Suite>,
+    /// Why part of the results is not in the database, if that happened.
+    lost: Option<String>,
     /// `None` once the session is over; later events are dropped.
     sender: Option<mpsc::UnboundedSender<SessionEvent>>,
 }
@@ -50,6 +54,11 @@ impl SessionSink {
             && let Ok(severity) = serde_json::from_value(data["severity"].clone())
         {
             queue.counts.add(severity);
+        }
+        if kind == EventKind::Check
+            && let Ok(suite) = serde_json::from_value(data["suite"].clone())
+        {
+            queue.checked.push(suite);
         }
         let event = SessionEvent {
             seq: queue.last_seq,
@@ -104,21 +113,25 @@ impl EventSink for SessionSink {
 /// cancelled run keeps what it already proved.
 async fn write_events(
     state: Shared,
+    sink: Arc<SessionSink>,
     mut queue: mpsc::UnboundedReceiver<SessionEvent>,
     stored: watch::Sender<u64>,
 ) {
     let mut batch = Vec::new();
     while queue.recv_many(&mut batch, 256).await > 0 {
-        let findings: Vec<Finding> = batch
+        let findings: serde_json::Result<Vec<Finding>> = batch
             .iter()
             .filter(|e| e.kind == EventKind::Finding)
-            .filter_map(|e| serde_json::from_value(e.data.clone()).ok())
+            .map(|e| serde_json::from_value(e.data.clone()))
             .collect();
-        if let Err(e) = state.store.add_findings(&findings).await {
-            tracing::error!("could not store findings: {e:#}");
-        }
-        if let Err(e) = state.store.add_events(&batch).await {
-            tracing::error!("could not store events: {e:#}");
+        let findings = match findings {
+            Ok(list) => retry(|| state.store.add_findings(&list)).await,
+            Err(e) => Err(e.into()),
+        };
+        let events = retry(|| state.store.add_events(&batch)).await;
+        if let Err(e) = findings.and(events) {
+            tracing::error!("could not store results: {e:#}");
+            sink.queue().lost.get_or_insert(format!("{e:#}"));
         }
         if let Some(last) = batch.last() {
             stored.send_replace(last.seq);
@@ -127,8 +140,24 @@ async fn write_events(
     }
 }
 
+/// The database may be locked or the disk full for a moment.
+async fn retry<F: Future<Output = Result<()>>>(save: impl Fn() -> F) -> Result<()> {
+    for _ in 0..2 {
+        if save().await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    save().await
+}
+
 /// Queues a session and returns at once.
-pub async fn start(state: &Shared, session: Session, project: Project) -> Result<()> {
+pub async fn start(
+    state: &Shared,
+    session: Session,
+    project: Project,
+    hold: OwnedRwLockReadGuard<()>,
+) -> Result<()> {
     state.store.save_session(&session).await?;
     let (tx, rx) = mpsc::unbounded_channel();
     let (stored_tx, stored) = watch::channel(0);
@@ -136,9 +165,9 @@ pub async fn start(state: &Shared, session: Session, project: Project) -> Result
     state.add_run(
         session.id,
         ActiveRun {
-            project_id: project.id,
+            hold,
             cancel: cancel.clone(),
-            stored,
+            stored: stored.clone(),
         },
     );
     let sink = Arc::new(SessionSink {
@@ -147,16 +176,19 @@ pub async fn start(state: &Shared, session: Session, project: Project) -> Result
         inner: Mutex::new(Queue {
             last_seq: 0,
             counts: SeverityCounts::default(),
+            checked: Vec::new(),
+            lost: None,
             sender: Some(tx),
         }),
     });
-    let writer = tokio::spawn(write_events(state.clone(), rx, stored_tx));
+    let writer = tokio::spawn(write_events(state.clone(), sink.clone(), rx, stored_tx));
     tokio::spawn(supervise(
         state.clone(),
         session,
         project,
         cancel,
         sink,
+        stored,
         writer,
     ));
     Ok(())
@@ -168,6 +200,7 @@ async fn supervise(
     project: Project,
     cancel: CancellationToken,
     sink: Arc<SessionSink>,
+    mut stored: watch::Receiver<u64>,
     writer: tokio::task::JoinHandle<()>,
 ) {
     let id = session.id.to_string();
@@ -180,6 +213,7 @@ async fn supervise(
         slot = state.slots.acquire() => slot.ok(),
         () = cancel.cancelled() => None,
     };
+    let mut left_behind = None;
     let result = if slot.is_some() {
         // A task of its own: a panic in analysis or a scanner must not skip cleanup.
         let mut work = tokio::spawn(work(state.clone(), session.clone(), project, sink.clone()));
@@ -199,38 +233,47 @@ async fn supervise(
             json!({}),
         )
         .await;
-        match destroy(&state, &id).await {
-            Ok(()) => result,
-            Err(e) => {
-                sink.emit(EventKind::Error, json!({ "message": format!("{e:#}") }));
-                result.and(Err(e))
-            }
+        if let Err(e) = destroy(&state, &id).await {
+            let message = format!("{e:#}");
+            sink.emit(EventKind::Error, json!({ "message": message }));
+            left_behind = Some(message);
         }
+        result
     } else {
         Err(anyhow!("cancelled"))
     };
     drop(slot);
 
+    // The verdict depends on whether everything so far is in the database.
+    let last = sink.queue().last_seq;
+    let _ = stored.wait_for(|seq| *seq >= last).await;
+    let lost = sink.queue().lost.clone();
+
     session.finished_at = Some(Utc::now());
-    let status = match result {
+    let (status, stopped) = match result {
         _ if cancel.is_cancelled() => {
-            session.error = state
-                .guard
-                .is_killed()
-                .then(|| "Stopped by the kill switch".into());
-            SessionStatus::Cancelled
+            let killed = state.guard.is_killed();
+            let why = killed.then(|| "Stopped by the kill switch".to_owned());
+            (SessionStatus::Cancelled, why)
         }
-        Ok(()) => SessionStatus::Completed,
-        Err(e) => {
-            session.error = Some(format!("{e:#}"));
-            SessionStatus::Failed
-        }
+        Err(e) => (SessionStatus::Failed, Some(format!("{e:#}"))),
+        Ok(()) if left_behind.is_some() || lost.is_some() => (SessionStatus::Failed, None),
+        Ok(()) => (SessionStatus::Completed, None),
     };
+    let lost = lost.map(|e| format!("part of the results could not be saved: {e}"));
+    let errors: Vec<String> = [stopped, left_behind, lost].into_iter().flatten().collect();
+    session.error = (!errors.is_empty()).then(|| errors.join(". "));
     session.status = status;
     session.counts = sink.queue().counts;
     // Saved before the final event goes out: clients reload the session when they see it.
     if let Err(e) = state.store.save_session(&session).await {
         tracing::error!("could not store session {id}: {e:#}");
+    }
+    if status == SessionStatus::Completed
+        && let Err(e) = close_findings(&state, &session).await
+    {
+        // They stay open, which is the safe side.
+        tracing::error!("could not close findings after {id}: {e:#}");
     }
     sink.push(
         EventKind::Status,
@@ -240,6 +283,18 @@ async fn supervise(
     sink.queue().sender = None;
     let _ = writer.await;
     state.remove_run(session.id);
+}
+
+/// Closes the earlier findings that this run proves gone.
+async fn close_findings(state: &Shared, session: &Session) -> Result<()> {
+    let checks: Vec<CheckResult> = state
+        .store
+        .events_of_kind(session.id, EventKind::Check)
+        .await?
+        .into_iter()
+        .map(|e| serde_json::from_value(e.data))
+        .collect::<Result<_, _>>()?;
+    state.store.resolve(session, &checks).await
 }
 
 /// Waits until an aborted task is really gone, or it could still create containers after
@@ -335,6 +390,7 @@ async fn work(
     .await;
     let request = SandboxRequest {
         id: session.id.to_string(),
+        project_id: project.id,
         root,
         config: config.clone(),
         plan,
@@ -370,7 +426,25 @@ async fn work(
             target: target.as_ref(),
             sink: sink.as_ref(),
         })
-        .await
+        .await?;
+    // A suite that says nothing must not look like one that found nothing.
+    let checked = sink.queue().checked.clone();
+    for suite in dynamic.into_iter().filter(|s| !checked.contains(s)) {
+        let check = CheckResult {
+            rule_id: serde_json::to_value(suite)?
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            title: "This suite".into(),
+            suite,
+            outcome: CheckOutcome::Skipped,
+            requests: 0,
+            note: Some("no check of this suite ran, so nothing was tested".into()),
+            covered: vec![],
+        };
+        sink.emit(EventKind::Check, serde_json::to_value(&check)?);
+    }
+    Ok(())
 }
 
 /// The white-box suite, limited to files this endpoint uses.
@@ -392,6 +466,8 @@ async fn scan_files(
     let scan = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
     // Informational notes are not failures.
     let (mut found, mut problems) = (0, 0);
+    // Files with a finding that is left out here, so this run cannot speak for them.
+    let mut elsewhere = std::collections::HashSet::new();
     for mut finding in scan.findings {
         // A file can hold several routes. The scanner names the one a finding belongs to
         // when it knows.
@@ -407,25 +483,35 @@ async fn scan_files(
             sink.emit(EventKind::Finding, serde_json::to_value(&finding)?);
             found += 1;
             problems += u32::from(finding.severity > pc_core::Severity::Info);
+        } else {
+            elsewhere.extend(finding.file);
         }
     }
     let used: std::collections::BTreeSet<&str> = files.iter().copied().collect();
-    let read = scan
+    let read: Vec<&String> = scan
         .files_read
         .iter()
         .filter(|f| used.contains(f.as_str()))
-        .count();
-    // Skipped, only partly read, or never in the scanned set, for example too large.
-    // JSON files hold data, not code.
+        .collect();
+    // A file that was left out, wherever it is, may be where bad input comes from.
+    let mut covered = Vec::new();
+    if scan.skipped.is_empty() {
+        covered.extend(read.iter().map(|f| (*f).clone()));
+        covered.retain(|f| !elsewhere.contains(f));
+    }
+    let read = read.len();
+    // Skipped, only partly read, or never in the scanned set.
     let missed: Vec<String> = used
         .iter()
-        .filter(|f| !f.ends_with(".json"))
         .filter_map(|f| {
             let skipped = scan.skipped.iter().find(|(path, _)| path == f);
             let read = scan.files_read.iter().any(|r| r == f);
             match skipped {
                 Some((_, reason)) => Some(format!("{f} ({reason})")),
-                None if !read => Some(format!("{f} (not among the scanned files)")),
+                // Not every kind of data file is scanned, only those that can hold secrets.
+                None if !read && !f.ends_with(".json") => {
+                    Some(format!("{f} (not among the scanned files)"))
+                }
                 None => None,
             }
         })
@@ -437,6 +523,7 @@ async fn scan_files(
         outcome,
         requests: 0,
         note: Some(note),
+        covered: vec![],
     };
     let mut checks = vec![check(
         "static",
@@ -450,6 +537,7 @@ async fn scan_files(
         },
         format!("{read} files read, {found} findings"),
     )];
+    checks[0].covered = covered;
     if !missed.is_empty() {
         // Nothing found in a file that was not read proves nothing.
         checks.push(check(
@@ -474,7 +562,12 @@ pub struct Replay {
 
 /// Sends a finding's request again to a fresh sandbox. Runs as its own task, so a
 /// client that hangs up cannot leave a sandbox behind.
-pub async fn replay(state: Shared, project: Project, finding: Finding) -> Result<Replay> {
+pub async fn replay(
+    state: Shared,
+    project: Project,
+    finding: Finding,
+    hold: OwnedRwLockReadGuard<()>,
+) -> Result<Replay> {
     let request = finding
         .evidence
         .request
@@ -490,7 +583,7 @@ pub async fn replay(state: Shared, project: Project, finding: Finding) -> Result
     state.add_run(
         id,
         ActiveRun {
-            project_id: project.id,
+            hold,
             cancel: cancel.clone(),
             stored,
         },
@@ -513,6 +606,7 @@ pub async fn replay(state: Shared, project: Project, finding: Finding) -> Result
             );
             let spec = SandboxRequest {
                 id: id.to_string(),
+                project_id: project.id,
                 root,
                 config,
                 plan,

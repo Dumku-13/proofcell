@@ -9,15 +9,18 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
-    ListContainersOptionsBuilder, ListNetworksOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder, StartContainerOptions, WaitContainerOptions,
+    ListContainersOptionsBuilder, ListImagesOptionsBuilder, ListNetworksOptionsBuilder,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder,
+    StartContainerOptions, WaitContainerOptions,
 };
 use futures_util::StreamExt;
 use pc_core::{
     CanaryKind, EventKind, EventSink, Guard, GuardError, HttpRequest, HttpResponse, MemorySink,
     Target, TargetError,
 };
-use pc_sandbox::{Limits, Sandbox, SandboxSpec, cleanup_orphans, destroy, docker_version};
+use pc_sandbox::{
+    Limits, Sandbox, SandboxSpec, cleanup_orphans, destroy, docker_version, remove_images,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -62,6 +65,7 @@ fn spec(id: &str, root: &Path, endpoint: &str) -> SandboxSpec {
         id: id.to_owned(),
         // An instance of its own per sandbox, so tests can run side by side.
         instance: id.to_owned(),
+        project: id.to_owned(),
         root: root.to_owned(),
         config: pc_analyzer::load_config(root).unwrap(),
         plan: pc_analyzer::plan(root, endpoint).unwrap(),
@@ -90,7 +94,33 @@ impl Drop for Cleanup {
             if let Err(error) = destroy(&self.0).await {
                 eprintln!("could not remove sandbox {}: {error:#}", self.0);
             }
+            remove_test_images(&self.0).await;
         });
+    }
+}
+
+/// Removes the final image of a test instance. The layers under it stay as a cache, so
+/// that the next run does not install everything again.
+async fn remove_test_images(instance: &str) {
+    let filters = HashMap::from([(
+        "label".to_owned(),
+        vec![format!("proofcell.instance={instance}")],
+    )]);
+    let options = ListImagesOptionsBuilder::default()
+        .filters(&filters)
+        .build();
+    for image in docker()
+        .list_images(Some(options))
+        .await
+        .unwrap_or_default()
+    {
+        let keep_layers = RemoveImageOptionsBuilder::default()
+            .force(true)
+            .noprune(true)
+            .build();
+        let _ = docker()
+            .remove_image(&image.id, Some(keep_layers), None)
+            .await;
     }
 }
 
@@ -833,6 +863,7 @@ async fn typescript_app_on_postgres_end_to_end() {
         .map(|c| c["role"].as_str().unwrap())
         .collect();
     assert_eq!(roles, ["gateway", "postgres", "app"]);
+    assert_services_cannot_fill_the_disk(&run.id, &["postgres"]).await;
     assert_eq!(
         info["stubbed"],
         serde_json::json!(["src/routes/admin.ts", "src/routes/products.ts"])
@@ -882,6 +913,7 @@ app.listen(process.env.PORT);
     let run = start(dir.path(), "GET /items").await;
     let items = get(&run.sandbox, "/items").await;
     assert_eq!(items.body, r#"[{"name":"seeded-item"}]"#, "{}", items.body);
+    assert_services_cannot_fill_the_disk(&run.id, &["mongo"]).await;
     destroy(&run.id).await.unwrap();
     assert_eq!(labelled(&run.id).await, Vec::<String>::new());
 }
@@ -933,6 +965,7 @@ app.listen(process.env.PORT);
         "{}",
         both.body
     );
+    assert_services_cannot_fill_the_disk(&run.id, &["mysql", "redis"]).await;
     destroy(&run.id).await.unwrap();
     assert_eq!(labelled(&run.id).await, Vec::<String>::new());
 }
@@ -1017,10 +1050,18 @@ fn unseen_copy(name: &str) -> tempfile::TempDir {
     dir
 }
 
-async fn timed_start(label: &str, root: &Path, endpoint: &str) -> (Duration, Vec<String>) {
+async fn timed_start(
+    label: &str,
+    root: &Path,
+    endpoint: &str,
+    owner: &str,
+) -> (Duration, Vec<String>) {
     let id = new_id();
     let _cleanup = Cleanup(id.clone());
-    let spec = spec(&id, root, endpoint);
+    let mut spec = spec(&id, root, endpoint);
+    // Two runs of one project of one instance.
+    spec.instance = owner.to_owned();
+    spec.project = owner.to_owned();
     let sink = Arc::new(Timeline::default());
     let began = std::time::Instant::now();
     let _sandbox = Sandbox::start(spec, guard(), sink.clone()).await.unwrap();
@@ -1043,8 +1084,15 @@ async fn a_second_run_skips_the_build() {
         ("engine-ts-postgres", "GET /api/users/:id"),
     ] {
         let project = unseen_copy(name);
-        let (cold, first) = timed_start(&format!("{name} cold"), project.path(), endpoint).await;
-        let (warm, second) = timed_start(&format!("{name} warm"), project.path(), endpoint).await;
+        let owner = new_id();
+        let cold = format!("{name} cold");
+        let (cold, first) = timed_start(&cold, project.path(), endpoint, &owner).await;
+        let warm = format!("{name} warm");
+        let (warm, second) = timed_start(&warm, project.path(), endpoint, &owner).await;
+        // What the server does when the project is deleted. The cold run's image is the
+        // one the warm run used, so there is exactly one.
+        assert_eq!(remove_images(&owner, &owner).await.unwrap(), 1);
+        assert_eq!(remove_images(&owner, &owner).await.unwrap(), 0);
         assert!(first.iter().any(|l| l.starts_with("Step 1/")), "{first:?}");
         assert!(!second.iter().any(|l| l.starts_with("Step ")), "{second:?}");
         assert!(
@@ -1364,5 +1412,37 @@ async fn refused_dependencies_do_not_stop_the_build() {
             log.contains(&format!("refused {name}, which is not installed")),
             "{log}"
         );
+    }
+}
+
+/// Every database container of a running sandbox is read-only outside its tmpfs mounts.
+async fn assert_services_cannot_fill_the_disk(run: &str, roles: &[&str]) {
+    for role in roles {
+        let name = format!("proofcell-{run}-{role}");
+        let inspected = docker()
+            .inspect_container(&name, None::<InspectContainerOptions>)
+            .await
+            .unwrap();
+        let host = inspected.host_config.unwrap();
+        assert_eq!(host.readonly_rootfs, Some(true), "{role}");
+        let tmpfs = host.tmpfs.unwrap();
+        assert!(
+            tmpfs.values().all(|o| o.contains("size=")),
+            "{role}: {tmpfs:?}"
+        );
+        // A volume would be a folder on the disk with no limit.
+        let volumes = inspected.mounts.unwrap_or_default();
+        assert!(
+            volumes.iter().all(|m| m.typ.as_deref() != Some("volume")),
+            "{role}: {volumes:?}"
+        );
+        for path in ["/x", "/usr/local/x", "/etc/x", "/var/x"] {
+            let out = exec(
+                &name,
+                &["sh", "-c", &format!("touch {path} 2>/dev/null; echo $?")],
+            )
+            .await;
+            assert_eq!(out.trim(), "1", "{role} can write {path}");
+        }
     }
 }

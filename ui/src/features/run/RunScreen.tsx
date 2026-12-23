@@ -59,7 +59,7 @@ function Run({ session }: { session: Session }) {
 
   return (
     <Page wide>
-      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link text-sm">
+      <Link to="/projects/$projectId/endpoint" params={{ projectId: session.project_id }} search={{ id: session.endpoint_id }} className="link link-target text-sm">
         {project.data?.name ?? "Project"}
       </Link>
       <div className="mt-1" />
@@ -129,7 +129,7 @@ function Run({ session }: { session: Session }) {
               <ul className="divide-y divide-line">
                 {state.checks.map((check) => (
                   <li key={`${check.suite}-${check.rule_id}`} className="flex items-center justify-between gap-2 px-3 py-1.5">
-                    <span className="min-w-0 text-sm [overflow-wrap:anywhere]" title={check.note ?? undefined}>
+                    <span className="min-w-0 text-sm [overflow-wrap:anywhere]" title={check.note?.replaceAll("`", "")}>
                       <Prose text={check.title} />
                     </span>
                     <OutcomeTag outcome={check.outcome} />

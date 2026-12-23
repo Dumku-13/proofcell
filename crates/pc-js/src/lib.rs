@@ -78,13 +78,23 @@ pub fn parse_file(root: &Path, path: &str) -> Result<SourceFile> {
     parse(path, source)
 }
 
+const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+
 /// The project's own JS/TS files, sorted, without dependencies, build output,
 /// type declarations or files over 1 MiB.
 pub fn source_files(root: &Path) -> Vec<String> {
+    own_files(root, |size| size <= MAX_SOURCE_BYTES)
+}
+
+/// Files that [`source_files`] leaves out only because of their size.
+pub fn oversized_files(root: &Path) -> Vec<String> {
+    own_files(root, |size| size > MAX_SOURCE_BYTES)
+}
+
+fn own_files(root: &Path, wanted: impl Fn(u64) -> bool) -> Vec<String> {
     let mut files: Vec<String> = ignore::WalkBuilder::new(root)
         .standard_filters(false)
         .follow_links(false)
-        .max_filesize(Some(1024 * 1024))
         .filter_entry(|e| {
             !(e.file_type().is_some_and(|t| t.is_dir())
                 && e.file_name()
@@ -95,6 +105,7 @@ pub fn source_files(root: &Path) -> Vec<String> {
         .flatten()
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
         .filter(|e| language(e.path()).is_some())
+        .filter(|e| e.metadata().is_ok_and(|m| wanted(m.len())))
         .filter_map(|e| relative(root, e.path()))
         .filter(|p| {
             ![".d.ts", ".d.mts", ".d.cts", ".min.js"]

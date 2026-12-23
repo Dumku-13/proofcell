@@ -6,7 +6,7 @@ import {
   XCircleIcon,
   type Icon,
 } from "@phosphor-icons/react";
-import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode, useCallback, useState } from "react";
 import { ApiError } from "../api/client";
 import type { CheckOutcome, NodeStatus, SessionStatus, Severity, SeverityCounts } from "../api/types";
 import { isFinal, STATUS_LABEL } from "../lib/format";
@@ -277,6 +277,9 @@ export function NodeStatusTag({ status }: { status: NodeStatus }) {
 export type TabItem<T extends string> = { id: T; label: string; count?: number | undefined };
 
 /** WAI-ARIA tabs: arrows move between them. The panel is `role="tabpanel"`. */
+/** Width of the fade in the stylesheet (2.5rem). */
+const FADE = 40;
+
 export function Tabs<T extends string>({
   tabs,
   active,
@@ -290,6 +293,38 @@ export function Tabs<T extends string>({
   label: string;
   id: string;
 }) {
+  const [more, setMore] = useState("");
+  const watch = useCallback((strip: HTMLDivElement | null) => {
+    if (!strip) return;
+    const update = () => {
+      const left = strip.scrollLeft > 1;
+      const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+      setMore(left && right ? "both" : left ? "left" : right ? "right" : "");
+    };
+    // The open tab stays clear of the fade, including after a reload on a narrow screen.
+    const reveal = () => {
+      const tab = strip.querySelector(`#${id}-tab-${active}`);
+      if (!tab) return;
+      const box = strip.getBoundingClientRect();
+      const at = tab.getBoundingClientRect();
+      const past = at.right + FADE - box.right;
+      const before = box.left + FADE - at.left;
+      if (past > 0) strip.scrollLeft += past;
+      else if (before > 0) strip.scrollLeft -= before;
+    };
+    const observer = new ResizeObserver(() => {
+      reveal();
+      update();
+    });
+    // The tabs too: their counts arrive after the strip is first drawn.
+    observer.observe(strip);
+    for (const tab of strip.children) observer.observe(tab);
+    strip.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer.disconnect();
+      strip.removeEventListener("scroll", update);
+    };
+  }, [id, active]);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const at = tabs.findIndex((t) => t.id === active);
     const to =
@@ -310,7 +345,14 @@ export function Tabs<T extends string>({
     event.currentTarget.querySelector<HTMLElement>(`#${id}-tab-${next.id}`)?.focus();
   };
   return (
-    <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex max-w-full gap-1 overflow-x-auto overflow-y-hidden border-b border-line">
+    <div
+      ref={watch}
+      data-more={more}
+      role="tablist"
+      aria-label={label}
+      onKeyDown={onKeyDown}
+      className="tabstrip flex max-w-full gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--color-line)]"
+    >
       {tabs.map((tab) => (
         <button
           key={tab.id}
@@ -322,7 +364,7 @@ export function Tabs<T extends string>({
           tabIndex={tab.id === active ? 0 : -1}
           onClick={() => onChange(tab.id)}
           className={cx(
-            "-mb-px flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium focus-visible:-outline-offset-2",
+            "flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium focus-visible:-outline-offset-2",
             tab.id === active ? "border-ink text-ink" : "border-transparent text-ink-3 hover:text-ink",
           )}
         >

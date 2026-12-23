@@ -351,6 +351,49 @@ pub enum CheckOutcome {
     Skipped,
 }
 
+/// An installed package, as the lockfile pins it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct Dependency {
+    pub name: String,
+    pub version: String,
+    /// Named in `package.json`, not only pulled in by another package.
+    pub direct: bool,
+    /// Needed for development only.
+    pub dev: bool,
+    pub license: Option<String>,
+}
+
+/// A published vulnerability in one installed package.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Advisory {
+    /// `GHSA-…` or `CVE-…`.
+    pub id: String,
+    pub aliases: Vec<String>,
+    pub package: String,
+    pub version: String,
+    pub summary: String,
+    /// `None` when the source gives no rating.
+    pub severity: Option<Severity>,
+    pub fixed_in: Vec<String>,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DependencyReport {
+    /// The file the list comes from; `None` if the project has no lockfile, so the exact
+    /// versions are unknown and nothing can be checked.
+    pub lockfile: Option<String>,
+    pub packages: Vec<Dependency>,
+    /// When the packages were last looked up; `None` means never, not "no problems".
+    pub checked_at: Option<DateTime<Utc>>,
+    /// Packages that could not be looked up, with the reason.
+    pub not_checked: Vec<(String, String)>,
+    pub advisories: Vec<Advisory>,
+}
+
 /// The outcome of one detector, so a report says what was tested, not only what was found.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -361,6 +404,11 @@ pub struct CheckResult {
     pub outcome: CheckOutcome,
     pub requests: u32,
     pub note: Option<String>,
+    /// What was really examined: input names, or files for source analysis. Only this can
+    /// be called fixed when nothing is found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub covered: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]

@@ -56,7 +56,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
   const [node, setNode] = useState<GraphNode | null>(null);
   const [file, setFile] = useState<{ path: string; line: number | undefined }>({ path: endpoint.file, line: endpoint.line });
   const marks = useMemo(
-    () => endpoint.params.filter((p) => p.file === file.path).map((p) => ({ line: p.line, note: `Reads ${p.location} input ${p.name}` })),
+    () => endpoint.params.filter((p) => p.file === file.path).map((p) => ({ line: p.line })),
     [endpoint.params, file.path],
   );
 
@@ -67,7 +67,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
 
   return (
     <Page wide>
-      <Link to="/projects/$projectId" params={{ projectId }} className="link text-sm">
+      <Link to="/projects/$projectId" params={{ projectId }} className="link link-target text-sm">
         {project.data?.name ?? "Project"}
       </Link>
       <div className="mt-1" />

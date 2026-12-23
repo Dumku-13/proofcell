@@ -46,7 +46,7 @@ export function OverviewScreen() {
         <Panel
           title="Recent runs"
           actions={
-            <Link to="/history" className="link text-sm">
+            <Link to="/history" className="link link-target text-sm">
               All runs
             </Link>
           }

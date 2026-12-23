@@ -1,5 +1,5 @@
 // Full run against a real server and Docker: imports both fixtures, tests endpoints, and
-// checks findings, clean-up and isolation. Starts one server per fixture, side by side, each with a throwaway data folder.
+// checks findings, clean-up and isolation. Starts two servers per fixture, side by side, each with a throwaway data folder.
 //
 //   node scripts/e2e.mjs                 every endpoint of both fixtures
 //   node scripts/e2e.mjs "GET /users/search"   only this one
@@ -28,18 +28,20 @@ async function test(api, project, endpoint) {
   console.log(
     `${name.padEnd(46)} ${session.status.padEnd(9)} ${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s ` +
       `req ${String(result.request_count).padStart(3)}  pass ${count("passed")} fail ${count("failed")} inconclusive ${count("inconclusive")} skipped ${count("skipped")}  ` +
+      (process.env.VERBOSE ? `[${result.checks.filter((c) => c.outcome === "inconclusive").map((c) => `${c.rule_id}: ${c.note}`).join(" | ")}] ` : "") +
       (real.map((f) => `${f.rule_id}:${f.severity}`).join(", ") || "-"),
   );
   return real;
 }
 
-async function fixture(name, port) {
-  const { api, stop } = await startServer(port);
+// `part` of `parts`: the endpoints are shared out, because one server runs one test at a time.
+async function fixture(name, part, parts) {
+  const { api, stop } = await startServer();
   try {
     if (!(await api("GET", "/health")).docker) throw new Error("Docker is not running");
     const project = await api("POST", "/projects", { path: join(root, "fixtures", name) });
-    const endpoints = (await api("GET", `/projects/${project.id}/endpoints`)).filter((e) => !only.length || only.includes(e.id));
-    check(endpoints.length > 0, `${name}: no endpoints`);
+    const endpoints = (await api("GET", `/projects/${project.id}/endpoints`)).filter((e) => !only.length || only.includes(e.id)).filter((_, i) => i % parts === part);
+    check(endpoints.length > 0 || only.length > 0, `${name}: no endpoints`);
     for (const endpoint of endpoints) {
       const found = await test(api, project, endpoint);
       if (name === "vuln-express") check(found.length > 0, `${name} ${endpoint.id}: nothing found`);
@@ -52,6 +54,6 @@ async function fixture(name, port) {
   }
 }
 
-await Promise.all([fixture("vuln-express", 7898), fixture("fixed-express", 7899)]);
+await Promise.all(["vuln-express", "fixed-express"].flatMap((name) => [fixture(name, 0, 2), fixture(name, 1, 2)]));
 console.log(problems.length ? `\nFAILED\n- ${problems.join("\n- ")}` : "\nOK");
 process.exit(problems.length ? 1 : 0);
