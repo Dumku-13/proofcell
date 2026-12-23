@@ -16,6 +16,7 @@ futures-util.workspace = true
 ignore.workspace = true
 pc-analyzer.workspace = true
 pc-core.workspace = true
+pc-deps = { path = "../pc-deps" }
 pc-sandbox.workspace = true
 pc-scanners.workspace = true
 pc-js.workspace = true
