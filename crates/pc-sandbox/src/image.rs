@@ -423,6 +423,26 @@ async fn unpacked_size(docker: &Docker, image: &str) -> Result<i64> {
     Ok(layers.iter().map(|layer| layer.size).sum())
 }
 
+/// Removes an image over the limit and fails. Docker cannot cap one while building it.
+async fn check_size(docker: &Docker, tag: &str, limit: i64) -> Result<()> {
+    let size = unpacked_size(docker, tag)
+        .await
+        .context("measure the image; did the build produce it?")?;
+    if size > limit {
+        let force = RemoveImageOptionsBuilder::default().force(true).build();
+        docker
+            .remove_image(tag, Some(force), None)
+            .await
+            .context("remove the oversized image")?;
+        bail!(
+            "the image is {} MB, over the limit of {} MB",
+            size / 1_000_000,
+            limit / 1_000_000
+        );
+    }
+    Ok(())
+}
+
 /// Whether a new image was built.
 async fn build_within(
     docker: &Docker,
@@ -436,6 +456,8 @@ async fn build_within(
         .await
         .is_ok()
     {
+        // Measured again: a build that was stopped may have left it unmeasured.
+        check_size(docker, &context.tag, limits.image).await?;
         sink.log(
             "build",
             "nothing changed: reusing the image from an earlier run",
@@ -484,22 +506,7 @@ async fn build_within(
             }
         }
     }
-    // Docker cannot cap an image while building it, so it is measured and thrown away.
-    let size = unpacked_size(docker, &context.tag)
-        .await
-        .context("the build finished without producing the image")?;
-    if size > limits.image {
-        let force = RemoveImageOptionsBuilder::default().force(true).build();
-        docker
-            .remove_image(&context.tag, Some(force), None)
-            .await
-            .context("remove the oversized image")?;
-        bail!(
-            "the image is {} MB, over the limit of {} MB",
-            size / 1_000_000,
-            limits.image / 1_000_000
-        );
-    }
+    check_size(docker, &context.tag, limits.image).await?;
     Ok(true)
 }
 
@@ -757,15 +764,25 @@ mod tests {
         };
         let mark = uuid::Uuid::new_v4().simple().to_string();
         // Compresses to almost nothing, and counts in full all the same.
-        let result = try_build(&mark, "head -c 60000000 /dev/zero > /big", limits).await;
+        const BIG: &str = "head -c 60000000 /dev/zero > /big";
         let tag = format!("proofcell-test-step:{mark}");
-        let left = docker
-            .inspect_image(&tag, None::<InspectImageOptions>)
-            .await;
+        let built = try_build(&mark, BIG, limits).await;
+        let left = exists(&docker, &tag).await;
+        // One that was left unmeasured is caught when it would be used again.
+        let unmeasured = try_build(&mark, BIG, BUILD_LIMITS).await;
+        let limits = BuildLimits {
+            memory: BUILD_LIMITS.memory,
+            image: base + 20_000_000,
+        };
+        let reused = try_build(&mark, BIG, limits).await;
+        let left_after_reuse = exists(&docker, &tag).await;
         forget_layers(&docker, &mark).await;
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("over the limit"), "{error}");
-        assert!(left.is_err(), "the image was kept");
+        for result in [built, reused] {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("over the limit"), "{error}");
+        }
+        assert!(unmeasured.unwrap(), "built under the usual limit");
+        assert!(!left && !left_after_reuse, "the image was kept");
     }
 
     /// Builds a project that needs no packages, so no network either.
