@@ -1,0 +1,9 @@
+{
+  "name": "try-crash",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Crashes on start (missing config file). Proofcell try-app. Never deploy.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "express": "^5.1.0" }
+}

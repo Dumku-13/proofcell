@@ -1,0 +1,6 @@
+{
+  "entry": "server.js",
+  "port": 3000,
+  "identities": [{ "role": "anonymous" }],
+  "samples": { "GET /v1/item/:id": { "params": { "id": "1" } } }
+}

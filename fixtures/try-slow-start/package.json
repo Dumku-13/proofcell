@@ -1,0 +1,9 @@
+{
+  "name": "try-slow-start",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Slow to start (45 s warm-up). Proofcell try-app. Never deploy.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "express": "^5.1.0" }
+}
