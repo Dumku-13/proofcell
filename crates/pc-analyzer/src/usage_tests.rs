@@ -4,8 +4,18 @@ use crate::testing::project;
 use crate::{list_endpoints, trace};
 use pc_core::NodeKind;
 
-/// Files the endpoint `GET /x` uses, when `server` registers it.
+/// Files the endpoint `GET /x` certainly uses, when `server` registers it.
 fn used(server: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let mut used: Vec<String> = marked(server, files)
+        .into_iter()
+        .filter_map(|(file, sure)| sure.then_some(file))
+        .collect();
+    used.sort();
+    used
+}
+
+/// Every file counted as used, and whether that is certain.
+fn marked(server: &str, files: &[(&str, &str)]) -> Vec<(String, bool)> {
     let mut all = vec![
         ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
         ("server.js", server),
@@ -15,15 +25,13 @@ fn used(server: &str, files: &[(&str, &str)]) -> Vec<String> {
     let endpoints = list_endpoints(dir.path()).unwrap();
     let endpoint = endpoints.iter().find(|e| e.id == "GET /x").unwrap();
     let graph = trace(dir.path(), endpoint).unwrap();
-    let mut used: Vec<String> = graph
+    graph
         .nodes
         .iter()
         .filter(|n| n.kind == NodeKind::File && n.used_by_endpoint == Some(true))
-        .map(|n| n.label.clone())
-        .filter(|label| label != "server.js" && label != "package.json")
-        .collect();
-    used.sort();
-    used
+        .map(|n| (n.label.clone(), !n.use_uncertain))
+        .filter(|(label, _)| label != "server.js" && label != "package.json")
+        .collect()
 }
 
 /// An endpoint whose handler runs `body` after `head`, with `lib.js` beside it.
@@ -269,4 +277,258 @@ fn a_file_built_to_be_slow_is_given_up_on_quickly_and_counted() {
     let found = through("const lib = require('./lib')", "res.send(lib.one())", &lib);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     assert!(found.iter().any(|f| f == "a.js"), "{found:?}");
+}
+
+#[test]
+fn a_file_only_reached_as_a_whole_stays_used_and_is_marked_unsure() {
+    let mut found = marked(
+        "const app = require('express')()
+         const { handle } = require('./handler')
+         const other = require('./other')
+         app.get('/x', handle)
+         app.get('/y', other)
+         app.listen(3000)",
+        &[
+            (
+                "handler.js",
+                "const lib = require('./lib')
+                 exports.handle = (req, res) => res.send(lib.one())",
+            ),
+            ("lib.js", COMMONJS),
+            ("a.js", "exports.a = () => 1"),
+            ("b.js", "exports.b = () => 2"),
+            ("other.js", "module.exports = (req, res) => res.end()"),
+        ],
+    );
+    found.sort();
+    let expected = [
+        ("a.js", true),
+        ("b.js", false),
+        ("handler.js", true),
+        ("lib.js", true),
+    ];
+    // `other.js` serves another route: neither rule reaches it.
+    assert_eq!(found, expected.map(|(f, sure)| (f.to_owned(), sure)));
+}
+
+/// Asserts that `b.js` is certainly used when the handler calls `lib.one()`.
+fn brings_b(lib: &str, more: &[(&str, &str)]) {
+    let mut files = vec![
+        (
+            "handler.js",
+            "const lib = require('./lib')
+             exports.handle = (req, res) => res.send(lib.one())",
+        ),
+        ("lib.js", lib),
+        ("a.js", "exports.a = () => 1"),
+        ("b.js", "exports.b = () => 2"),
+    ];
+    files.extend_from_slice(more);
+    let found = used(
+        "const app = require('express')()
+         const { handle } = require('./handler')
+         app.get('/x', handle)
+         app.listen(3000)",
+        &files,
+    );
+    assert!(found.iter().any(|f| f == "b.js"), "{lib}: {found:?}");
+}
+
+/// `b.js` changes something just by being loaded.
+const ASSOCIATES: &str = "const { Order, User } = require('./models')
+    Order.belongsTo(User)";
+
+#[test]
+fn what_modules_do_when_loaded_counts_also_when_nothing_of_theirs_is_named() {
+    let models = ("models.js", "exports.Order = {}\nexports.User = {}");
+    for lib in [
+        "const setup = require('./b')
+         exports.one = () => 1",
+        "if (process.env.ASSOCIATE) { require('./b') }
+         exports.one = () => 1",
+        "try { require('./b') } catch {}
+         exports.one = () => 1",
+    ] {
+        let found = [("b.js", ASSOCIATES), models];
+        let mut files = vec![
+            (
+                "handler.js",
+                "const lib = require('./lib')
+                 exports.handle = (req, res) => res.send(lib.one())",
+            ),
+            ("lib.js", lib),
+        ];
+        files.extend_from_slice(&found);
+        let found = used(
+            "const app = require('express')()
+             const { handle } = require('./handler')
+             app.get('/x', handle)
+             app.listen(3000)",
+            &files,
+        );
+        assert!(found.iter().any(|f| f == "b.js"), "{lib}: {found:?}");
+    }
+}
+
+#[test]
+fn loading_reaches_through_re_exports_and_modules_between() {
+    let server = "import express from 'express'
+        import { handle } from './handler'
+        const app = express()
+        app.get('/x', handle)
+        app.listen(3000)";
+    for lib in [
+        "export * from './assoc'\nexport const one = () => 1",
+        "import { other } from './assoc'\nexport { other }\nexport const one = () => 1",
+        "import './middle'\nexport const one = () => 1",
+        "import { thing } from './middle'\nexport const one = () => 1",
+    ] {
+        let found = used(
+            server,
+            &[
+                (
+                    "handler.js",
+                    "import { one } from './lib'
+                     export const handle = (req, res) => res.send(one())",
+                ),
+                ("lib.js", lib),
+                ("middle.js", "import './assoc'\nexport const thing = 1"),
+                (
+                    "assoc.js",
+                    "import { Order, User } from './models'
+                     Order.belongsTo(User)
+                     export const other = 1",
+                ),
+                (
+                    "models.js",
+                    "export const Order = {}\nexport const User = {}",
+                ),
+            ],
+        );
+        assert!(found.iter().any(|f| f == "assoc.js"), "{lib}: {found:?}");
+    }
+}
+
+#[test]
+fn functions_that_register_into_another_module_count() {
+    let bus = (
+        "bus.js",
+        "const all = []\nexports.on = (n, f) => all.push(f)",
+    );
+    for lib in [
+        "const passport = require('passport')
+         const { b } = require('./b')
+         exports.configure = () => passport.use(new Strategy(b))
+         exports.one = () => 1",
+        "const bus = require('./bus')
+         const { b } = require('./b')
+         exports.configure = function () { bus.on('x', b) }
+         exports.one = () => 1",
+    ] {
+        brings_b(lib, &[bus]);
+    }
+}
+
+#[test]
+fn an_exported_object_may_call_itself_through_this() {
+    for lib in [
+        "const { b } = require('./b')
+         module.exports = { one () { return this.two() }, two: () => b() }",
+        "const { b } = require('./b')
+         module.exports = { one: function () { return this.two() }, two () { return b() } }",
+        "const { b } = require('./b')
+         function one () { return this.two() }
+         function two () { return b() }
+         module.exports = { one, two }",
+    ] {
+        brings_b(lib, &[]);
+    }
+}
+
+#[test]
+fn writes_deeper_into_an_export_belong_to_it() {
+    for lib in [
+        "const { b } = require('./b')
+         exports.one = () => new exports.Svc().run()
+         exports.Svc = function () {}
+         exports.Svc.prototype.run = () => b()",
+        "exports.one = () => exports.one.helper()
+         exports.one.helper = require('./b').b",
+        "exports.one = () => 1
+         exports.one.helper = require('./b').b",
+    ] {
+        brings_b(lib, &[]);
+    }
+}
+
+#[test]
+fn state_filled_later_and_replaced_exports_count() {
+    for lib in [
+        "const { b } = require('./b')
+         exports.table = {}
+         exports.init = () => { exports.table.b = b }
+         exports.one = () => exports.table.b()",
+        "const { b } = require('./b')
+         function registry () {}
+         exports.init = () => { registry.b = b }
+         exports.one = () => registry.b()",
+        "let impl
+         exports.init = () => { ({ b: impl } = require('./b')) }
+         exports.one = () => impl()",
+        "exports.one = () => 1
+         module.exports = require('./b')",
+    ] {
+        brings_b(lib, &[]);
+    }
+}
+
+#[test]
+fn a_default_import_reads_what_commonjs_adds_to_its_export() {
+    let server = "import express from 'express'
+        import { handle } from './handler'
+        const app = express()
+        app.get('/x', handle)
+        app.listen(3000)";
+    let found = used(
+        server,
+        &[
+            (
+                "handler.js",
+                "import lib from './lib'
+                 export const handle = (req, res) => res.send(lib.other())",
+            ),
+            (
+                "lib.js",
+                "const { b } = require('./b')
+                 const api = { one: () => 1 }
+                 module.exports = api
+                 module.exports.other = () => b()",
+            ),
+            ("b.js", "exports.b = () => 2"),
+        ],
+    );
+    assert!(found.iter().any(|f| f == "b.js"), "{found:?}");
+}
+
+#[test]
+fn a_typescript_import_alias_is_followed() {
+    let server = "import express from 'express'
+        import { handle } from './handler'
+        const app = express()
+        app.get('/x', handle)
+        app.listen(3000)";
+    let found = used(
+        server,
+        &[
+            (
+                "handler.ts",
+                "import * as ns from './lib'
+                 import b = ns.b
+                 export const handle = (req, res) => res.send(b())",
+            ),
+            ("lib.ts", "export { b } from './b'"),
+            ("b.ts", "export const b = () => 2"),
+        ],
+    );
+    assert!(found.iter().any(|f| f == "b.ts"), "{found:?}");
 }

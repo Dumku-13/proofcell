@@ -490,7 +490,10 @@ fn writes(
                 return;
             };
             let written = if matches!(left.kind(), "object_pattern" | "array_pattern") {
-                pattern_names(left).into_iter().map(|n| file.text(n)).collect()
+                pattern_names(left)
+                    .into_iter()
+                    .map(|n| file.text(n))
+                    .collect()
             } else {
                 vec![root_name(file, left)]
             };
@@ -560,11 +563,30 @@ fn variables(file: &SourceFile, statements: &[Node<'_>]) -> HashSet<String> {
 fn registering(name: &str) -> bool {
     matches!(
         name,
-        "use" | "on" | "once" | "hook" | "define" | "provide" | "extend" | "mixin" | "plugin"
-            | "decorate" | "handle" | "intercept" | "subscribe"
-    ) || ["register", "add", "set", "serialize", "deserialize", "before", "after"]
-        .iter()
-        .any(|p| name.starts_with(p))
+        "use"
+            | "on"
+            | "once"
+            | "hook"
+            | "define"
+            | "provide"
+            | "extend"
+            | "mixin"
+            | "plugin"
+            | "decorate"
+            | "handle"
+            | "intercept"
+            | "subscribe"
+    ) || [
+        "register",
+        "add",
+        "set",
+        "serialize",
+        "deserialize",
+        "before",
+        "after",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
 }
 
 /// Whether something in `statement` gives this file's code to another module.

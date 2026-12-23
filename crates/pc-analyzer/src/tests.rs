@@ -812,7 +812,8 @@ fn typescript_path_aliases_are_followed() {
     assert_eq!(plan.env["REDIS_URL"], "redis://redis:6379");
 }
 
-/// The labels of a graph's nodes the endpoint uses, and of those it only needs to start.
+/// The labels of a graph's nodes the endpoint certainly uses, and of those it may only
+/// need to start.
 fn split(dir: &Path, id: &str) -> (Vec<String>, Vec<String>) {
     let endpoints = list_endpoints(dir).unwrap();
     let graph = crate::trace(dir, get(&endpoints, id)).unwrap();
@@ -820,7 +821,8 @@ fn split(dir: &Path, id: &str) -> (Vec<String>, Vec<String>) {
         let mut labels: Vec<String> = graph
             .nodes
             .iter()
-            .filter(|n| n.kind != NodeKind::Endpoint && n.used_by_endpoint == Some(used))
+            .filter(|n| n.kind != NodeKind::Endpoint && n.used_by_endpoint.is_some())
+            .filter(|n| (n.used_by_endpoint == Some(true) && !n.use_uncertain) == used)
             .map(|n| n.label.clone())
             .collect();
         labels.sort();
