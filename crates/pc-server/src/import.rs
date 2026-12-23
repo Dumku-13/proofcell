@@ -96,6 +96,35 @@ pub fn check_source(path: &str, data_dir: &Path) -> Result<PathBuf> {
     Ok(source)
 }
 
+/// Puts the registry addresses of the project's `.npmrc` into the copy, without tokens:
+/// without them, packages of a private registry would pass for public ones. A file that
+/// cannot be read leaves settings under which nothing counts as public. The copy always
+/// has the file: one without it was made before we kept these, and says nothing.
+fn copy_registries(source: &Path, dest: &Path) -> Result<bool> {
+    let path = source.join(".npmrc");
+    let read = |kind: std::fs::Metadata| -> Result<String> {
+        ensure!(kind.is_file() && kind.len() <= 1024 * 1024, "not a file");
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)?
+            .take(1024 * 1024)
+            .read_to_end(&mut bytes)?;
+        Ok(pc_analyzer::npm::registry_settings(
+            &String::from_utf8_lossy(&bytes),
+        ))
+    };
+    let settings = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        found => Some(found.map_err(Into::into).and_then(read)),
+    };
+    let present = settings.is_some();
+    let settings = settings
+        .unwrap_or_else(|| Ok(String::new()))
+        .unwrap_or_else(|_| "registry=https://unreadable.invalid/\n".into());
+    let kept = format!("# Written by Proofcell: registry addresses only.\n{settings}");
+    std::fs::write(dest.join(".npmrc"), kept)?;
+    Ok(present)
+}
+
 /// Copies `source` to `dest`. Returns notes for the user about what was left out.
 pub fn copy(source: &Path, dest: &Path, data_dir: &Path) -> Result<Vec<String>> {
     let data = std::path::absolute(data_dir)?;
@@ -125,6 +154,8 @@ pub fn copy(source: &Path, dest: &Path, data_dir: &Path) -> Result<Vec<String>> 
             std::fs::create_dir_all(dest.join(rel))?;
         } else if !kind.is_file() {
             links += 1; // A link could lead outside the project.
+        } else if rel == Path::new(".npmrc") {
+            // `copy_registries` takes what is needed.
         } else if entry.file_name().to_str().is_some_and(is_secret) {
             secrets.push(rel.to_string_lossy().replace('\\', "/"));
         } else {
@@ -141,6 +172,9 @@ pub fn copy(source: &Path, dest: &Path, data_dir: &Path) -> Result<Vec<String>> 
         }
     }
     let mut notes = Vec::new();
+    if copy_registries(source, dest)? {
+        notes.push("Of .npmrc, only the registry addresses were copied, no sign-in data".into());
+    }
     if !secrets.is_empty() {
         secrets.sort();
         notes.push(format!(
@@ -196,6 +230,51 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains(".env, .env.local, server.key"));
         assert!(src.join(".env").is_file(), "the original stays as it was");
+    }
+
+    #[test]
+    fn a_private_registry_stays_known_without_its_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, data) = (dir.path().join("src"), dir.path().join("data"));
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(
+            src.join("package.json"),
+            r#"{"dependencies":{"@corp/ui":"1.0.0","ms":"2.1.3"}}"#,
+        )
+        .unwrap();
+        // As npm writes it with `omit-lockfile-registry-resolved`.
+        fs::write(
+            src.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{
+                "node_modules/@corp/ui":{"version":"1.0.0","integrity":"sha512-YQ=="},
+                "node_modules/ms":{"version":"2.1.3","integrity":"sha512-YQ=="}}}"#,
+        )
+        .unwrap();
+        let private = |npmrc: &str, dest: &str| {
+            fs::write(src.join(".npmrc"), npmrc).unwrap();
+            fs::write(src.join("sub/.npmrc"), npmrc).unwrap();
+            let dest = dir.path().join(dest);
+            let notes = copy(&src, &dest, &data).unwrap();
+            assert!(notes[0].contains(".npmrc"), "{notes:?}");
+            assert!(!dest.join("sub/.npmrc").exists());
+            let kept = fs::read_to_string(dest.join(".npmrc")).unwrap();
+            assert!(!kept.contains("s3cret"), "{kept}");
+            let listed = pc_analyzer::npm::inventory_from(&dest, &dest).unwrap();
+            let names = listed.packages.into_iter();
+            names
+                .filter(|p| p.unknown_source.is_some())
+                .map(|p| p.dependency.name)
+                .collect::<Vec<_>>()
+        };
+        let token = "//npm.corp.test/:_authToken=s3cret\n";
+        let scoped = format!("{token}@corp:registry=https://me:s3cret@npm.corp.test/\n");
+        assert_eq!(private(&scoped, "scoped"), ["@corp/ui"]);
+        let all = format!("{token}registry=https://npm.corp.test/\n");
+        assert_eq!(private(&all, "all"), ["@corp/ui", "ms"]);
+        assert!(private(token, "public").is_empty());
+        // Too large to be a real one, so it is not read, and nothing counts as public.
+        let huge = " ".repeat(1024 * 1024 + 1);
+        assert_eq!(private(&huge, "huge"), ["@corp/ui", "ms"]);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use pc_analyzer::npm::{Inventory, inventory};
+use pc_analyzer::npm::{Inventory, inventory, inventory_from};
 use pc_core::guard::GuardError;
 use pc_core::{Advisory, DependencyReport, Project};
 use pc_deps::{Component, MAX_PACKAGES, Osv, PackageVersion, sbom};
@@ -65,10 +65,17 @@ async fn read(s: &Shared, id: Uuid) -> Reply<(Project, Inventory)> {
         .map_err(internal)?
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, "Project not found"))?;
     let root = PathBuf::from(&project.workspace_path);
-    let listed = tokio::task::spawn_blocking(move || inventory(&root))
-        .await
-        .map_err(internal)?
-        .map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    let listed = tokio::task::spawn_blocking(move || {
+        // Written by the import. A copy without it cannot say what is private.
+        if root.join(".npmrc").is_file() {
+            inventory_from(&root, &root)
+        } else {
+            inventory(&root)
+        }
+    })
+    .await
+    .map_err(internal)?
+    .map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     Ok((project, listed))
 }
 
