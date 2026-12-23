@@ -85,6 +85,48 @@ const SECRET_WORDS: [&str; 8] = [
     "nonce",
 ];
 
+/// The callback of multer's `filename` option passing on `file.originalname` as it is.
+fn keeps_client_name(file: &SourceFile, call: Node<'_>) -> bool {
+    if call.kind() != "call_expression" {
+        return false;
+    }
+    let mut at = call;
+    let function = loop {
+        match at.parent() {
+            Some(parent) if is_function(parent) => break parent,
+            Some(parent) => at = parent,
+            None => return false,
+        }
+    };
+    let name = if function.kind() == "method_definition" {
+        function.child_by_field_name("name")
+    } else {
+        let pair = function.parent().filter(|p| p.kind() == "pair");
+        pair.and_then(|p| p.child_by_field_name("key"))
+    };
+    if name.is_none_or(|n| key_name(file, n) != "filename") {
+        return false;
+    }
+    let Some(parameters) = function.child_by_field_name("parameters") else {
+        return false;
+    };
+    // TypeScript wraps each in a `required_parameter`.
+    let of = |at: u32| {
+        let parameter = parameters.named_child(at)?;
+        let pattern = parameter.child_by_field_name("pattern");
+        Some(file.text(pattern.unwrap_or(parameter)))
+    };
+    let (Some(upload), Some(done)) = (of(1), of(2)) else {
+        return false;
+    };
+    let callee = call.child_by_field_name("function").map(|c| file.text(c));
+    let given = call
+        .child_by_field_name("arguments")
+        .and_then(|a| a.named_child(1))
+        .map(|a| file.text(a));
+    callee == Some(done) && given == Some(&format!("{upload}.originalname"))
+}
+
 pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
     let mut out = Vec::new();
     let mut origin_any = None;
@@ -114,6 +156,16 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                 fix,
             });
         };
+        if keeps_client_name(file, node) {
+            add(
+                "static.upload-client-name",
+                "Uploaded files keep the name the client gave them",
+                "CWE-434",
+                Severity::Medium,
+                "Store the file under a name of your own, such as `crypto.randomUUID()`, with an ending from an allow-list. A name from the client can replace another file, or make the server hand it out as a page.",
+                None,
+            );
+        }
         match node.kind() {
             "pair" => {
                 let key = node

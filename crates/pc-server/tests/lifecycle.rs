@@ -28,6 +28,8 @@ struct Fake {
     destroy_fails: AtomicBool,
     clean: AtomicBool,
     replay_panics: AtomicBool,
+    build_fails: AtomicBool,
+    app_crashes: AtomicBool,
     unreadable_file: AtomicBool,
     /// The app has a file for `/x` and one that only another route uses, both flawed.
     two_files: AtomicBool,
@@ -185,10 +187,23 @@ impl Engine for Fake {
         &self,
         r: SandboxRequest,
         guard: Guard,
-        _: Arc<dyn EventSink>,
+        sink: Arc<dyn EventSink>,
     ) -> Result<Box<dyn Target>> {
         guard.open(&r.id)?;
         self.started.lock().unwrap().push(r.id.clone());
+        if self.build_fails.load(SeqCst) {
+            bail!("npm said no");
+        }
+        let info = json!({
+            "id": r.id, "state": "starting", "image": "i", "network": "n", "internet_access": false,
+            "user": "node", "memory_limit_bytes": 1, "cpu_limit": 1.0, "pids_limit": 1,
+            "read_only_root": true, "containers": [], "files_included": 1, "files_excluded": 0,
+            "stubbed": [],
+        });
+        sink.emit(EventKind::Sandbox, info);
+        if self.app_crashes.load(SeqCst) {
+            bail!("app stopped while starting");
+        }
         Ok(Box::new(FakeTarget(guard, r.id)))
     }
     async fn destroy(&self, id: &str) -> Result<()> {
@@ -321,6 +336,16 @@ impl App {
         let body = json!({ "project_id": project, "endpoint_id": "GET /x", "suites": suites });
         let s = self.json("POST", "/api/sessions", Some(body)).await;
         s["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Every status the run went through, in order.
+    async fn statuses(&self, session: &str) -> String {
+        let path = format!("/api/sessions/{session}/events");
+        let events = self.json("GET", &path, None).await;
+        let status = |e: &Value| Some(e["data"]["status"].as_str()?.to_owned());
+        let of_status = events.as_array().unwrap().iter();
+        let of_status = of_status.filter(|e| e["kind"] == "status");
+        of_status.filter_map(status).collect::<Vec<_>>().join(",")
     }
 
     async fn finish(&self, session: &str) -> Value {
@@ -508,6 +533,27 @@ async fn a_crashing_scanner_fails_the_run_and_still_cleans_up() {
         "what was proven before the crash stays"
     );
     app.assert_cleaned();
+}
+
+#[tokio::test]
+async fn a_failed_start_is_told_apart_from_a_failed_build() {
+    let app = App::new().await;
+    let project = app.import().await;
+    for (build, crash, reached) in [
+        (true, false, "analyzing,building,cleaning,failed"),
+        (false, true, "analyzing,building,running,cleaning,failed"),
+        (
+            false,
+            false,
+            "analyzing,building,running,testing,cleaning,completed",
+        ),
+    ] {
+        app.fake.build_fails.store(build, SeqCst);
+        app.fake.app_crashes.store(crash, SeqCst);
+        let id = app.run(&project).await;
+        app.finish(&id).await;
+        assert_eq!(app.statuses(&id).await, format!("queued,{reached}"));
+    }
 }
 
 #[tokio::test]
