@@ -351,7 +351,8 @@ export function OutcomeTag({ outcome }: { outcome: CheckOutcome }) {
 }
 
 export const NODE_STATUS: Record<NodeStatus, { label: string; border: string; text: string; means: string }> = {
-  real: { label: "Real", border: "border-solid border-ink-2", text: "text-ink", means: "Runs as it is in your source." },
+  // No "border-solid" on real: it would win over the dashes of a node that only may be used.
+  real: { label: "Real", border: "border-ink-2", text: "text-ink", means: "Runs as it is in your source." },
   mocked: {
     label: "Mocked",
     border: "border-dashed border-mocked hatch",

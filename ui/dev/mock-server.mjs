@@ -269,7 +269,10 @@ function wideGraph(endpoint) {
   for (const name of ["i18n", "public/images/products", "public/videos"]) read(`frontend/src/assets/${name}`);
   for (const name of [".well-known", ".well-known/csaf", "data/static", "data/static/i18n", "ftp", "ftp/quarantine", "test/files", "test/smoke"]) read(name);
   for (const name of ["config", "encryptionkeys", "uploads/complaints", "views"]) read(name);
+  // As the engine marks them: most folders, and some code, are within reach with no use found.
   for (const name of ["routes/search.js", "routes/verify.js", "routes/vulnCodeSnippetFixes.js"]) add(server, "imports", "file", name);
+  const doubted = (n) => /^frontend\/src\/app\/part-(?!0|10)/.test(n.label) || n.label === "routes/verify.js";
+  for (const n of nodes) if (doubted(n)) n.use_uncertain = true;
   for (const name of ["compression", "cors", "express", "helmet", "i18n", "morgan", "@ai-sdk/openai-compatible"]) add(server, "imports", "package", name);
   for (const folder of ["lib", "models"]) for (let i = 1; i <= 12; i += 1) add(server, "imports", "file", `${folder}/m${i}.js`);
   add(server, "reads", "env", "NODE_ENV", { status: "mocked" });

@@ -14,7 +14,7 @@ import {
 } from "@xyflow/react";
 import { CaretDownIcon, CaretRightIcon, FolderSimpleIcon } from "@phosphor-icons/react";
 import "@xyflow/react/dist/base.css";
-import { Fragment, useCallback, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DependencyGraph, GraphNode, NodeStatus } from "../../api/types";
 import { cx, NODE_STATUS, NodeStatusTag, Prose } from "../../components/ui";
 import { reveal } from "../../lib/text";
@@ -29,9 +29,10 @@ import {
   NODE_WIDTH,
   shortPath,
   startupOnly,
+  unsureFolder,
+  without,
   THROUGH,
   topView,
-  withoutStartup,
   type Folder,
   type Point,
 } from "../../lib/graph";
@@ -54,9 +55,12 @@ const KIND: Record<GraphNode["kind"], string> = {
 const FITS = { folder: 16, other: 18 };
 
 const counted = (folder: Folder) => {
-  if (folder.of === "folder") return `${plural(folder.members.length, "folder")} read`;
   const mocked = folder.members.filter((n) => n.status === "mocked").length;
   const maybe = folder.members.filter((n) => n.use_uncertain).length;
+  if (folder.of === "folder") {
+    if (!maybe) return `${plural(folder.members.length, "folder")} read`;
+    return maybe === folder.members.length ? `${plural(maybe, "folder")}, may be used` : `${maybe} of ${folder.members.length} may be used`;
+  }
   return `${plural(folder.members.length, "file")}${mocked ? `, ${mocked} mocked` : ""}${maybe ? `, ${maybe} may be used` : ""}`;
 };
 
@@ -111,7 +115,7 @@ function RoutedEdge({ id, data, markerEnd, style }: EdgeProps<RoutedFlowEdge>) {
   return <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} {...(style ? { style } : {})} />;
 }
 
-const MAYBE = "May be used (dashed on the map): loaded by code the endpoint uses, though no use of it was found.";
+const MAYBE = "May be used (dashed on the map): within reach of the endpoint's code, though no use of it was found.";
 
 /** Room around the drawing, so no box sits against the panel edge. */
 const FIT = { padding: `${MAP_MARGIN}px`, minZoom: MIN_ZOOM, maxZoom: 1 } as const;
@@ -137,9 +141,11 @@ export function DependencyView({
   onSelect?: (node: GraphNode) => void;
 }) {
   const [all, setAll] = useState(false);
+  const [maybe, setMaybe] = useState(false);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const hidden = graph.nodes.filter(startupOnly).length;
-  const shown = useMemo(() => (all ? graph : withoutStartup(graph)), [graph, all]);
+  const unsureFolders = graph.nodes.filter(unsureFolder).length;
+  const shown = useMemo(() => without(graph, (n) => (!all && startupOnly(n)) || (!maybe && unsureFolder(n))), [graph, all, maybe]);
   const folders = useMemo(() => bigFolders(shown), [shown]);
   const drawn = useMemo(() => collapseFolders(shown, folders, open), [shown, folders, open]);
   // Set on the endpoint only when what it uses could not be told apart.
@@ -156,20 +162,22 @@ export function DependencyView({
 
   return (
     <>
-      {(hidden > 0 || unsure) && (
+      {(hidden > 0 || unsureFolders > 0 || unsure) && (
         <div className="border-b border-line px-3 py-2 text-sm">
-          {hidden > 0 && (
-            <label className="flex min-h-6 cursor-pointer items-start gap-2">
-              <input
-                type="checkbox"
-                className="mt-0.5 size-4 shrink-0 accent-[var(--color-ink)]"
-                checked={all}
-                onChange={() => setAll(!all)}
-              />
-              <span>
-                Show what the app only loads to start (<span className="tabular-nums">{hidden}</span>)
-              </span>
-            </label>
+          {(hidden > 0 || unsureFolders > 0) && (
+            <div className="flex flex-wrap gap-x-6 gap-y-1">
+              {hidden > 0 && (
+                <Switch checked={all} onChange={setAll}>
+                  Show what the app only loads to start (<span className="tabular-nums">{hidden}</span>)
+                </Switch>
+              )}
+              {/* The count stays in view either way: what is left out is never silently gone. */}
+              {unsureFolders > 0 && (
+                <Switch checked={maybe} onChange={setMaybe}>
+                  Show <span className="tabular-nums">{plural(unsureFolders, "folder")}</span> the endpoint may use
+                </Switch>
+              )}
+            </div>
           )}
           {unsure && <p className="text-ink-2 first-letter:uppercase">{reveal(unsure)}</p>}
         </div>
@@ -178,6 +186,15 @@ export function DependencyView({
       {map && <DependencyMap graph={drawn} {...folding} selected={selected ?? null} onSelect={onSelect} />}
       <DependencyTable graph={shown} {...folding} selected={selected ?? null} onSelect={onSelect} />
     </>
+  );
+}
+
+function Switch({ checked, onChange, children }: { checked: boolean; onChange: (checked: boolean) => void; children: ReactNode }) {
+  return (
+    <label className="flex min-h-6 cursor-pointer items-start gap-2">
+      <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-[var(--color-ink)]" checked={checked} onChange={() => onChange(!checked)} />
+      <span>{children}</span>
+    </label>
   );
 }
 
@@ -374,6 +391,7 @@ function DependencyTable({
                     </button>
                     <span className="block text-xs text-ink-3">
                       {folder.of === "folder" ? `${plural(folder.members.length, "folder")} read at run time` : `folder, ${plural(folder.members.length, "file")}`}
+                      {folder.members.some((n) => n.use_uncertain) && `, ${folder.members.filter((n) => n.use_uncertain).length} may be used`}
                     </span>
                   </td>
                   <td>

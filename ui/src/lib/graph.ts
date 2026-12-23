@@ -219,9 +219,15 @@ export const THROUGH = "through";
  */
 export const startupOnly = (node: GraphNode) => node.used_by_endpoint === false && node.status !== "missing";
 
-/** The graph without what only loads at start. What that cuts off is joined by a `through` line. */
-export function withoutStartup(graph: DependencyGraph): DependencyGraph {
-  const nodes = graph.nodes.filter((n) => !startupOnly(n));
+/** A folder within reach of the endpoint that no use was found of. A large app has these by the dozen; code never counts. */
+export const unsureFolder = (node: GraphNode) => readFolder(node) && node.use_uncertain === true;
+
+/** The graph without what only loads at start. */
+export const withoutStartup = (graph: DependencyGraph) => without(graph, startupOnly);
+
+/** The graph without the hidden nodes. What that cuts off is joined by a `through` line. */
+export function without(graph: DependencyGraph, hidden: (node: GraphNode) => boolean): DependencyGraph {
+  const nodes = graph.nodes.filter((n) => !hidden(n));
   if (nodes.length === graph.nodes.length) return graph;
   const kept = new Set(nodes.map((n) => n.id));
   const edges = graph.edges.filter((e) => kept.has(e.from) && kept.has(e.to));
@@ -323,7 +329,9 @@ export function collapseFolders(graph: DependencyGraph, folders: Folder[], open:
   for (const folder of folders) {
     if (open.has(folder.id)) continue;
     for (const member of folder.members) into.set(member.id, folder.id);
-    boxes.push({ id: folder.id, kind: "file", label: folder.label, status: folder.status, file: null, note: null });
+    // Dashed like its members, when there is no use of any of them to show.
+    const unsure = folder.members.every((n) => n.use_uncertain);
+    boxes.push({ id: folder.id, kind: "file", label: folder.label, status: folder.status, file: null, note: null, ...(unsure && { use_uncertain: true }) });
   }
   if (!boxes.length) return graph;
   const edges = new Map<string, DependencyGraph["edges"][number]>();

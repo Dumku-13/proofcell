@@ -4,7 +4,7 @@ import { matchesExchange } from "../features/run/exchangeFilter";
 import { countOutcomes, sortChecks } from "./checks";
 import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
-import { MAP_MARGIN, MIN_ZOOM, bigFolders, shortPath, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup } from "./graph";
+import { MAP_MARGIN, MIN_ZOOM, bigFolders, shortPath, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup, unsureFolder } from "./graph";
 import { matrixVerdict, toGrid } from "./matrix";
 import { phases } from "./phases";
 import { proofNeedles, segments } from "./proof";
@@ -221,6 +221,25 @@ describe("folders read at run time", () => {
   it("does not take a missing or a stand-in file for a folder", () => {
     const nodes = [...many, "a/b", "a/c"].map((label) => ({ ...read(label), status: "mocked" as const }));
     expect(bigFolders({ nodes, edges: [] })).toEqual([]);
+  });
+});
+
+describe("folders that only may be used", () => {
+  const read = (label: string, unsure: boolean) => ({ id: `file:${label}`, kind: "file" as const, label, status: "real" as const, file: null, note: null, use_uncertain: unsure });
+
+  it("are told apart from code and from folders that are used", () => {
+    expect(unsureFolder(read("web/a", true))).toBe(true);
+    expect(unsureFolder(read("web/a", false))).toBe(false);
+    expect(unsureFolder({ ...read("lib/a.js", true), file: "lib/a.js" })).toBe(false);
+  });
+
+  it("make one dashed box only when there is no use of any of them", () => {
+    const boxed = (unsure: (i: number) => boolean) => {
+      const graph = { nodes: Array.from({ length: 9 }, (_, i) => read(`web/p${i}`, unsure(i))), edges: [] };
+      return collapseFolders(graph, bigFolders(graph), new Set()).nodes[0]?.use_uncertain;
+    };
+    expect(boxed(() => true)).toBe(true);
+    expect(boxed((i) => i > 0)).toBeUndefined();
   });
 });
 
