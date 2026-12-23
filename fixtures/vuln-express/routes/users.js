@@ -1,5 +1,6 @@
 const express = require("express");
 const db = require("../db");
+const store = require("../store");
 
 const router = express.Router();
 
@@ -26,6 +27,15 @@ router.get("/profile", (req, res) => {
   const name = req.query.name || "guest";
   res.append("Set-Cookie", `display_name=${name}`);
   res.type("text/plain").send(`hello ${name}`);
+});
+
+// NoSQL injection: the query object is built straight from the body, so
+// an operator in place of a plain value changes what the condition means.
+router.post("/login", (req, res) => {
+  const { name, pin } = req.body || {};
+  const found = store.find({ name, pin });
+  if (!found) return res.status(401).json({ error: "invalid credentials" });
+  res.json({ ok: true, id: found.id });
 });
 
 module.exports = router;

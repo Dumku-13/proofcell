@@ -1,5 +1,6 @@
 const express = require("express");
 const db = require("../db");
+const store = require("../store");
 
 const router = express.Router();
 
@@ -29,6 +30,16 @@ router.get("/profile", (req, res) => {
   const name = encodeURIComponent(String(req.query.name || "guest").slice(0, 50));
   res.append("Set-Cookie", `display_name=${name}`);
   res.type("text/plain").send(`hello ${name}`);
+});
+
+// Both fields are cast to a string first, so an operator object can never
+// reach the comparison as anything but "[object Object]".
+router.post("/login", (req, res) => {
+  const name = String((req.body && req.body.name) || "");
+  const pin = String((req.body && req.body.pin) || "");
+  const found = store.find(name, pin);
+  if (!found) return res.status(401).json({ error: "invalid credentials" });
+  res.json({ ok: true, id: found.id });
 });
 
 module.exports = router;

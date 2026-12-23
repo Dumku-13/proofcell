@@ -5,6 +5,7 @@ mod access;
 mod canary;
 mod extras;
 mod injection;
+mod nosql;
 mod request;
 mod response;
 mod runner;
@@ -44,6 +45,7 @@ async fn run_suites(r: &mut Runner<'_>) -> Result<(), Stop> {
     if r.wants(Suite::Injection) {
         injection::run(r, &baseline).await?;
         extras::run(r, &baseline).await?;
+        nosql::run(r, &baseline).await?;
     }
     if r.wants(Suite::Validation) {
         validation::run(r, &baseline).await?;

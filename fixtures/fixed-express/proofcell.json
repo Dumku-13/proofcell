@@ -72,6 +72,12 @@
       "query": {
         "name": "alice"
       }
+    },
+    "POST /users/login": {
+      "body": {
+        "name": "alice",
+        "pin": "wrong-pin"
+      }
     }
   }
 }
