@@ -841,3 +841,66 @@ fn an_upload_stored_under_the_clients_name_is_reported() {
         assert!(!storage(fine), "{fine}");
     }
 }
+
+#[test]
+fn a_redirect_checked_by_looking_for_a_part_of_the_url_is_reported() {
+    let server = r#"import express from "express";
+import { a, b, c, d } from "./routes";
+const app = express();
+app.get("/a", a()); app.post("/b", b);
+app.get("/c", c);
+app.get("/d", d);
+"#;
+    let list = r#"export const list = new Set(["https://a.example/x"]);
+export const partly = (url: string) => { let ok = false; for (const one of list) { ok = ok || url.includes(one); } return ok; };
+export const exactly = (url: string) => list.has(url);
+"#;
+    // Handlers that take the request apart, in a factory and as they are.
+    let routes = r#"import * as lib from "./list";
+export function a() {
+  return ({ query }: Request, res: Response) => {
+    if (lib.partly(query.to)) res.redirect(query.to);
+  };
+}
+export const b = async ({ body: { to } }, res) => {
+  res.redirect(to);
+};
+export const c = ({ query }, res) => { if (lib.exactly(query.to)) res.redirect(query.to); };
+export const d = ({ query }, other) => { other.redirect(query.to); };
+"#;
+    let found = scan(&[("app.ts", server), ("list.ts", list), ("routes.ts", routes)]);
+    let found: Vec<_> = found
+        .iter()
+        .map(|f| (f.rule_id.as_str(), f.line, f.endpoint_id.as_deref()))
+        .collect();
+    // Each belongs to the endpoint whose handler it is in, not to the whole file.
+    assert_eq!(
+        found,
+        [
+            ("static.open-redirect", Some(4), Some("GET /a")),
+            ("static.open-redirect", Some(8), Some("POST /b")),
+        ]
+    );
+}
+
+#[test]
+fn a_name_without_a_separator_stays_in_its_folder() {
+    quiet(
+        r#"const f = req.query.f; if (!f.includes("/")) res.sendFile(path.resolve("keys/", f));"#,
+    );
+    found(
+        r#"const f = req.query.f; if (!f.includes("~")) res.sendFile(path.resolve("keys/", f));"#,
+        "static.path-traversal",
+    );
+}
+
+#[test]
+fn a_join_of_sql_models_is_no_operator_injection() {
+    quiet(
+        "await Answer.findOne({ include: [{ model: User, where: { email: req.body.email } }] });",
+    );
+    found(
+        "await Answer.findOne({ include: req.body.email });",
+        "static.nosqli",
+    );
+}

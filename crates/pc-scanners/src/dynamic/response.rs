@@ -48,6 +48,19 @@ pub(crate) fn stack_trace(text: &str) -> Option<String> {
 static VOLATILE: LazyLock<Regex> =
     LazyLock::new(|| rx(r"[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\d{4}-\d\d-\d\dT[\d:.]+Z?|\b\d{9,}\b"));
 
+static MISSING: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r"ENOENT: no such file or directory, \w+ (?:'|&#39;|&#x27;)([^'&\n]{1,200})(?:'|&#39;|&#x27;)",
+    )
+});
+
+/// The file of the project an error says it did not find.
+pub(crate) fn missing_file(text: &str) -> Option<&str> {
+    let path = MISSING.captures(text)?.get(1)?.as_str();
+    let path = path.trim_start_matches("/app/").trim_start_matches("./");
+    (!path.starts_with('/')).then_some(path)
+}
+
 /// A body with the parts that change between identical requests blanked out.
 pub(crate) fn shape(body: &str) -> String {
     VOLATILE.replace_all(body, "#").into_owned()
