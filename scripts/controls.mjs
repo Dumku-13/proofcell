@@ -124,7 +124,9 @@ async function everythingFixed() {
     const project = await api("POST", "/projects", { path: app, name: "twin" });
     const run = async (endpoint) => {
       const { id } = await api("POST", "/sessions", { project_id: project.id, endpoint_id: endpoint, suites: ["injection", "validation", "authentication", "authorization", "canary", "static"] });
-      return until(api, id, () => false);
+      const done = await until(api, id, () => false);
+      check(done.status === "completed", `${endpoint} ${done.status}${done.error ? `: ${done.error.slice(0, 600)}` : ""}`);
+      return done;
     };
     const endpoints = ["GET /users/search", "GET /debug"];
     const before = {};

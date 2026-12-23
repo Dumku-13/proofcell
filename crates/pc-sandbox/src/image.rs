@@ -274,25 +274,33 @@ pub(crate) fn blocked_script<'a>(output: &str, scripted: &'a [String]) -> Option
 
 /// Files that the app's output says it did not find, as it names them. Only what looks like
 /// a file of the project: neither a module, a package nor a path elsewhere in the container.
+/// The last one first, because what stops an app is at the end of its output.
 pub(crate) fn missing_files(output: &str) -> Vec<String> {
     static COLOUR: LazyLock<Regex> = LazyLock::new(|| rx(r"\x1b\[[0-9;]*m"));
     static SAID: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         vec![
-            rx(r"ENOENT: no such file or directory, \w+ '/app/([^']+)'"),
+            rx(
+                r"ENOENT: no such file or directory, (?:open|access|l?stat|copyfile|realpath) '(?:/app/|\./)?([^/'][^']*)'",
+            ),
             rx(
                 r"(?i)\bfile:? ['\x22`]?([\w@./-]+\.\w+)['\x22`]? (?:is missing|is not present|was not found|not found|does not exist)",
             ),
         ]
     });
     let output = COLOUR.replace_all(output, "");
-    let mut found = Vec::new();
+    let mut named: Vec<(usize, String)> = Vec::new();
     for said in SAID.iter() {
         for captures in said.captures_iter(&output) {
-            let file = captures[1].trim_start_matches("/app/").to_owned();
-            let ours = checked(&file).is_ok() && !file.split('/').any(|p| p == "node_modules");
-            if ours && !found.contains(&file) {
-                found.push(file);
-            }
+            let at = captures.get(0).map_or(0, |m| m.start());
+            named.push((at, captures[1].trim_start_matches("/app/").to_owned()));
+        }
+    }
+    named.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut found = Vec::new();
+    for (_, file) in named {
+        let ours = checked(&file).is_ok() && !file.split('/').any(|p| p == "node_modules");
+        if ours && !found.contains(&file) {
+            found.push(file);
         }
     }
     found
@@ -919,6 +927,12 @@ mod tests {
             Error: Cannot find module './x.js'\n\
             the profile is missing";
         assert_eq!(missing_files(output), ["dist/index.html", "server.js"]);
+        // As OWASP Juice Shop says it: relative paths, and the one that stops it comes last.
+        let output = "warn: ENOENT: no such file or directory, open '/app/data/promo.vtt'\n\
+            Error: ENOENT: no such file or directory, scandir 'uploads'\n\
+            Error: ENOENT: no such file or directory, copyfile 'dist/a/Bot.png' -> 'dist/a/b.png'\n\
+              path: 'dist/a/Bot.png'";
+        assert_eq!(missing_files(output), ["dist/a/Bot.png", "data/promo.vtt"]);
         assert!(missing_files("everything is fine").is_empty());
     }
 
