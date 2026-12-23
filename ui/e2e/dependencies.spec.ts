@@ -120,7 +120,7 @@ test("some packages not checked: says which and why, never calls them clear", as
 test("no lockfile: says so and offers no check", async ({ page }) => {
   const { sent, panel } = await open(page, "nolock");
   await expect(panel).toContainText("No lockfile, so nothing can be checked");
-  await expect(panel).toContainText("package-lock.json or yarn.lock");
+  await expect(panel).toContainText("yarn.lock or pnpm-lock.yaml");
   await expect(panel.getByRole("button", { name: CHECK })).toHaveCount(0);
   await expect(panel.getByRole("link", { name: /SBOM/ })).toHaveCount(0);
   await expect(panel.getByRole("table")).toHaveCount(0);
@@ -131,7 +131,7 @@ test("an unreadable lockfile: says why, not that there is none", async ({ page }
   const { panel } = await open(page, "badlock");
   await expect(panel).toContainText("The lockfile could not be read");
   await expect(panel).toContainText("yarn.lock: this yarn.lock format is not supported");
-  await expect(panel).not.toContainText("has neither");
+  await expect(panel).not.toContainText("has none of them");
   await expect(panel.getByRole("button", { name: CHECK })).toHaveCount(0);
 });
 
