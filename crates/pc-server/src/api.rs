@@ -659,18 +659,29 @@ async fn diff(
     Ok(Json(compare(before, old, after)))
 }
 
-/// Did a check that can produce this finding run properly and pass?
+/// Did the check that found this run properly the second time, so that its absence means
+/// something?
 fn vouched_for(finding: &Finding, checks: &[CheckResult]) -> bool {
-    checks.iter().any(|c| {
-        c.outcome == CheckOutcome::Passed
-            && match finding.source {
-                FindingSource::Static => c.suite == Suite::Static,
-                FindingSource::Dynamic => finding
+    match finding.source {
+        // Source analysis reads everything again whatever else it finds, unless it had to
+        // leave files out.
+        FindingSource::Static => {
+            let mut outcomes = checks
+                .iter()
+                .filter(|c| c.suite == Suite::Static)
+                .map(|c| c.outcome)
+                .peekable();
+            outcomes.peek().is_some()
+                && outcomes.all(|o| matches!(o, CheckOutcome::Passed | CheckOutcome::Failed))
+        }
+        FindingSource::Dynamic => checks.iter().any(|c| {
+            c.outcome == CheckOutcome::Passed
+                && finding
                     .rule_id
                     .strip_prefix(&c.rule_id)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.')),
-            }
-    })
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        }),
+    }
 }
 
 fn compare(before: Session, old: Vec<Finding>, after: SessionResult) -> SessionDiff {
@@ -682,17 +693,10 @@ fn compare(before: Session, old: Vec<Finding>, after: SessionResult) -> SessionD
         .findings
         .into_iter()
         .partition(|f| old_prints.contains(&f.fingerprint));
-    // A white-box check that still fails on something else has nevertheless read the code
-    // again, so a missing static finding counts as fixed whenever that check ran.
-    let static_ran = after.checks.iter().any(|c| {
-        c.suite == Suite::Static && matches!(c.outcome, CheckOutcome::Passed | CheckOutcome::Failed)
-    });
     let (fixed, unverified) = old
         .into_iter()
         .filter(|f| !new_prints.contains(&f.fingerprint))
-        .partition(|f| {
-            vouched_for(f, &after.checks) || (f.source == FindingSource::Static && static_ran)
-        });
+        .partition(|f| vouched_for(f, &after.checks));
     SessionDiff {
         before,
         after: after.session,
@@ -833,7 +837,10 @@ async fn findings(
     State(s): State<Shared>,
     Query(q): Query<Scope>,
 ) -> ApiResult<Json<Vec<Finding>>> {
-    Ok(Json(s.store.findings(q.project, q.session).await?))
+    Ok(Json(match q.session {
+        Some(session) => s.store.findings(q.project, Some(session)).await?,
+        None => s.store.open_findings(q.project).await?,
+    }))
 }
 
 async fn replay(
@@ -907,8 +914,8 @@ async fn kill(State(s): State<Shared>, Json(body): Json<Kill>) -> ApiResult<Json
             s.engine.cleanup_orphans().await?;
         }
     } else {
+        s.guard.release_kill_switch().map_err(anyhow::Error::from)?;
         s.store.set(KILL_SETTING, "off").await?;
-        s.guard.release_kill_switch();
     }
     Ok(Json(json!({ "kill_switch": s.guard.is_killed() })))
 }

@@ -66,6 +66,10 @@
     line-height: var(--text-base--line-height);
     min-height: 100dvh;
   }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-edge) transparent;
+  }
   h1 {
     font-size: var(--text-xl);
     line-height: var(--text-xl--line-height);
@@ -287,6 +291,14 @@
   --xy-controls-button-border-color: var(--color-line);
   --xy-edge-label-color: var(--color-ink-3);
   --xy-edge-label-background-color: var(--color-bg);
+}
+
+/* The library's credit, kept (its authors ask that of free users) and quiet. */
+.react-flow .react-flow__attribution {
+  background: transparent;
+}
+.react-flow .react-flow__attribution a {
+  color: var(--color-ink-3);
 }
 
 @media (prefers-reduced-motion: reduce) {

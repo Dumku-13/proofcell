@@ -33,7 +33,9 @@ export const queryClient = new QueryClient({
 export const healthQuery = queryOptions({
   queryKey: ["health"],
   queryFn: ({ signal }) => api<Health>("/api/health", { signal }),
-  refetchInterval: 5_000,
+  // A refused session cannot recover by asking again: only the start link fixes it.
+  refetchInterval: (query) => (query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 5_000),
+  refetchOnWindowFocus: (query) => !(query.state.error instanceof ApiError && query.state.error.status === 401),
   retry: false,
 });
 

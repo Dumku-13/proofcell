@@ -1,9 +1,22 @@
-import { Background, Controls, Handle, MarkerType, Position, ReactFlow, type Node, type NodeProps } from "@xyflow/react";
+import {
+  Background,
+  BaseEdge,
+  Controls,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlow,
+  type Edge,
+  type EdgeProps,
+  type Node,
+  type NodeProps,
+} from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
-import { useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { DependencyGraph, GraphNode, NodeStatus } from "../../api/types";
-import { cx, NODE_STATUS, NodeStatusTag } from "../../components/ui";
-import { byStatus, layoutGraph, NODE_HEIGHT, NODE_WIDTH } from "../../lib/graph";
+import { cx, NODE_STATUS, NodeStatusTag, Prose } from "../../components/ui";
+import { byStatus, layoutGraph, NODE_HEIGHT, NODE_WIDTH, PER_ROW, perRowFor, type Point } from "../../lib/graph";
+import { useMediaQuery } from "../../lib/useMediaQuery";
 
 type MapNode = Node<{ node: GraphNode }, "dependency">;
 
@@ -25,8 +38,8 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
       className={cx("flex flex-col justify-center rounded-sm border-2 bg-surface px-2", style.border, selected && "outline outline-2 outline-focus")}
     >
       <Handle type="target" position={Position.Top} className="opacity-0" />
-      <span className="truncate font-mono text-xs font-medium text-ink">{node.label}</span>
-      <span className="truncate text-[0.6875rem] leading-4 text-ink-3">
+      <span className="truncate font-mono text-sm font-medium text-ink">{node.label}</span>
+      <span className="truncate text-xs leading-4 text-ink-3">
         {KIND[node.kind]}
         {node.kind !== "endpoint" && <span className={style.text}>, {style.label.toLowerCase()}</span>}
       </span>
@@ -35,7 +48,13 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
   );
 }
 
+function RoutedEdge({ id, data, markerEnd }: EdgeProps<Edge<{ points: Point[] }, "routed">>) {
+  const path = (data?.points ?? []).map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ");
+  return <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} />;
+}
+
 const nodeTypes = { dependency: DependencyNode };
+const edgeTypes = { routed: RoutedEdge };
 
 export function DependencyMap({
   graph,
@@ -46,7 +65,16 @@ export function DependencyMap({
   selected: string | null;
   onSelect: (node: GraphNode) => void;
 }) {
-  const { nodes, edges } = useMemo(() => layoutGraph(graph), [graph]);
+  const [perRow, setPerRow] = useState(PER_ROW);
+  const measure = useCallback((box: HTMLDivElement | null) => {
+    if (!box) return;
+    const observer = new ResizeObserver(() => setPerRow(perRowFor(box.clientWidth)));
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  const { nodes, edges, height } = useMemo(() => layoutGraph(graph, perRow), [graph, perRow]);
+  // On a phone the drawing is unreadable; the table below says the same.
+  const wide = useMediaQuery("(min-width: 700px)");
   const flowNodes: MapNode[] = nodes.map(({ node, x, y }) => ({
     id: node.id,
     type: "dependency",
@@ -61,6 +89,8 @@ export function DependencyMap({
     id: `${edge.from}>${edge.to}:${edge.kind}`,
     source: edge.from,
     target: edge.to,
+    type: "routed" as const,
+    data: { points: edge.points },
     markerEnd: { type: MarkerType.ArrowClosed, color: "#6b788c" },
     ariaLabel: edge.kind,
   }));
@@ -68,27 +98,29 @@ export function DependencyMap({
 
   return (
     <>
-      <div className="h-[22rem] border-b border-line sm:h-[26rem]">
+      {wide && (
+      <div ref={measure} className="border-b border-line" style={{ height: Math.min(Math.max(height + 48, 240), 640) }}>
         <ReactFlow
-          key={graph.nodes.map((n) => n.id).join("|")}
+          key={`${perRow}:${graph.nodes.map((n) => n.id).join("|")}`}
           nodes={flowNodes}
           edges={flowEdges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodeClick={(_, node) => onSelect(node.data.node)}
           fitView
-          fitViewOptions={{ padding: 0.08, maxZoom: 1.1 }}
+          fitViewOptions={{ padding: "20px", minZoom: 0.85, maxZoom: 1 }}
           minZoom={0.3}
           nodesDraggable={false}
           nodesConnectable={false}
           deleteKeyCode={null}
           preventScrolling={false}
           zoomOnScroll={false}
-          proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} color="#252c37" />
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
+      )}
       <ul className="flex flex-wrap gap-x-5 gap-y-1 px-3 py-2 text-xs text-ink-3">
         {legend.map((status) => (
           <li key={status} className="flex items-center gap-1.5">
@@ -113,7 +145,7 @@ export function DependencyTable({
 }) {
   const rows = [...graph.nodes].filter((n) => n.kind !== "endpoint").sort(byStatus);
   return (
-    <div className="max-h-72 overflow-auto border-t border-line">
+    <div className="overflow-x-auto border-t border-line">
       <table className="data">
         <thead>
           <tr>
@@ -132,12 +164,12 @@ export function DependencyTable({
                   {node.label}
                 </button>
                 <span className="block text-xs text-ink-3">{KIND[node.kind]}</span>
-                <span className="block text-xs text-ink-2 sm:hidden">{node.note}</span>
+                <span className="block text-xs text-ink-2 sm:hidden">{node.note && <Prose text={node.note} />}</span>
               </td>
               <td>
                 <NodeStatusTag status={node.status} />
               </td>
-              <td className="hidden text-ink-2 sm:table-cell">{node.note ?? "-"}</td>
+              <td className="hidden text-ink-2 sm:table-cell"><Prose text={node.note ?? "-"} /></td>
             </tr>
           ))}
         </tbody>

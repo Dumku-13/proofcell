@@ -75,7 +75,7 @@ export function Shell() {
                 Ctrl K
               </span>
             </button>
-            <DockerState health={health.data} offline={offline} />
+            <DockerState health={health.data} offline={offline} locked={locked} />
             <KillSwitch health={health.data} offline={offline} />
           </div>
         </div>
@@ -87,10 +87,13 @@ export function Shell() {
       <Banners health={health.data} offline={offline} error={health.error} onRetry={() => void health.refetch()} />
 
       <div className="flex min-h-0 flex-1">
-        <nav aria-label="Main" className="sticky top-12 hidden h-[calc(100dvh-3rem)] w-44 shrink-0 flex-col gap-0.5 border-r border-line p-2 lg:flex">
-          <NavLinks />
-          {health.data && <p className="mt-auto px-2.5 text-xs text-ink-3">Version {health.data.version}</p>}
-        </nav>
+        {/* The column stretches to the page; only the links stick. A fixed height here would add the banners to it. */}
+        <div className="hidden w-44 shrink-0 border-r border-line lg:block">
+          <nav aria-label="Main" className="sticky top-[3.0625rem] flex flex-col gap-0.5 p-2">
+            <NavLinks />
+            {health.data && <p className="mt-3 px-2.5 text-xs text-ink-3">Version {health.data.version}</p>}
+          </nav>
+        </div>
         <main id="main" ref={main} tabIndex={-1} className="min-w-0 flex-1 focus:outline-none">
           {locked ? <Locked /> : <Outlet />}
         </main>
@@ -103,10 +106,8 @@ export function Shell() {
 function Locked() {
   return (
     <div className="max-w-xl p-4">
-      <h1 className="text-xl font-semibold">Open Proofcell with its start link</h1>
-      <p className="mt-2 text-ink-2">
-        This window is not signed in. Use the link Proofcell printed when it started. The link is new at every start.
-      </p>
+      <h1 className="text-xl font-semibold">Open Proofcell with the link it printed when it started.</h1>
+      <p className="mt-2 text-ink-2">This window is not signed in. The link is new at every start.</p>
       {import.meta.env.DEV && (
         <p className="mt-2 text-sm text-ink-3">
           Development: restart the UI with <code className="font-mono">PROOFCELL_TOKEN</code> set to the token in that
@@ -135,10 +136,12 @@ function NavLinks() {
   );
 }
 
-function DockerState({ health, offline }: { health: Health | undefined; offline: boolean }) {
+function DockerState({ health, offline, locked }: { health: Health | undefined; offline: boolean; locked: boolean }) {
   const [label, short, bad] = offline
     ? ["Server offline", "Offline", true]
-    : !health
+    : locked
+      ? ["Not signed in", "Signed out", true]
+      : !health
       ? ["Checking", "...", false]
       : health.docker
         ? [`Docker ${health.docker_version ?? "running"}`, "Docker", false]
@@ -238,8 +241,8 @@ function Banners({
       )}
       {!offline && health && !health.docker && (
         <p className="border-b border-high/60 bg-high/10 px-4 py-1.5 text-sm">
-          <strong className="font-semibold text-high">Docker is not running.</strong> You can import and read projects. Start
-          Docker to test them.
+          <strong className="font-semibold text-high">Docker is not running.</strong> You can import and read projects and run source
+          analysis. Start Docker for the other suites.
         </p>
       )}
     </div>

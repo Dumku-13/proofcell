@@ -390,64 +390,78 @@ async fn scan_files(
         .collect();
     let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);
     let scan = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
-    let mut found = 0;
+    // Informational notes are not failures.
+    let (mut found, mut problems) = (0, 0);
     for mut finding in scan.findings {
-        if finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
+        // A file can hold several routes. The scanner names the one a finding belongs to
+        // when it knows.
+        let ours = finding
+            .endpoint_id
+            .as_deref()
+            .is_none_or(|e| e == endpoint_id);
+        if ours && finding.file.as_deref().is_some_and(|f| files.contains(&f)) {
             finding.session_id = Some(session.id);
             finding
                 .endpoint_id
                 .get_or_insert_with(|| endpoint_id.to_owned());
             sink.emit(EventKind::Finding, serde_json::to_value(&finding)?);
             found += 1;
+            problems += u32::from(finding.severity > pc_core::Severity::Info);
         }
     }
-    let unique: std::collections::BTreeSet<_> = files.iter().collect();
-    // A file this endpoint actually uses was not (fully) read -- whether it
-    // was explicitly skipped, or simply never part of the scanned set (not
-    // JS/TS, over the size limit, under node_modules) -- the absence of a
-    // finding there proves nothing, so this can never read as a clean pass.
-    let missed: Vec<String> = files
+    let used: std::collections::BTreeSet<&str> = files.iter().copied().collect();
+    let read = scan
+        .files_read
         .iter()
-        // Never read at all, or read but not fully covered (the taint walk
-        // overflowed its depth or step budget partway through it): either
-        // way, the absence of a finding there proves nothing.
-        .filter(|f| {
-            !scan.files_read.iter().any(|r| r == *f) || scan.skipped.iter().any(|(s, _)| s == *f)
-        })
-        .map(|f| {
-            let reason = scan
-                .skipped
-                .iter()
-                .find(|(skipped, _)| skipped == f)
-                .map_or("outside the scanned set", |(_, reason)| reason);
-            format!("{f} ({reason})")
+        .filter(|f| used.contains(f.as_str()))
+        .count();
+    // Skipped, only partly read, or never in the scanned set, for example too large.
+    // JSON files hold data, not code.
+    let missed: Vec<String> = used
+        .iter()
+        .filter(|f| !f.ends_with(".json"))
+        .filter_map(|f| {
+            let skipped = scan.skipped.iter().find(|(path, _)| path == f);
+            let read = scan.files_read.iter().any(|r| r == f);
+            match skipped {
+                Some((_, reason)) => Some(format!("{f} ({reason})")),
+                None if !read => Some(format!("{f} (not among the scanned files)")),
+                None => None,
+            }
         })
         .collect();
-    let outcome = if !missed.is_empty() {
-        CheckOutcome::Inconclusive
-    } else if found > 0 {
-        CheckOutcome::Failed
-    } else {
-        CheckOutcome::Passed
-    };
-    let note = if missed.is_empty() {
-        format!("{} files read, {found} findings", unique.len())
-    } else {
-        format!(
-            "{} files read, {found} findings; not fully analyzed: {}",
-            unique.len(),
-            missed.join(", ")
-        )
-    };
-    let check = CheckResult {
-        rule_id: "static".into(),
-        title: "White-box analysis of the files this endpoint uses".into(),
+    let check = |rule_id: &str, title: &str, outcome, note| CheckResult {
+        rule_id: rule_id.into(),
+        title: title.into(),
         suite: Suite::Static,
         outcome,
         requests: 0,
         note: Some(note),
     };
-    sink.emit(EventKind::Check, serde_json::to_value(&check)?);
+    let mut checks = vec![check(
+        "static",
+        "Source analysis of the files this endpoint uses",
+        if problems > 0 {
+            CheckOutcome::Failed
+        } else if read == 0 {
+            CheckOutcome::Inconclusive
+        } else {
+            CheckOutcome::Passed
+        },
+        format!("{read} files read, {found} findings"),
+    )];
+    if !missed.is_empty() {
+        // Nothing found in a file that was not read proves nothing.
+        checks.push(check(
+            "static.coverage",
+            "Files that could not be fully analyzed",
+            CheckOutcome::Inconclusive,
+            missed.join(", "),
+        ));
+    }
+    for check in checks {
+        sink.emit(EventKind::Check, serde_json::to_value(&check)?);
+    }
     Ok(())
 }
 

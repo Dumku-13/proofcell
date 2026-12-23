@@ -60,7 +60,13 @@ pub(crate) fn definition(kind: ServiceKind) -> Service {
             // Its in-memory data directory counts against this.
             memory: 1536 * MIB,
             entrypoint: "docker-entrypoint.sh",
-            cmd: &["mysqld"],
+            // MySQL 8.4 users default to `caching_sha2_password`, which clients
+            // refuse to use without TLS. The old `mysql` package cannot use it at all.
+            cmd: &[
+                "mysqld",
+                "--mysql-native-password=ON",
+                "--authentication-policy=mysql_native_password",
+            ],
             env: &[
                 ("MYSQL_USER", USER),
                 ("MYSQL_PASSWORD", PASSWORD),

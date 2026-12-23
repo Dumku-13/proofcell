@@ -128,7 +128,7 @@ export function RequestStream({ exchanges, running }: { exchanges: Exchange[]; r
                     <span className="tabular-nums text-ink-3">{e.n}</span>
                     <span className="hidden truncate font-sans text-ink-3 sm:block">{e.identity ?? "anonymous"}</span>
                     <span className="truncate">
-                      <span className="font-semibold">{e.request.method}</span> {reveal(e.request.path)}
+                      <span className="font-semibold">{e.request.method}</span> <Path path={reveal(e.request.path)} />
                     </span>
                     <Status exchange={e} />
                     <span className="text-right tabular-nums text-ink-3">{e.response ? `${e.response.duration_ms} ms` : ""}</span>
@@ -144,6 +144,18 @@ export function RequestStream({ exchanges, running }: { exchanges: Exchange[]; r
       ) : (
         exchanges.length > 0 && <p className="text-sm text-ink-3">Select a request to read it and its response.</p>
       )}
+    </>
+  );
+}
+
+/** On a phone the route is the same on every row and the payload is what differs. */
+function Path({ path }: { path: string }) {
+  const at = path.indexOf("?");
+  if (at < 0) return path;
+  return (
+    <>
+      <span className="max-sm:hidden">{path.slice(0, at)}</span>
+      {path.slice(at)}
     </>
   );
 }

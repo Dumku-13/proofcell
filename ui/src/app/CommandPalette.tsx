@@ -1,12 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouterState, type NavigateOptions } from "@tanstack/react-router";
 import { useState, type KeyboardEvent } from "react";
 import { endpointsQuery, projectsQuery } from "../api/queries";
 import { cx, Dialog } from "../components/ui";
 
-type Command = { label: string; kind: string; go: NavigateOptions };
+type Command = { label: string; kind: string; where?: string; go: NavigateOptions };
 
-/** Ctrl+K: every screen, project and (inside a project) endpoint, by name. */
+/** Ctrl+K: every screen, project and endpoint, by name. The open project comes first. */
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (
     <Dialog open={open} onClose={onClose} title="Jump to">
@@ -19,11 +19,13 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
-  const projectId = useRouterState({
+  const currentId = useRouterState({
     select: (s) => s.matches.map((m) => (m.params as { projectId?: string }).projectId).find(Boolean),
   });
   const projects = useQuery(projectsQuery);
-  const endpoints = useQuery({ ...endpointsQuery(projectId ?? ""), enabled: !!projectId });
+  const ordered = [...(projects.data ?? [])].sort((a, b) => Number(b.id === currentId) - Number(a.id === currentId));
+  // Only fetched while the palette is open, and cached with the project screens.
+  const endpoints = useQueries({ queries: ordered.map((p) => endpointsQuery(p.id)) });
 
   const commands: Command[] = [
     { label: "Overview", kind: "Screen", go: { to: "/" } },
@@ -37,14 +39,17 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
       kind: "Project",
       go: { to: "/projects/$projectId", params: { projectId: p.id } },
     })),
-    ...(projectId ? (endpoints.data ?? []) : []).map((e): Command => ({
-      label: e.id,
-      kind: "Endpoint",
-      go: { to: "/projects/$projectId/endpoint", params: { projectId: projectId ?? "" }, search: { id: e.id } },
-    })),
+    ...ordered.flatMap((p, i) =>
+      (endpoints[i]?.data ?? []).map((e): Command => ({
+        label: e.id,
+        kind: "Endpoint",
+        where: p.name,
+        go: { to: "/projects/$projectId/endpoint", params: { projectId: p.id }, search: { id: e.id } },
+      })),
+    ),
   ];
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = commands.filter((c) => words.every((w) => `${c.label} ${c.kind}`.toLowerCase().includes(w))).slice(0, 50);
+  const shown = commands.filter((c) => words.every((w) => `${c.label} ${c.kind} ${c.where ?? ""}`.toLowerCase().includes(w))).slice(0, 50);
   const active = Math.min(at, shown.length - 1);
 
   const run = (command: Command | undefined) => {
@@ -86,7 +91,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
       <ul id="command-list" role="listbox" aria-label="Results" className="mt-2 max-h-80 overflow-y-auto">
         {shown.map((command, i) => (
           <li
-            key={`${command.kind}-${command.label}-${i}`}
+            key={`${command.kind}-${command.where ?? ""}-${command.label}`}
             id={`cmd-${i}`}
             role="option"
             aria-selected={i === active}
@@ -95,7 +100,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
             className={cx("flex cursor-pointer justify-between gap-3 rounded-sm px-2 py-1.5 text-sm", i === active && "bg-raised")}
           >
             <span className={cx("min-w-0 truncate", command.kind === "Endpoint" && "font-mono")}>{command.label}</span>
-            <span className="text-ink-3">{command.kind}</span>
+            <span className="shrink-0 text-ink-3">{command.where ?? command.kind}</span>
           </li>
         ))}
         {!shown.length && <li className="px-2 py-3 text-sm text-ink-3">Nothing matches.</li>}

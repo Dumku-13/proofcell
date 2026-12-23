@@ -16,7 +16,7 @@ import { Shell } from "./Shell";
 
 const notFound = () => (
   <Page>
-    <Empty title="There is no screen at this address" action={<Link to="/" className="btn">Go to overview</Link>} />
+    <Empty heading="h1" title="There is no screen at this address" action={<Link to="/" className="btn">Go to overview</Link>} />
   </Page>
 );
 
@@ -101,7 +101,9 @@ export const auditRoute = createRoute({
 
 /** Leaves absent parameters out of the URL instead of writing `?q=undefined`. */
 function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
-  return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
+  // The key is always set: the router merges this over the raw address, so leaving
+  // it out would let an unrecognised value such as `?tab=nope` through.
+  return { [key]: value } as { [P in K]?: V };
 }
 
 function positive(value: unknown): number | undefined {

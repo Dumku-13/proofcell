@@ -6,7 +6,7 @@ import { proofNeedles } from "../lib/proof";
 import { reveal } from "../lib/text";
 import { requestMessage, responseMessage } from "../lib/wire";
 import { HttpMessage } from "./HttpMessage";
-import { ErrorNote, SeverityTag } from "./ui";
+import { ErrorNote, SeverityTag, Prose } from "./ui";
 
 export function FindingDetail({ finding }: { finding: Finding }) {
   const { evidence } = finding;
@@ -19,7 +19,7 @@ export function FindingDetail({ finding }: { finding: Finding }) {
           <span className="text-sm text-ink-3">{finding.confidence} confidence</span>
           <span className="text-sm text-ink-3">{finding.source === "static" ? "found in source" : "proven by request"}</span>
         </div>
-        <h2 className="mt-1 text-xl [overflow-wrap:anywhere]">{finding.title}</h2>
+        <h2 className="mt-1 text-xl [overflow-wrap:anywhere]"><Prose text={finding.title} /></h2>
         <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
           {finding.endpoint_id && (
             <Fact label="Endpoint">
@@ -44,13 +44,13 @@ export function FindingDetail({ finding }: { finding: Finding }) {
       </header>
 
       <Section title="What is wrong">
-        <p className="max-w-[72ch] whitespace-pre-wrap [overflow-wrap:anywhere]">{reveal(finding.description)}</p>
+        <p className="max-w-[72ch] whitespace-pre-wrap [overflow-wrap:anywhere]"><Prose text={finding.description} /></p>
       </Section>
 
       {(evidence.note || evidence.request || evidence.response) && (
         <Section title="Evidence">
           {evidence.note && (
-            <p className="mb-2 max-w-[72ch] whitespace-pre-wrap [overflow-wrap:anywhere]">{reveal(evidence.note)}</p>
+            <p className="mb-2 max-w-[72ch] whitespace-pre-wrap [overflow-wrap:anywhere]"><Prose text={evidence.note} /></p>
           )}
           {(evidence.request || evidence.response) && (
             <div className="grid gap-2 2xl:grid-cols-2">
@@ -80,7 +80,7 @@ export function FindingDetail({ finding }: { finding: Finding }) {
                 <p className="text-sm">
                   {i === 0 ? <strong className="font-semibold">Source. </strong> : null}
                   {i === evidence.trace.length - 1 && i > 0 ? <strong className="font-semibold text-high">Sink. </strong> : null}
-                  {reveal(step.note)}
+                  <Prose text={step.note} />
                 </p>
                 <SourceLink projectId={finding.project_id} file={step.file} line={step.line} />
                 <pre className="mt-1 overflow-x-auto rounded-sm border border-line bg-bg px-2 py-1 text-xs" tabIndex={0}>
@@ -93,7 +93,7 @@ export function FindingDetail({ finding }: { finding: Finding }) {
       )}
 
       <Section title="How to fix it">
-        <p className="max-w-[72ch] whitespace-pre-wrap [overflow-wrap:anywhere]">{reveal(finding.recommendation)}</p>
+        <p className="max-w-[72ch] whitespace-pre-wrap [overflow-wrap:anywhere]"><Prose text={finding.recommendation} /></p>
       </Section>
 
       {finding.source === "dynamic" && evidence.request && <ReplayBox key={finding.id} finding={finding} />}

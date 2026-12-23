@@ -139,6 +139,16 @@ impl Gateway {
         )
     }
 
+    /// Seconds the Docker host has been up, as the containers see it.
+    pub async fn uptime(&self) -> Result<u64> {
+        let reply = self
+            .call(json!({ "op": "uptime" }), Duration::from_secs(5))
+            .await?;
+        reply["seconds"]
+            .as_u64()
+            .context("the gateway did not tell the time")
+    }
+
     pub fn drain_callbacks(&self) -> Vec<Callback> {
         std::mem::take(&mut lock(&self.shared.callbacks))
     }

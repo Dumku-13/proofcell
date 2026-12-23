@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { PlayIcon } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { configQuery, endpointsQuery, graphQuery, healthQuery, projectQuery, useStartSession } from "../../api/queries";
 import type { Endpoint, GraphNode, Suite } from "../../api/types";
 import { Empty, ErrorNote, Loading, Page, PageHeader, Panel } from "../../components/ui";
@@ -86,11 +86,17 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
               </>
             )}
             {", middleware "}
-            <span className="font-mono">{endpoint.middlewares.length ? endpoint.middlewares.join(", then ") : "none"}</span>
+            {!endpoint.middlewares.length && "none"}
+            {endpoint.middlewares.map((name, i) => (
+              <Fragment key={`${i}:${name}`}>
+                {i > 0 && ", then "}
+                <span className="font-mono">{name}</span>
+              </Fragment>
+            ))}
           </span>
         }
       />
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="min-w-0 space-y-4">
           <Panel title="Dependency map">
             {graph.isPending ? (
@@ -117,7 +123,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
             <FileView projectId={projectId} path={file.path} line={file.line} marks={marks} height="26rem" />
           </Panel>
         </div>
-        <div className="min-w-0 space-y-4 max-lg:order-first">
+        <div className="min-w-0 space-y-4 max-xl:order-first">
           <RunPanel projectId={projectId} endpoint={endpoint} />
           <Inputs endpoint={endpoint} />
           <Identities projectId={projectId} />
@@ -132,16 +138,19 @@ function RunPanel({ projectId, endpoint }: { projectId: string; endpoint: Endpoi
   const start = useStartSession();
   const navigate = useNavigate();
   const [off, setOff] = useState<Set<Suite>>(new Set());
-  const suites = SUITES.map((s) => s.id).filter((s) => !off.has(s));
+  // Source analysis only reads files, so it is the one suite that runs without Docker.
+  const noDocker = !health.isError && health.data?.docker === false;
+  const usable = (suite: Suite) => !noDocker || suite === "static";
+  const suites = SUITES.map((s) => s.id).filter((s) => !off.has(s) && usable(s));
 
   const blocker = health.isError
     ? "The server is not reachable."
     : health.data?.kill_switch
       ? "The kill switch is engaged."
-      : health.data && !health.data.docker
-        ? "Docker is not running."
-        : !suites.length
-          ? "Choose at least one suite."
+      : !suites.length
+          ? noDocker
+          ? "Only source analysis can run without Docker. Select it to start."
+          : "Choose at least one suite."
           : null;
 
   const toggle = (suite: Suite) => {
@@ -159,7 +168,8 @@ function RunPanel({ projectId, endpoint }: { projectId: string; endpoint: Endpoi
             <input
               type="checkbox"
               className="mt-0.5 size-4 shrink-0 accent-[var(--color-ink)]"
-              checked={!off.has(suite.id)}
+              checked={!off.has(suite.id) && usable(suite.id)}
+              disabled={!usable(suite.id)}
               onChange={() => toggle(suite.id)}
             />
             <span>
@@ -186,7 +196,10 @@ function RunPanel({ projectId, endpoint }: { projectId: string; endpoint: Endpoi
         </button>
         {start.isError && <ErrorNote error={start.error} className="mt-2" />}
         <p role="status" className="mt-2 text-xs text-ink-3">
-          {blocker ?? "Builds a temporary sandbox with no internet route and removes it afterwards."}
+          {blocker ??
+            (noDocker
+              ? "Only source analysis can run without Docker."
+              : "Builds a temporary sandbox with no internet route and removes it afterwards.")}
         </p>
       </div>
     </Panel>

@@ -67,12 +67,17 @@ impl Guard {
         }
     }
 
+    /// Takes effect even if it cannot be written to the audit log.
     pub fn engage_kill_switch(&self) {
         self.inner.killed.store(true, Ordering::SeqCst);
+        let _ = self.audit("-", "kill_switch.engage", &Ok(()));
     }
 
-    pub fn release_kill_switch(&self) {
+    /// Stays engaged if the release cannot be written to the audit log.
+    pub fn release_kill_switch(&self) -> Result<(), GuardError> {
+        self.audit("-", "kill_switch.release", &Ok(()))?;
         self.inner.killed.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
     pub fn is_killed(&self) -> bool {
@@ -178,7 +183,7 @@ mod tests {
         let g = guard();
         g.engage_kill_switch();
         assert_eq!(g.open("pc-1"), Err(GuardError::Killed));
-        g.release_kill_switch();
+        g.release_kill_switch().unwrap();
         assert!(
             g.check("pc-1", "send").is_err(),
             "a refused open must not leave it in scope"

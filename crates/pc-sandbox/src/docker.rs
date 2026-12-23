@@ -1,16 +1,18 @@
 //! Docker plumbing. Everything created here carries our labels, and everything
 //! removed is found by them, so other containers on the machine are never touched.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use bollard::Docker;
+use bollard::exec::{StartExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerCreateBody, ContainerInspectResponse, EndpointSettings, HostConfig,
+    ContainerCreateBody, ContainerInspectResponse, EndpointSettings, ExecConfig, HostConfig,
     HostConfigLogConfig, NetworkCreateRequest, NetworkingConfig, ResourcesUlimits,
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectContainerOptions,
-    InspectImageOptions, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
-    LogsOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
+    InspectImageOptions, InspectNetworkOptions, ListContainersOptionsBuilder,
+    ListNetworksOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    RestartContainerOptionsBuilder, StartContainerOptions,
 };
 use futures_util::StreamExt;
 use pc_core::EventSink;
@@ -65,6 +67,10 @@ pub(crate) async fn ensure_image(docker: &Docker, image: &str, sink: &dyn EventS
     Ok(())
 }
 
+/// Without this the Docker host has an address on an internal network, and whatever
+/// listens there is in reach of the app.
+const ISOLATED_GATEWAY: &str = "com.docker.network.bridge.gateway_mode_ipv4";
+
 pub(crate) async fn create_network(docker: &Docker, name: &str, owner: Owner<'_>) -> Result<()> {
     docker
         .create_network(NetworkCreateRequest {
@@ -73,11 +79,32 @@ pub(crate) async fn create_network(docker: &Docker, name: &str, owner: Owner<'_>
             // No route to the internet, the LAN or the host.
             internal: Some(true),
             enable_ipv6: Some(false),
+            options: Some(HashMap::from([(
+                ISOLATED_GATEWAY.to_owned(),
+                "isolated".to_owned(),
+            )])),
             labels: Some(labels(owner)),
             ..Default::default()
         })
         .await
         .context("create the sandbox network")?;
+    // Engines before 28 take the option and ignore it.
+    let created = docker
+        .inspect_network(name, None::<InspectNetworkOptions>)
+        .await
+        .context("inspect the sandbox network")?;
+    let gateway = created
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .into_iter()
+        .flatten()
+        .find_map(|config| config.gateway.filter(|g| !g.is_empty()));
+    if let Some(gateway) = gateway {
+        bail!(
+            "Docker gave the sandbox network a host address ({gateway}); \
+             Proofcell needs Docker Engine 28 or newer"
+        );
+    }
     Ok(())
 }
 
@@ -182,11 +209,59 @@ pub(crate) async fn start(docker: &Docker, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Kills the container's process if it still runs, and starts it again.
+pub(crate) async fn restart(docker: &Docker, name: &str) -> Result<()> {
+    let options = RestartContainerOptionsBuilder::default().t(0).build();
+    docker
+        .restart_container(name, Some(options))
+        .await
+        .with_context(|| format!("restart container {name}"))
+}
+
 pub(crate) async fn inspect(docker: &Docker, name: &str) -> Result<ContainerInspectResponse> {
     docker
         .inspect_container(name, None::<InspectContainerOptions>)
         .await
         .with_context(|| format!("inspect container {name}"))
+}
+
+/// Writes a small private file inside a running container, as the container's user.
+/// The content goes through an `exec`, so it is in no environment the app can read.
+pub(crate) async fn write_file(
+    docker: &Docker,
+    name: &str,
+    path: &str,
+    content: &str,
+) -> Result<()> {
+    let script = r#"umask 077 && printf '%s\n' "$1" > "$2""#;
+    let command = ["sh", "-c", script, "sh", content, path];
+    let exec = docker
+        .create_exec(
+            name,
+            ExecConfig {
+                cmd: Some(command.map(str::to_owned).to_vec()),
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .with_context(|| format!("write {path} in {name}"))?;
+    if let StartExecResults::Attached { mut output, .. } = docker
+        .start_exec(&exec.id, None::<StartExecOptions>)
+        .await
+        .with_context(|| format!("write {path} in {name}"))?
+    {
+        while let Some(chunk) = output.next().await {
+            chunk.with_context(|| format!("write {path} in {name}"))?;
+        }
+    }
+    let code = docker.inspect_exec(&exec.id).await?.exit_code;
+    ensure!(
+        code == Some(0),
+        "could not write {path} in {name}: {code:?}"
+    );
+    Ok(())
 }
 
 /// `Some(exit code)` if the container has stopped.

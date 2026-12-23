@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { Project, Session } from "../api/types";
+import { errorHeadline, reveal } from "../lib/text";
 import { formatAgo, formatDateTime, isFinal } from "../lib/format";
 import { SeveritySummary, StatusTag } from "./ui";
 
@@ -36,13 +37,15 @@ export function SessionTable({ sessions, projects, showProject = true }: { sessi
                 <SessionLink session={session} className="link font-mono [overflow-wrap:anywhere]">
                   {session.endpoint_id}
                 </SessionLink>
-                {session.error && <p className="mt-0.5 text-xs text-danger [overflow-wrap:anywhere]">{session.error}</p>}
+                {session.error && (
+                  <p className="mt-0.5 max-w-[60ch] text-xs text-danger [overflow-wrap:anywhere]">{reveal(errorHeadline(session.error))}</p>
+                )}
               </td>
               {showProject && <td className="hidden md:table-cell">{names.get(session.project_id) ?? "Deleted project"}</td>}
               <td>
                 <StatusTag status={session.status} />
               </td>
-              <td>
+              <td className="[&>span]:flex-nowrap">
                 <SeveritySummary counts={session.counts} empty={session.status === "completed" ? "None" : "-"} />
               </td>
               <td className="hidden whitespace-nowrap text-ink-3 sm:table-cell">
