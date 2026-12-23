@@ -216,7 +216,7 @@ function DependencyMap({
     target: edge.to,
     type: "routed" as const,
     data: { points: edge.points },
-    markerEnd: { type: MarkerType.ArrowClosed, color: touches(edge) ? "#8cbcff" : "#6b788c" },
+    markerEnd: { type: MarkerType.ArrowClosed, color: touches(edge) ? "var(--color-focus)" : "var(--color-edge)" },
     style: {
       ...(edge.kind === THROUGH ? { strokeDasharray: "4 4" } : {}),
       ...(touches(edge) ? { stroke: "var(--color-focus)", strokeWidth: 2 } : {}),
@@ -260,7 +260,7 @@ function DependencyMap({
           preventScrolling={false}
           zoomOnScroll={false}
         >
-          <Background gap={20} color="#252c37" />
+          <Background gap={20} color="var(--color-line)" />
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
