@@ -5,5 +5,5 @@
 mod osv;
 mod sbom;
 
-pub use osv::{OSV_API, Osv, PackageVersion};
+pub use osv::{MAX_PACKAGES, OSV_API, Osv, PackageVersion};
 pub use sbom::{Component, sbom};

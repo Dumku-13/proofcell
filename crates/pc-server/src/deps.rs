@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use pc_analyzer::npm::{Inventory, inventory};
 use pc_core::guard::GuardError;
 use pc_core::{Advisory, DependencyReport, Project};
-use pc_deps::{Component, Osv, PackageVersion, sbom};
+use pc_deps::{Component, MAX_PACKAGES, Osv, PackageVersion, sbom};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -161,6 +161,13 @@ async fn check(
             version: p.dependency.version.clone(),
         })
         .collect();
+    // Said before the audit log says that anything is sent.
+    if public.len() > MAX_PACKAGES {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            format!("More than {MAX_PACKAGES} packages are too many to check"),
+        ));
+    }
     // With nothing to send, only a list that really is empty counts as checked.
     let nothing_installed =
         listed.lockfile.is_some() && listed.packages.is_empty() && listed.unlisted.is_empty();
@@ -450,6 +457,27 @@ mod tests {
         assert!(f.sent.lock().unwrap().is_empty());
         let (status, body) = f.call("sbom", None).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+
+    #[tokio::test]
+    async fn too_many_packages_are_refused_before_anything_is_sent() {
+        let entries: Vec<String> = (0..=MAX_PACKAGES)
+            .map(|n| {
+                format!(
+                    r#""node_modules/p{n}":{{"version":"1.0.0",
+                    "resolved":"https://registry.npmjs.org/p{n}/-/p{n}-1.0.0.tgz"}}"#
+                )
+            })
+            .collect();
+        let lock = format!(
+            r#"{{"lockfileVersion":3,"packages":{{{}}}}}"#,
+            entries.join(",")
+        );
+        let f = fixture(Some(&lock), StatusCode::OK).await;
+        let (status, body) = f.check().await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(f.sent.lock().unwrap().is_empty());
+        assert!(!f._dirs.0.path().join("audit.jsonl").exists());
     }
 
     #[tokio::test]
