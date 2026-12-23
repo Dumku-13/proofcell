@@ -83,6 +83,7 @@ fn a_wrapped_handler_is_named_after_the_inner_function() {
             app.get('/a', utils.asyncHandler(search()));
             app.get('/b', utils.asyncHandler(utils.catchErrors(search())));
             app.get('/c', requireRole(search()));
+            app.get('/d', authWrapper(loadPolicy()), search());
             app.listen(3000);
             "#,
         ),
@@ -101,6 +102,7 @@ fn a_wrapped_handler_is_named_after_the_inner_function() {
     assert_eq!(handler("GET /b"), Some("search"));
     // Anything else keeps its own name: it may decide who gets through.
     assert_eq!(handler("GET /c"), Some("requireRole"));
+    assert_eq!(get(&found, "GET /d").middlewares, ["authWrapper"]);
     assert_eq!(params(get(&found, "GET /a")), [(ParamLocation::Query, "q")]);
 }
 

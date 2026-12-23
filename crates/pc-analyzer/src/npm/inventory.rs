@@ -570,7 +570,9 @@ mod tests {
     fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in files {
-            std::fs::write(dir.path().join(name), text).unwrap();
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
         dir
     }
@@ -721,6 +723,53 @@ mod tests {
                 "bare@1.0.0 unknown",
                 "express@5.1.0 unknown",
             ]
+        );
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_or_name_a_private_scope_keep_names_out() {
+        let manifest = json!({ "dependencies": {
+            "@corp/ui": "^1", "@corp/locked": "^1", "express": "^5", "alias": "npm:@corp/x@^1"
+        }});
+        let lock = json!({ "lockfileVersion": 3, "packages": {
+            "node_modules/@corp/locked": registry("@corp/locked", "1.0.0"),
+            "node_modules/express": unaddressed("5.1.0")
+        }});
+        let dir = project(&[
+            ("package.json", &manifest.to_string()),
+            ("package-lock.json", &lock.to_string()),
+            (".npmrc", "@corp:registry=https://npm.corp.invalid/\n"),
+        ]);
+        let names: Vec<String> = ["@corp/ui", "@corp/locked", "express", "alias"]
+            .map(str::to_owned)
+            .to_vec();
+        let refused = super::super::refused_packages(dir.path(), &names).unwrap();
+        assert_eq!(
+            refused.into_keys().collect::<Vec<_>>(),
+            ["@corp/ui", "alias"]
+        );
+        // A yarn block without an address, in a private scope.
+        let yarn = "\"@corp/ui@^1\":\n  version \"1.0.0\"\n";
+        let cleaned =
+            super::super::clean_project_lockfile(dir.path(), "yarn.lock", yarn.as_bytes());
+        assert_eq!(cleaned.refused[0].reason, ELSEWHERE);
+
+        // A folder where the settings should be: they are there and cannot be read.
+        let broken = project(&[(".npmrc/keep", "")]);
+        let found = inventory_from(dir.path(), broken.path()).unwrap();
+        assert_eq!(
+            listed(&found),
+            ["@corp/locked@1.0.0 direct", "express@5.1.0 direct unknown"]
+        );
+
+        assert_eq!(
+            super::super::registry_settings(
+                "//npm.corp.invalid/:_authToken=hunter2\n\
+                 @corp:registry=\"https://me:hunter2@npm.corp.invalid/a?token=hunter2\"\n\
+                 registry = https://registry.npmjs.org/\n\
+                 @bad scope:registry=https://x.invalid/\n"
+            ),
+            "@corp:registry=https://npm.corp.invalid/a\nregistry=https://registry.npmjs.org/\n"
         );
     }
 

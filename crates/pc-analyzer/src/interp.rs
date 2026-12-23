@@ -1543,10 +1543,28 @@ fn upper(method: &str) -> &'static str {
 }
 
 /// Helpers that add error handling around a handler and do nothing a reader would
-/// name a route after.
+/// name a route after. Named one by one: a wrapper that decides who gets through, such as
+/// `authWrapper`, must keep its name.
+const ERROR_WRAPPERS: [&str; 14] = [
+    "asynchandler",
+    "expressasynchandler",
+    "asyncwrapper",
+    "asyncwrap",
+    "asyncmiddleware",
+    "asyncroute",
+    "wrapasync",
+    "handleasync",
+    "catchasync",
+    "catcherrors",
+    "catcherror",
+    "catchall",
+    "trycatch",
+    "wrap",
+];
+
 fn is_wrapper(name: &str) -> bool {
     let last = name.rsplit('.').next().unwrap_or(name).to_lowercase();
-    ["async", "catch", "wrap"].iter().any(|w| last.contains(w))
+    ERROR_WRAPPERS.contains(&last.as_str())
 }
 
 fn is_router_factory(package: &str) -> bool {

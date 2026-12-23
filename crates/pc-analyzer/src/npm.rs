@@ -10,6 +10,7 @@ mod registries;
 
 pub use inventory::{Installed, Inventory, inventory, inventory_from};
 use registries::Registries;
+pub use registries::registry_settings;
 
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -163,9 +164,12 @@ pub fn refused_packages<'a>(
         .unwrap_or_default();
     let registries = Registries::read(root, &manifest);
     let mut locked = Vec::new();
+    // Names the lockfile gives a public address for.
+    let mut addressed = BTreeSet::new();
     for name in LOCKFILES {
         if let Some(bytes) = read(&root.join(name), name)? {
             locked = clean_lockfile_with(name, &bytes, &registries).refused;
+            addressed = public_addresses(name, &bytes);
             break;
         }
     }
@@ -175,18 +179,66 @@ pub fn refused_packages<'a>(
         let reason = if !valid_name(name) {
             Some("it is not a package name")
         } else {
-            spec.and_then(refused_spec).or_else(|| {
-                locked
-                    .iter()
-                    .find(|r| r.direct && r.package == *name)
-                    .map(|r| r.reason)
-            })
+            spec.and_then(refused_spec)
+                .or_else(|| {
+                    locked
+                        .iter()
+                        .find(|r| r.direct && r.package == *name)
+                        .map(|r| r.reason)
+                })
+                .or_else(|| {
+                    // Without an address npm would ask the public registry, where a
+                    // private scope's name may be somebody else's.
+                    let alias = spec.and_then(|s| s.strip_prefix("npm:"));
+                    let real = alias.map_or(name.as_str(), |a| name_and_spec(a).0);
+                    (registries.private_scope(real) && !addressed.contains(name))
+                        .then_some(ELSEWHERE)
+                })
         };
         if let Some(reason) = reason {
             refused.insert(name.clone(), reason);
         }
     }
     Ok(refused)
+}
+
+/// The names the lockfile's top level takes from the public registry by address.
+fn public_addresses(name: &str, bytes: &[u8]) -> BTreeSet<String> {
+    let public = |url: Option<&Value>| {
+        url.and_then(Value::as_str)
+            .is_some_and(|u| registry_path(u).is_some())
+    };
+    if name == "yarn.lock" {
+        let mut found = BTreeSet::new();
+        for block in String::from_utf8_lossy(bytes)
+            .replace('\r', "")
+            .split("\n\n")
+        {
+            let mut lines = block.lines().filter(|l| !l.starts_with('#'));
+            let header = lines.next().unwrap_or_default().trim_end_matches(':');
+            let resolved = lines.find_map(|l| l.trim().strip_prefix("resolved "));
+            let resolved = resolved.map(|r| r.trim_matches('"'));
+            if resolved.is_some_and(|r| registry_path(r).is_some()) {
+                for key in header.split(", ") {
+                    found.insert(name_and_spec(key.trim_matches('"')).0.to_owned());
+                }
+            }
+        }
+        return found;
+    }
+    let lock: Value = serde_json::from_slice(bytes).unwrap_or_default();
+    let packages = lock.get("packages").and_then(Value::as_object);
+    let by_path = packages.into_iter().flatten().filter_map(|(path, entry)| {
+        let name = path.strip_prefix("node_modules/")?;
+        public(entry.get("resolved")).then(|| name.to_owned())
+    });
+    let tree = lock.get("dependencies").and_then(Value::as_object);
+    let by_name = tree
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| public(entry.get("resolved")))
+        .map(|(name, _)| name.clone());
+    by_path.chain(by_name).collect()
 }
 
 /// `overrides` with only registry versions. `$name` may point at a dependency we keep.
@@ -242,6 +294,7 @@ fn clean_lockfile_with(name: &str, bytes: &[u8], registries: &Registries) -> Loc
     let bytes = if name == "yarn.lock" {
         clean_yarn(
             &String::from_utf8_lossy(bytes),
+            registries,
             &mut refused,
             &mut confusable,
         )
@@ -465,6 +518,7 @@ fn clean_tree(
 /// the format needs, so that it does not matter how leniently npm reads it.
 fn clean_yarn(
     text: &str,
+    registries: &Registries,
     refused: &mut Vec<Refusal>,
     confusable: &mut Option<String>,
 ) -> Option<String> {
@@ -483,6 +537,7 @@ fn clean_yarn(
     for block in text.split("\n\n") {
         let (mut bad_source, mut bad_header, mut bad_need) = (false, false, false);
         let mut package = String::new();
+        let mut addressed = false;
         // Names this block also gives by version.
         let mut by_version = Vec::new();
         for line in block.lines().filter(|l| !l.trim_start().starts_with('#')) {
@@ -508,12 +563,15 @@ fn clean_yarn(
             let trimmed = line.trim();
             let (field, value) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
             if unquote(field) == "resolved" {
+                addressed = true;
                 bad_source |= !unquote(value).starts_with(REGISTRY);
             } else if line.starts_with("    ") {
                 needed.insert(unquote(field));
                 bad_need |= refused_spec(&unquote(value)).is_some();
             }
         }
+        let private = !addressed && registries.private_scope(&package);
+        bad_source |= private;
         if !(bad_source || bad_header || bad_need) {
             kept.push(block);
             continue;
@@ -525,7 +583,11 @@ fn clean_yarn(
         refused.push(Refusal {
             package: shown(&package),
             direct: true,
-            reason: if bad_source { BAD_SOURCE } else { BAD_SPEC },
+            reason: match (private, bad_source) {
+                (true, _) => ELSEWHERE,
+                (false, true) => BAD_SOURCE,
+                (false, false) => BAD_SPEC,
+            },
         });
     }
     *confusable = elsewhere
