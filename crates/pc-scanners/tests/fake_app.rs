@@ -206,3 +206,59 @@ async fn roles_mean_nothing_where_altered_tokens_are_accepted() {
         assert_eq!(sound.check(rule).outcome, CheckOutcome::Passed, "{rule}");
     }
 }
+
+/// Everything except the plain anonymous request, which needs no input to mean something.
+fn claimed(run: &Run) -> Vec<&str> {
+    let passed = run
+        .checks
+        .iter()
+        .filter(|c| c.outcome == CheckOutcome::Passed);
+    passed
+        .map(|c| c.rule_id.as_str())
+        .filter(|rule| *rule != "access.probe")
+        .collect()
+}
+
+#[tokio::test]
+async fn an_endpoint_that_always_fails_passes_nothing_and_blames_no_input() {
+    let app = |_: &HttpRequest| {
+        let trace = "Error: ENOENT: no such file or directory, open 'dist/en.json'\n    at read (/app/lib/read.js:3:9)\n    at next (/app/server.js:9:1)";
+        (500, json!(trace))
+    };
+    let endpoints = [endpoint(
+        "GET",
+        "/languages",
+        "server.js",
+        &[],
+        &["query:q"],
+    )];
+    let run = run(app, &endpoints, json!({})).await;
+    assert_eq!(claimed(&run), Vec::<&str>::new());
+    let baseline = run.check("baseline").note.as_deref().unwrap();
+    assert!(baseline.contains("`dist/en.json`"), "{baseline}");
+    // That it shows its insides is true; that `q` causes it is not.
+    let found: Vec<_> = run
+        .findings
+        .iter()
+        .map(|f| (f.rule_id.as_str(), f.param.as_deref()))
+        .collect();
+    assert_eq!(found, [("validation.stack-trace", None)]);
+}
+
+#[tokio::test]
+async fn an_endpoint_that_only_turned_requests_away_passes_nothing() {
+    let app = |request: &HttpRequest| match request.path.contains("known") {
+        true => (200, json!({ "ok": true })),
+        false => (406, json!({ "message": "Unrecognized target" })),
+    };
+    let endpoints = [endpoint("GET", "/go", "server.js", &[], &["query:to"])];
+    let refused = run(app, &endpoints, json!({})).await;
+    assert_eq!(claimed(&refused), Vec::<&str>::new());
+    let check = refused.check("redirect.open");
+    assert!(check.note.as_deref().unwrap().contains("status 406"));
+
+    // With a request that works, the same refusals are the app doing its job.
+    let config = json!({ "samples": { "GET /go": { "query": { "to": "known" } } } });
+    let accepted = run(app, &endpoints, config).await;
+    assert!(claimed(&accepted).contains(&"redirect.open"));
+}
