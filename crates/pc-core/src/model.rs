@@ -60,6 +60,8 @@ pub enum ParamLocation {
     Body,
     Header,
     Cookie,
+    /// A file in a `multipart/form-data` upload. The value is the name the client gives it.
+    File,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]

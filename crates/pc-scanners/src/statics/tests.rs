@@ -814,3 +814,30 @@ fn a_check_kept_in_a_constant_counts() {
         found(&code(&wrong), redirect);
     }
 }
+
+#[test]
+fn an_upload_stored_under_the_clients_name_is_reported() {
+    let storage = |option: &str| {
+        let source = format!(
+            r#"const multer = require("multer"); multer({{ storage: multer.diskStorage({{ destination: "up", {option} }}) }});"#
+        );
+        let found = scan(&[("app.ts", &source)]);
+        found
+            .iter()
+            .any(|f| f.rule_id == "static.upload-client-name")
+    };
+    for flawed in [
+        "filename: (req, file, cb) => cb(null, file.originalname)",
+        "filename: function (_, f, done) { done(null, f.originalname); }",
+        "filename(req: Request, file: Express.Multer.File, cb: Callback) { cb(null, file.originalname) }",
+    ] {
+        assert!(storage(flawed), "{flawed}");
+    }
+    for fine in [
+        "filename: (req, file, cb) => cb(null, crypto.randomUUID() + path.extname(file.originalname))",
+        "filename: (req, file, cb) => { log(null, file.originalname); cb(null, id()); }",
+        "other: (req, file, cb) => cb(null, file.originalname)",
+    ] {
+        assert!(!storage(fine), "{fine}");
+    }
+}

@@ -378,15 +378,12 @@ fn closure(
     (reached, stubbed)
 }
 
-/// Adds the files that included code names by folder or by file name.
-fn add_assets(
-    files: &[(String, u64)],
-    strings: &BTreeSet<&str>,
-    sources: &mut BTreeSet<String>,
-    assets: &mut BTreeSet<String>,
-) {
+/// What among the strings written in code could name a file or folder of the project.
+pub(crate) fn asset_names<'a>(strings: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    let mut views = false;
     let mut names: BTreeSet<&str> = strings
-        .iter()
+        .into_iter()
+        .inspect(|s| views |= *s == "view engine")
         .filter(|s| s.len() <= 100 && !s.contains([' ', '\n', ':', '?', '*', '<']))
         .map(|s| {
             s.trim_start_matches("./")
@@ -396,9 +393,46 @@ fn add_assets(
         .filter(|s| !s.is_empty() && *s != "." && *s != "..")
         .collect();
     // Express looks in `views/` without being told.
-    if strings.contains("view engine") {
+    if views {
         names.insert("views");
     }
+    names
+}
+
+/// Whether one of `names` is the file at `path`, or a folder it is in.
+pub(crate) fn names_file(names: &BTreeSet<&str>, path: &str) -> bool {
+    let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
+    // Looked up from the file's side: there are far more names than parts of a path.
+    runs(dirs).any(|run| names.contains(run))
+        || names.contains(name)
+        || names.contains(path)
+        // `new URL('../config/x.json', ...)` names a file by the end of its path.
+        || path.match_indices('/').any(|(at, _)| {
+            let end = &path[at + 1..];
+            end.contains('/') && names.contains(end)
+        })
+}
+
+/// As [`names_file`], but a folder only by a name that starts where the project does. A
+/// word such as `app` in `'/app'` is weak evidence for `frontend/src/app`.
+pub(crate) fn names_from_root(names: &BTreeSet<&str>, path: &str) -> bool {
+    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    names.contains(name)
+        || names.contains(path)
+        || path.match_indices('/').any(|(at, _)| {
+            let end = &path[at + 1..];
+            names.contains(&path[..at]) || (end.contains('/') && names.contains(end))
+        })
+}
+
+/// Adds the files that included code names by folder or by file name.
+fn add_assets(
+    files: &[(String, u64)],
+    strings: &BTreeSet<&str>,
+    sources: &mut BTreeSet<String>,
+    assets: &mut BTreeSet<String>,
+) {
+    let names = asset_names(strings.iter().copied());
     for (path, size) in files {
         if *size > MAX_ASSET_BYTES || is_secret(path) || sources.contains(path) {
             continue;
@@ -416,16 +450,7 @@ fn add_assets(
             continue;
         }
         let inside = |dir: &str| format!("/{dirs}/").contains(&format!("/{dir}/"));
-        // Looked up from the file's side: there are far more names than parts of a path.
-        let in_named_dir = runs(dirs).any(|run| names.contains(run));
-        // `new URL('../config/x.json', ...)` names a file by the end of its path.
-        let named = names.contains(name)
-            || names.contains(path.as_str())
-            || path.match_indices('/').any(|(at, _)| {
-                let end = &path[at + 1..];
-                end.contains('/') && names.contains(end)
-            });
-        if !(in_named_dir || named) {
+        if !names_file(&names, path) {
             continue;
         }
         let is_code = [".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx"]

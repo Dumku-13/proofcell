@@ -78,9 +78,11 @@ impl Workspace {
         let (root, analysis) = (self.root.as_path(), &self.analysis);
         let route = analysis.route(&endpoint.id)?;
         let selection = Selection::new(root, analysis, route, &self.keys)?;
-        let coarse = usage::whole_files(root, analysis, route);
-        let mut graph = graph::build(analysis, &selection, &route.endpoint, &coarse);
+        let mut coarse = usage::whole_files(root, analysis, route);
         let named = usage::usage(root, analysis, route);
+        // A path put together while running may name any file, so none is surely unused.
+        coarse.any_asset = coarse.builds_paths || named.builds_paths;
+        let mut graph = graph::build(analysis, &selection, &route.endpoint, &coarse);
         // Gave up, or nothing to tell apart: then the whole files are all that is known.
         if coarse.unknown.is_some() || named.unknown.is_some() {
             return Ok(graph);
