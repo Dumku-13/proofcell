@@ -12,6 +12,7 @@ use pc_sandbox::{Sandbox, SandboxSpec};
 use pc_scanners::DynamicContext;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 use uuid::Uuid;
 
 pub struct RealEngine {
@@ -40,7 +41,9 @@ impl RealEngine {
         }
         // Not both in memory.
         *opened = None;
+        let started = Instant::now();
         let workspace = Arc::new(Workspace::open(root)?);
+        tracing::info!("read {} in {:?}", root.display(), started.elapsed());
         *opened = Some((root.to_owned(), workspace.clone()));
         Ok(workspace)
     }
@@ -72,7 +75,8 @@ impl Engine for RealEngine {
     }
 
     fn scan(&self, root: &Path, project_id: Uuid) -> Result<pc_scanners::StaticScan> {
-        let mut scan = pc_scanners::run_static(root, project_id)?;
+        let endpoints = self.endpoints(root).unwrap_or_default();
+        let mut scan = pc_scanners::run_static_for(root, project_id, endpoints)?;
         for file in pc_js::oversized_files(root) {
             if !scan.skipped.iter().any(|(f, _)| *f == file) {
                 scan.skipped.push((file, "it is over 1 MiB".into()));
