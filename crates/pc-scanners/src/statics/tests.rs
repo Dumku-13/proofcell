@@ -591,3 +591,73 @@ fn config_scan_on_a_large_file_stays_fast() {
         "config::scan should stay roughly linear in file size, took {elapsed:?}"
     );
 }
+
+#[test]
+fn a_finding_in_a_test_file_is_kept_at_info_with_the_reason_noted() {
+    let findings = scan(&[(
+        "test/api/login.test.ts",
+        r#"app.post("/x", (req, res) => db.query("SELECT * FROM u WHERE y=" + req.query.q));"#,
+    )]);
+    let found = findings
+        .iter()
+        .find(|f| f.rule_id == "static.sqli")
+        .expect("expected a static.sqli finding in the test file");
+    assert_eq!(found.severity, Severity::Info);
+    assert!(
+        found.description.contains("test file"),
+        "description should name the reason: {:?}",
+        found.description
+    );
+}
+
+#[test]
+fn repeats_of_one_rule_in_a_non_code_file_collapse_to_one() {
+    let findings = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "config.yml",
+            "password: \"aB3!xZ9pLk\"\ntoken: \"qR7#mN2wTy\"\nsecret: \"zX5@vC8uHb\"\n",
+        ),
+    ]);
+    let matches: Vec<_> = findings
+        .iter()
+        .filter(|f| {
+            f.rule_id == "static.secret.assignment" && f.file.as_deref() == Some("config.yml")
+        })
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "three matches in one non-code file should collapse to one: {matches:?}"
+    );
+    let merged = matches[0];
+    assert!(
+        merged.description.contains('3')
+            && merged.description.to_ascii_lowercase().contains("found"),
+        "description should name the count: {:?}",
+        merged.description
+    );
+    assert_eq!(
+        merged.evidence.trace.len(),
+        3,
+        "nothing dropped: all three originals should still be in the trace"
+    );
+}
+
+#[test]
+fn is_test_file_matches_every_named_pattern() {
+    for path in [
+        "test/api/foo.js",
+        "tests/foo.js",
+        "__tests__/foo.js",
+        "src/foo.spec.ts",
+        "src/foo.test.ts",
+        "test/cypress/e2e/foo.spec.ts",
+        "cypress/support/foo.ts",
+    ] {
+        assert!(is_test_file(path), "{path} should be a test file");
+    }
+    for path in ["routes/login.ts", "lib/insecurity.ts", "server.ts"] {
+        assert!(!is_test_file(path), "{path} should not be a test file");
+    }
+}

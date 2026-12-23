@@ -195,6 +195,78 @@ fn looks_like_utf16(bytes: &[u8]) -> bool {
     sample.len() >= 4 && sample.iter().filter(|b| **b == 0).count() * 3 >= sample.len()
 }
 
+/// A test file: `test`, `tests` or `__tests__` as a path segment, `cypress`
+/// anywhere in the path, or `.spec.` / `.test.` in the file name -- exactly
+/// as named, kept apart from `pc_analyzer`'s own, similarly named but not
+/// identical check, which this crate does not reuse because it is private.
+fn is_test_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("cypress") {
+        return true;
+    }
+    let mut segments = lower.split('/').rev();
+    let name = segments.next().unwrap_or_default();
+    name.contains(".spec.") || name.contains(".test.") || {
+        let mut segments = lower.split('/');
+        segments.any(|s| matches!(s, "test" | "tests" | "__tests__"))
+    }
+}
+
+/// Several findings of the same rule in one file become one, naming the
+/// count and the first few lines, instead of repeating the same thing --
+/// almost always a batch of unrelated sample or translation values, not a
+/// batch of unrelated problems -- once per match. Never drops any of them:
+/// every original finding's own evidence survives in the merged one's
+/// trace, even the ones the description does not list by line.
+fn collapse_repeats_per_file(findings: Vec<Finding>) -> Vec<Finding> {
+    let mut groups: HashMap<(String, String), Vec<Finding>> = HashMap::new();
+    for found in findings {
+        let key = (
+            found.file.clone().unwrap_or_default(),
+            found.rule_id.clone(),
+        );
+        groups.entry(key).or_default().push(found);
+    }
+    const SHOWN: usize = 5;
+    let mut out = Vec::new();
+    for mut group in groups.into_values() {
+        group.sort_by_key(|f| f.line.unwrap_or(0));
+        if group.len() == 1 {
+            out.push(group.into_iter().next().expect("len == 1"));
+            continue;
+        }
+        let count = group.len();
+        let mut merged = group[0].clone();
+        let lines: Vec<String> = group
+            .iter()
+            .take(SHOWN)
+            .map(|f| f.line.unwrap_or(0).to_string())
+            .collect();
+        let rest = count.saturating_sub(SHOWN);
+        let shown = if rest > 0 {
+            format!("lines {} and {rest} more", lines.join(", "))
+        } else {
+            format!("lines {}", lines.join(", "))
+        };
+        merged.description = format!(
+            "{} Found {count} times in this file ({shown}); each is kept in full below.",
+            merged.description
+        );
+        merged.evidence.trace = group
+            .iter()
+            .flat_map(|f| f.evidence.trace.iter().cloned())
+            .collect();
+        merged.fingerprint = Finding::fingerprint_of(&[
+            "static",
+            &merged.rule_id,
+            &merged.file.clone().unwrap_or_default(),
+            "collapsed",
+        ]);
+        out.push(merged);
+    }
+    out
+}
+
 /// `skipped` gets a `(path, reason)` for every config-like file this could
 /// not read, the same honesty the source files get: a secret in a file
 /// this never actually looked at must never read as one it checked and
@@ -571,9 +643,11 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
             out.push(found);
         }
     }
+    let mut non_code = Vec::new();
     for (path, text) in read_other(root, &mut skipped) {
-        secret_findings(project_id, &path, &text, &mut out);
+        secret_findings(project_id, &path, &text, &mut non_code);
     }
+    out.extend(collapse_repeats_per_file(non_code));
     if let Some((index, line)) = config::missing_headers(&files) {
         let file = &files[index];
         let mut found = finding(
@@ -599,6 +673,19 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
     }
 
     attribute_routes(&files, root, &mut out);
+
+    // Still reported, never dropped: a test file can have the exact flaw
+    // this finding describes, intentionally or not, and hiding it would
+    // be its own silent coverage loss. Only its priority changes.
+    for found in &mut out {
+        if found.file.as_deref().is_some_and(is_test_file) {
+            found.severity = Severity::Info;
+            found.description = format!(
+                "{} This is in a test file, kept for visibility only.",
+                found.description
+            );
+        }
+    }
 
     out.sort_by(|a, b| {
         b.severity
