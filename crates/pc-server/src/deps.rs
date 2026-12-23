@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use pc_analyzer::npm::{Inventory, inventory};
+use pc_core::guard::GuardError;
 use pc_core::{Advisory, DependencyReport, Project};
 use pc_deps::{Component, Osv, PackageVersion, sbom};
 use serde::{Deserialize, Serialize};
@@ -149,9 +150,6 @@ async fn check(
             "This sends package names and versions to api.osv.dev. Set allow_network to true.",
         ));
     }
-    if s.guard.is_killed() {
-        return Err(kill_switch());
-    }
     let (project, listed) = read(&s, id).await?;
     let public: BTreeSet<PackageVersion> = listed
         .packages
@@ -171,11 +169,17 @@ async fn check(
     let advisories = if public.is_empty() {
         Vec::new()
     } else {
-        tracing::info!(
-            project = %id,
-            "sending {} package names and versions to api.osv.dev",
-            public.len()
+        let what = format!(
+            "Names and versions of {} npm packages of {} sent to api.osv.dev",
+            public.len(),
+            project.name
         );
+        s.guard
+            .check_network("network.vulnerability_lookup", &what)
+            .map_err(|e| match e {
+                GuardError::Killed => kill_switch(),
+                other => internal(other),
+            })?;
         let public: Vec<PackageVersion> = public.into_iter().collect();
         tokio::select! {
             found = osv.lookup(&public) => found.map_err(|e| {
@@ -355,6 +359,8 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
         }
         assert!(f.sent.lock().unwrap().is_empty());
+        let audit = f._dirs.0.path().join("audit.jsonl");
+        assert!(!audit.exists());
 
         let (status, checked) = f.check().await;
         assert_eq!(status, StatusCode::OK, "{checked}");
@@ -366,6 +372,11 @@ mod tests {
             [json!({ "queries": [
                 { "package": { "name": "ms", "ecosystem": "npm" }, "version": "0.7.0" }
             ]})]
+        );
+        let audit = std::fs::read_to_string(audit).unwrap();
+        assert!(
+            audit.contains("Names and versions of 1 npm packages of demo sent to api.osv.dev"),
+            "{audit}"
         );
         // Remembered, without asking again.
         let (_, again) = f.call("dependencies", None).await;

@@ -98,6 +98,16 @@ impl Guard {
         verdict
     }
 
+    /// Call before the server itself sends anything to the internet, with what is sent and
+    /// where. Fails closed if it cannot be audited.
+    pub fn check_network(&self, action: &str, what: &str) -> Result<(), GuardError> {
+        if self.is_killed() {
+            self.audit("-", action, &Err(GuardError::Killed))?;
+            return Err(GuardError::Killed);
+        }
+        self.write("-", action, true, Some(what.to_owned()))
+    }
+
     fn set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
         self.inner
             .sandboxes
@@ -111,12 +121,23 @@ impl Guard {
         action: &str,
         verdict: &Result<(), GuardError>,
     ) -> Result<(), GuardError> {
+        let reason = verdict.as_ref().err().map(ToString::to_string);
+        self.write(sandbox_id, action, verdict.is_ok(), reason)
+    }
+
+    fn write(
+        &self,
+        sandbox_id: &str,
+        action: &str,
+        allowed: bool,
+        reason: Option<String>,
+    ) -> Result<(), GuardError> {
         let line = serde_json::json!({
             "ts": Utc::now(),
             "sandbox": sandbox_id,
             "action": action,
-            "allowed": verdict.is_ok(),
-            "reason": verdict.as_ref().err().map(ToString::to_string),
+            "allowed": allowed,
+            "reason": reason,
         });
         let write = || -> std::io::Result<()> {
             let _one_writer = self
@@ -176,6 +197,27 @@ mod tests {
         let _ = g.check("nope", "send");
         let log = std::fs::read_to_string(&g.inner.audit_path).unwrap();
         assert!(log.contains("\"allowed\":false"));
+    }
+
+    #[test]
+    fn network_use_is_audited_and_stopped_by_the_kill_switch() {
+        let g = guard();
+        g.check_network("network.lookup", "3 names to api.osv.dev")
+            .unwrap();
+        g.engage_kill_switch();
+        assert_eq!(
+            g.check_network("network.lookup", "3 names"),
+            Err(GuardError::Killed)
+        );
+        let log = std::fs::read_to_string(&g.inner.audit_path).unwrap();
+        assert!(log.contains("3 names to api.osv.dev"));
+        assert_eq!(log.matches("network.lookup").count(), 2);
+        assert_eq!(log.matches("\"allowed\":false").count(), 1);
+        let unwritable = Guard::new(std::env::temp_dir());
+        assert!(matches!(
+            unwritable.check_network("network.lookup", "x"),
+            Err(GuardError::Audit(_))
+        ));
     }
 
     #[test]
