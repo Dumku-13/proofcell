@@ -286,7 +286,7 @@ fn esc(text: &str) -> String {
 fn rich(text: &str) -> String {
     let text = esc(text);
     let parts: Vec<&str> = text.split('`').collect();
-    if parts.len() % 2 == 0 {
+    if parts.len().is_multiple_of(2) {
         return text; // An unpaired backtick: leave it all alone.
     }
     parts

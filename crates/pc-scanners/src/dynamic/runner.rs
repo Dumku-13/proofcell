@@ -418,8 +418,11 @@ impl<'a> Runner<'a> {
                 c.exercised += 1;
             }
         }
-        let logs = self.ctx.target.drain_logs().await;
-        let callbacks = self.ctx.target.drain_callbacks().await;
+        // Both wait a moment for late arrivals; one wait covers both.
+        let (logs, callbacks) = tokio::join!(
+            self.ctx.target.drain_logs(),
+            self.ctx.target.drain_callbacks()
+        );
         let reply = Reply {
             request,
             response,
