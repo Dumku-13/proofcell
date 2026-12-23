@@ -183,6 +183,34 @@ fn reduced_manifest(
     manifest.into()
 }
 
+/// The project's own `package.json`, for code that reads it, without what runs something,
+/// downloads something or may hold a login.
+fn own_manifest(
+    original: &serde_json::Value,
+    refused: &BTreeMap<String, &'static str>,
+) -> serde_json::Value {
+    let mut manifest = original.clone();
+    if let Some(object) = manifest.as_object_mut() {
+        for key in [
+            "scripts",
+            "publishConfig",
+            "repository",
+            "overrides",
+            "resolutions",
+            "peerDependencies",
+            "workspaces",
+        ] {
+            object.remove(key);
+        }
+        for table in ["dependencies", "devDependencies", "optionalDependencies"] {
+            if let Some(listed) = object.get_mut(table).and_then(|t| t.as_object_mut()) {
+                listed.retain(|name, _| !refused.contains_key(name));
+            }
+        }
+    }
+    manifest
+}
+
 /// The packages a lockfile installs for running the app, with whether each has an install
 /// script.
 fn locked_packages(lock: &[u8]) -> Vec<(String, bool)> {
@@ -255,7 +283,9 @@ fn dockerfile(
         lines.push("WORKDIR /pc-tools".to_owned());
         lines.push(format!("RUN {NPM_INSTALL} tsx@{TSX_VERSION}"));
     }
+    // The app runs from a copy in `/app`, which is memory of the container's own.
     lines.push("WORKDIR /app".to_owned());
+    lines.push("WORKDIR /srv".to_owned());
     lines.push("COPY deps/ ./".to_owned());
     if has_dependencies {
         lines.push(format!("RUN {NPM_INSTALL} --omit=dev"));
@@ -368,6 +398,10 @@ pub(crate) fn context(
         .filter(|p| !refused.contains_key(*p) && !stand_ins.contains(&p.as_str()))
         .cloned()
         .collect();
+    if plan.files.iter().any(|f| f == "package.json") {
+        let own = serde_json::to_vec_pretty(&own_manifest(&original, &refused))?;
+        entries.insert("app/package.json".to_owned(), own);
+    }
     let manifest = reduced_manifest(&original, &wanted, sink);
     let has_dependencies = manifest["dependencies"]
         .as_object()

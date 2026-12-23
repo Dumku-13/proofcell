@@ -526,7 +526,7 @@ async fn the_app_is_isolated_and_hardened() {
             "sh",
             "-c",
             "echo uid=$(id -u); grep -E '^(CapEff|CapPrm|CapBnd|NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\\t'; \
-             touch /app/x 2>/dev/null; echo app=$?; touch /etc/x 2>/dev/null; echo etc=$?; touch /tmp/x; echo tmp=$?; \
+             touch /app/x 2>/dev/null; echo app=$?; touch /srv/x 2>/dev/null; echo srv=$?; touch /etc/x 2>/dev/null; echo etc=$?; touch /tmp/x; echo tmp=$?; \
              test -e /var/run/docker.sock; echo sock=$?; \
              echo mem=$(cat /sys/fs/cgroup/memory.max); echo pids=$(cat /sys/fs/cgroup/pids.max); \
              echo cpu=$(cat /sys/fs/cgroup/cpu.max); echo file=$(cat /run/secrets/app_secret); \
@@ -542,7 +542,9 @@ async fn the_app_is_isolated_and_hardened() {
     has("CapBnd:0000000000000000");
     has("NoNewPrivs:1");
     has("Seccomp:2");
-    has("app=1");
+    // The app's own folder is a throwaway copy; what it was filled from is not writable.
+    has("app=0");
+    has("srv=1");
     has("etc=1");
     has("tmp=0");
     has("sock=1");

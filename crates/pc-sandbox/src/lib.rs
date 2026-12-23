@@ -35,6 +35,16 @@ use watch::Watch;
 const UNTIL_DEADLINE: &str = r#"read -r up _ < /proc/uptime; left=$(($1 - ${up%.*})); shift
 [ "$left" -gt 0 ] || exit 124
 exec timeout -s KILL "$left" "$@""#;
+/// The app may write next to its own files, as it can where it normally runs. The image
+/// stays read-only: `/app` is filled from `/srv` in memory at every start, so nothing the
+/// app writes outlives it. Installed packages are not copied.
+const FROM_A_COPY: &str = r#"for entry in /srv/* /srv/.[!.]* /srv/..?*; do
+  [ -e "$entry" ] || continue
+  if [ "${entry##*/}" = node_modules ]; then ln -s "$entry" /app/node_modules
+  else cp -R "$entry" /app/ || exit 1; fi
+done
+cd /app || exit 1
+"#;
 const PRELOAD: &str = include_str!("../assets/preload.cjs");
 const CALLBACK_HOST: &str = "callback.proofcell";
 const CALLBACK_PORT: u16 = 9000;
@@ -456,9 +466,15 @@ async fn launch(
             network: network.clone(),
             aliases: vec!["app".to_owned()],
             entrypoint: Some(
-                ["sh", "-c", UNTIL_DEADLINE, "sh", &deadline]
-                    .map(str::to_owned)
-                    .to_vec(),
+                [
+                    "sh",
+                    "-c",
+                    &format!("{FROM_A_COPY}{UNTIL_DEADLINE}"),
+                    "sh",
+                    &deadline,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
             ),
             cmd: command,
             env: env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
@@ -470,6 +486,10 @@ async fn launch(
             read_only: true,
             tmpfs: vec![
                 ("/tmp".to_owned(), "rw,noexec,nosuid,size=64m".to_owned()),
+                (
+                    "/app".to_owned(),
+                    "rw,noexec,nosuid,size=256m,mode=0755,uid=1000,gid=1000".to_owned(),
+                ),
                 (
                     "/run/secrets".to_owned(),
                     "rw,noexec,nosuid,size=1m,mode=0700,uid=1000,gid=1000".to_owned(),
