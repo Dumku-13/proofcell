@@ -92,13 +92,17 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
     let uses_jwt_verify = file.source.contains(".verify(");
     walk(file.root(), &mut |node| {
         let line = file.line(node);
-        let code = file.line_text(line).to_owned();
+        // `line_text` scans from the start of the file every call, so for a
+        // large file calling it for every node visited (not just the rare
+        // one that turns into a finding) turned a tree walk quadratic in
+        // file size. Computed only where actually needed below instead.
         let mut add = |rule, title, cwe, severity, fix, literal: Option<&str>| {
+            let code = file.line_text(line).to_owned();
             let detail = match literal {
                 // Never show a secret literal the syntax tree gave us, even
                 // when the generic patterns in `secrets` would not catch it.
                 Some(value) => super::secrets::mask_literal(&code, value),
-                None => code.clone(),
+                None => code,
             };
             out.push(Weakness {
                 rule,
@@ -258,7 +262,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                             && (value.trim_matches(['"', '\'']) == "*"
                                 || value.contains("headers.origin"))
                         {
-                            origin_any = Some((line, code.clone()));
+                            origin_any = Some((line, file.line_text(line).to_owned()));
                         }
                         if header == "access-control-allow-credentials" && value.contains("true") {
                             credentials_header = true;
