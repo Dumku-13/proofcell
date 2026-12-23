@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { Project, Session } from "../api/types";
 import { errorHeadline } from "../lib/text";
 import { formatAgo, formatDateTime, isFinal } from "../lib/format";
+import { describeWarning } from "../lib/failure";
 import { Prose, SeveritySummary, StatusTag } from "./ui";
 
 export function SessionLink({ session, children, className }: { session: Session; children: React.ReactNode; className?: string }) {
@@ -40,6 +41,11 @@ export function SessionTable({ sessions, projects, showProject = true }: { sessi
                 {session.error && (
                   <p className="mt-0.5 max-w-[60ch] text-xs text-danger [overflow-wrap:anywhere]"><Prose text={errorHeadline(session.error)} /></p>
                 )}
+                {session.warnings.map(describeWarning).map((warning) => (
+                  <p key={warning.detail} className="mt-0.5 text-xs font-semibold text-danger">
+                    {warning.title}
+                  </p>
+                ))}
               </td>
               {showProject && <td className="hidden md:table-cell">{names.get(session.project_id) ?? "Deleted project"}</td>}
               <td>

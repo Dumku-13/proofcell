@@ -16,7 +16,7 @@ export function ScanTab({ projectId }: { projectId: string }) {
 
   return (
     <div>
-      <div className="mb-3 flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2">
         <button type="button" className="btn btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>
           {scan.isPending ? "Scanning source..." : "Scan whole project"}
         </button>
@@ -24,9 +24,9 @@ export function ScanTab({ projectId }: { projectId: string }) {
           Reads every source file for input reaching dangerous calls, hard-coded secrets and weak settings. Nothing is run.
         </p>
       </div>
-      {scan.isError && <ErrorNote error={scan.error} className="mb-3" />}
+      {scan.isError && <ErrorNote error={scan.error} className="mx-4 my-2" />}
       {scan.isSuccess && (
-        <p role="status" className="mb-3 text-sm">
+        <p role="status" className="border-b border-line px-4 py-1.5 text-sm">
           Scan finished: <SeveritySummary words counts={countSeverities(scan.data)} empty="no problems found in the source." />
         </p>
       )}
@@ -35,13 +35,11 @@ export function ScanTab({ projectId }: { projectId: string }) {
       ) : findings.isError ? (
         <ErrorNote error={findings.error} onRetry={() => void findings.refetch()} />
       ) : !scanned.length ? (
-        <div className="panel">
-          <Empty title={scan.isSuccess ? "No problems found in the source" : "No scan results"}>
-            {scan.isSuccess
-              ? "A clean scan does not prove the app is safe. Test its endpoints as well."
-              : "Run a scan to list source findings with file and line."}
-          </Empty>
-        </div>
+        <Empty title={scan.isSuccess ? "No problems found in the source" : "No scan results"}>
+          {scan.isSuccess
+            ? "A clean scan does not prove the app is safe. Test its endpoints as well."
+            : "Run a scan to list source findings with file and line."}
+        </Empty>
       ) : (
         <FindingsBrowser
           findings={scanned}

@@ -14,6 +14,7 @@ import type {
   Replay,
   Session,
   SessionDiff,
+  SessionEvent,
   SessionResult,
   Stats,
   Suite,
@@ -84,6 +85,13 @@ export const configQuery = (id: string) =>
     queryFn: ({ signal }) => api<ProjectConfig>(`/api/projects/${enc(id)}/config`, { signal }),
   });
 
+/** The `proofcell.json` in use: saved in Proofcell, the project's own, or none. */
+export const settingsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "settings"],
+    queryFn: ({ signal }) => api<{ text: string | null; saved: boolean }>(`/api/projects/${enc(id)}/settings`, { signal }),
+  });
+
 export const endpointsQuery = (id: string) =>
   queryOptions({
     queryKey: ["projects", id, "endpoints"],
@@ -138,6 +146,21 @@ export const resultQuery = (id: string) =>
     queryFn: ({ signal }) => api<SessionResult>(`/api/sessions/${enc(id)}/result`, { signal }),
   });
 
+/**
+ * Everything a run reported, stored. Holds the single requests the result only counts.
+ * A refetch asks only for what is new: a long run has many megabytes of them.
+ */
+export const eventsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["session", id, "events"],
+    queryFn: async ({ signal, client, queryKey }) => {
+      const had = client.getQueryData<SessionEvent[]>(queryKey) ?? [];
+      const last = had[had.length - 1]?.seq ?? 0;
+      const more = await api<SessionEvent[]>(`/api/sessions/${enc(id)}/events?after=${last}`, { signal });
+      return more.length ? had.concat(more) : had;
+    },
+  });
+
 /** `null` means there is no earlier completed run of this endpoint to compare with. */
 export const diffQuery = (id: string) =>
   queryOptions({
@@ -187,6 +210,20 @@ export function useSyncProject(id: string) {
     mutationFn: () => api<Project>(`/api/projects/${enc(id)}/sync`, { method: "POST" }),
     onSuccess: () => {
       // File contents are cached for good, so drop them.
+      client.removeQueries({ queryKey: ["projects", id, "file"] });
+      return client.invalidateQueries();
+    },
+  });
+}
+
+/** `text` saves it in Proofcell; `null` goes back to the project's own file. */
+export function useSaveSettings(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (text: string | null) =>
+      api<Project>(`/api/projects/${enc(id)}/settings`, text === null ? { method: "DELETE" } : { method: "PUT", body: { text } }),
+    // Both make a new copy of the project, so everything read from the old one is stale.
+    onSuccess: () => {
       client.removeQueries({ queryKey: ["projects", id, "file"] });
       return client.invalidateQueries();
     },

@@ -22,7 +22,7 @@ export function DependenciesTab({ projectId }: { projectId: string }) {
 /** `unreadable` is a lockfile that is there and gave no list, with the reason. */
 function NoLockfile({ unreadable }: { unreadable: [string, string] | undefined }) {
   return (
-    <div className="panel">
+    <div>
       {unreadable ? (
         <Empty title="The lockfile could not be read, so nothing can be checked">
           <span className="font-mono text-xs">{reveal(unreadable[0])}</span>: {reveal(unreadable[1])}. Fix or replace it in your
@@ -41,15 +41,13 @@ function NoLockfile({ unreadable }: { unreadable: [string, string] | undefined }
 function Report({ projectId, report }: { projectId: string; report: DependencyReport }) {
   const rows = useMemo(() => packageRows(report), [report]);
   return (
-    <div className="space-y-3">
+    <div>
       <Status projectId={projectId} report={report} rows={rows} />
       {report.not_checked.length > 0 && <NotChecked entries={report.not_checked} />}
       {rows.length ? (
         <Packages rows={rows} checked={report.checked_at !== null} />
       ) : (
-        <div className="panel">
-          <Empty title="The lockfile lists no packages" />
-        </div>
+        <Empty title="The lockfile lists no packages" />
       )}
     </div>
   );
@@ -94,7 +92,7 @@ function Status({ projectId, report, rows }: { projectId: string; report: Depend
   const sent = sentCount(report);
   return (
     <>
-      <section aria-labelledby="deps-state" className="panel flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
+      <section aria-labelledby="deps-state" className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-2.5">
         <div role="status" className="min-w-0">
           <h2 id="deps-state" className={cx("text-base", tone)}>
             {pending ? `Looking up ${plural(sent, "package")} at api.osv.dev` : text}
@@ -119,13 +117,13 @@ function Status({ projectId, report, rows }: { projectId: string; report: Depend
       </section>
       {failure &&
         (failure instanceof ApiError && failure.status === 502 ? (
-          <div role="alert" className="rounded-md border border-danger/60 bg-danger/10 px-3 py-2 text-sm">
+          <div role="alert" className="mx-4 my-2 rounded-md border border-danger/60 bg-danger/10 px-3 py-2 text-sm">
             <p className="font-medium">The vulnerability service could not be reached. Nothing was checked.</p>
             <p className="break-words text-ink-2">{reveal(failure.message)}</p>
             {report.checked_at && <p className="text-ink-2">The results shown are from the check of {formatDateTime(report.checked_at)}.</p>}
           </div>
         ) : (
-          <ErrorNote error={failure} />
+          <ErrorNote className="mx-4 my-2" error={failure} />
         ))}
       <Dialog open={asking} onClose={() => setAsking(false)} title="Send the package list to api.osv.dev?">
         <p className="text-ink-2">
@@ -159,7 +157,7 @@ function Status({ projectId, report, rows }: { projectId: string; report: Depend
 
 function NotChecked({ entries }: { entries: [string, string][] }) {
   return (
-    <details open={entries.length <= 5} className="rounded-md border border-medium/60 px-3 py-1 text-sm">
+    <details open={entries.length <= 5} className="border-b border-medium/60 px-4 py-1 text-sm">
       <summary className="cursor-pointer py-1 font-medium text-medium">Why {plural(entries.length, "package")} could not be checked</summary>
       <ul className="max-h-48 overflow-auto pb-1" tabIndex={0} aria-label="Packages not checked">
         {entries.map(([name, reason], i) => (
@@ -199,7 +197,7 @@ function Packages({ rows, checked }: { rows: PackageRow[]; checked: boolean }) {
   };
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <input
           type="search"
           className="input w-full sm:w-auto sm:max-w-sm sm:flex-1"
@@ -232,7 +230,7 @@ function Packages({ rows, checked }: { rows: PackageRow[]; checked: boolean }) {
       <Panel>
         <div role="table" aria-label="Dependencies" aria-rowcount={shown.length + 1}>
           <div role="rowgroup" className="max-lg:sr-only">
-            <div role="row" aria-rowindex={1} className={cx(COLUMNS, "overflow-hidden border-b border-line px-3 py-1.5 text-sm text-ink-3 [scrollbar-gutter:stable]")}>
+            <div role="row" aria-rowindex={1} className={cx(COLUMNS, "overflow-hidden border-b border-line px-4 py-1.5 text-sm text-ink-3 [scrollbar-gutter:stable]")}>
               {HEADINGS.map((heading) => (
                 <span key={heading} role="columnheader">
                   {heading}
@@ -259,7 +257,7 @@ function Packages({ rows, checked }: { rows: PackageRow[]; checked: boolean }) {
                     role="row"
                     aria-rowindex={item.index + 2}
                     style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${item.start}px)` }}
-                    className={cx(COLUMNS, "flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-line px-3 py-2 text-sm")}
+                    className={cx(COLUMNS, "flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-line px-4 py-1.5 text-sm")}
                   >
                     <Cells row={row} />
                   </div>

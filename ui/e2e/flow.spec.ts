@@ -12,7 +12,7 @@ test("import, choose an endpoint, run it and read the result", async ({ page }) 
   await expect(page.getByRole("heading", { name: "vuln-express" })).toBeVisible();
 
   // Keyboard only: filter the list, move to the match, open it.
-  await expect(page.getByText("7 endpoints")).toBeVisible();
+  await expect(page.getByText("7 endpoints", { exact: true })).toBeVisible();
   await page.keyboard.press("/");
   await page.keyboard.type("search");
   await page.keyboard.press("ArrowDown");
@@ -114,7 +114,8 @@ test("the dependency map keeps a margin as the window changes", async ({ page })
   const project = await firstProject(page);
   await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /orders/:id")}`);
   const nodes = page.locator(".react-flow__node");
-  for (const width of [1440, 1100, 760, 1280]) {
+  // 1360 and up has the endpoint list beside the map, 1280 has not.
+  for (const width of [1440, 1100, 760, 1280, 1360]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(nodes.first()).toBeVisible();
     // Polled: the map refits a frame after the panel changes size.
@@ -147,6 +148,9 @@ test("a second run is compared with the first, problems first", async ({ page })
   expect(at.every((position) => position >= 0)).toBe(true);
   expect([...at].sort((a, b) => a - b)).toEqual(at);
   await expect(panel.getByRole("button", { name: "Copy again" })).toBeVisible();
+  // Two problems can share a title; how each was found tells them apart.
+  await expect(panel.getByRole("link").filter({ hasText: "by request" }).first()).toBeVisible();
+  await expect(panel.getByRole("link").filter({ hasText: "in source" }).first()).toBeVisible();
 
   // On a phone the strip scrolls so the open tab is in view.
   await page.setViewportSize({ width: 375, height: 780 });

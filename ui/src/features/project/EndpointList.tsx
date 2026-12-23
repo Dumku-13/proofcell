@@ -1,18 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useRef, type KeyboardEvent } from "react";
-import { endpointsQuery } from "../../api/queries";
+import { endpointsQuery, projectQuery, sessionsQuery } from "../../api/queries";
 import type { Endpoint } from "../../api/types";
-import { Empty, ErrorNote, Loading, Method, Panel } from "../../components/ui";
+import { Plate, PlateLegend, WellGlyph } from "../../components/Plate";
+import { cx, Empty, ErrorNote, Loading, Method, Panel } from "../../components/ui";
 import { filterEndpoints } from "../../lib/filters";
+import { handlerPlace } from "../../lib/endpoint";
 import { plural } from "../../lib/format";
+import { buildPlate, coverage, wellResult, type Well } from "../../lib/plate";
 
 const ROW = "a[data-endpoint]";
+const GRID = "lg:grid-cols-[13rem_minmax(0,5fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)]";
 
 export function EndpointList({ projectId }: { projectId: string }) {
-  const { q = "" } = useSearch({ from: "/projects/$projectId" });
+  const { q = "", view } = useSearch({ from: "/projects/$projectId" });
   const navigate = useNavigate({ from: "/projects/$projectId" });
   const endpoints = useQuery(endpointsQuery(projectId));
+  const project = useQuery(projectQuery(projectId));
+  const sessions = useQuery({ ...sessionsQuery(), refetchInterval: 4000 });
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
 
@@ -32,6 +38,51 @@ export function EndpointList({ projectId }: { projectId: string }) {
   if (endpoints.isPending) return <Loading rows={6} label="Loading endpoints" />;
   if (endpoints.isError) return <ErrorNote error={endpoints.error} onRetry={() => void endpoints.refetch()} />;
   const shown = filterEndpoints(endpoints.data, q);
+  const plate = buildPlate(
+    endpoints.data,
+    (sessions.data ?? []).filter((s) => s.project_id === projectId),
+    project.data?.copied_at,
+  );
+  const wells = new Map(plate.rows.flatMap((row) => row.wells).map((well) => [well.endpoint.id, well]));
+  const show = (next: "plate" | undefined) =>
+    void navigate({ search: { ...(next ? { view: next } : {}), ...(q ? { q } : {}) }, replace: true });
+  const views = (
+    <div role="group" aria-label="Show endpoints as" className="flex">
+      {([undefined, "plate"] as const).map((name) => (
+        <button
+          key={name ?? "list"}
+          type="button"
+          aria-pressed={view === name}
+          onClick={() => show(name)}
+          className={cx("btn rounded-none first:rounded-l-md last:rounded-r-md last:-ml-px", view === name && "border-ink bg-raised")}
+        >
+          {name ? "Plate" : "List"}
+        </button>
+      ))}
+    </div>
+  );
+  // Without the runs nothing is known, which must not read as "never tested".
+  const unknown = sessions.isError && !sessions.data;
+
+  if (view === "plate") {
+    return (
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
+          <PlateLegend plates={[plate]} />
+          {views}
+        </div>
+        <div className="px-4 py-3">
+          {unknown ? (
+            <ErrorNote error={sessions.error} onRetry={() => void sessions.refetch()} />
+          ) : sessions.isPending ? (
+            <Loading rows={4} label="Loading the plate" />
+          ) : (
+            <Plate projectId={projectId} projectName={project.data?.name ?? "this project"} plate={plate} />
+          )}
+        </div>
+      </div>
+    );
+  }
 
   /** Arrows, Home and End move between rows; Enter follows the link as usual. */
   const move = (event: KeyboardEvent) => {
@@ -54,7 +105,7 @@ export function EndpointList({ projectId }: { projectId: string }) {
 
   return (
     <div onKeyDown={move}>
-      <div className="mb-2 flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <input
           ref={input}
           type="search"
@@ -67,12 +118,15 @@ export function EndpointList({ projectId }: { projectId: string }) {
         <p role="status" className="text-sm text-ink-3">
           {q ? `${shown.length} of ${plural(endpoints.data.length, "endpoint")}` : plural(endpoints.data.length, "endpoint")}
         </p>
-        <p className="ml-auto hidden text-xs text-ink-3 md:block">
+        <p className="ml-auto hidden text-xs text-ink-3 xl:block">
           <span className="kbd">/</span> filter <span className="kbd">↑</span> <span className="kbd">↓</span> move{" "}
           <span className="kbd">Enter</span> open
         </p>
+        <div className="max-xl:ml-auto">{views}</div>
       </div>
-      <Panel>
+      {sessions.data && <p className="border-b border-line bg-surface px-4 py-1 text-xs text-ink-2">{coverage(plate)}</p>}
+      {unknown && <ErrorNote className="mx-4 my-2" error={sessions.error} onRetry={() => void sessions.refetch()} />}
+      <Panel className="dense">
         {!endpoints.data.length ? (
           <Empty title="No Express routes found">
             Proofcell looks for app and router calls such as app.get(). Check the Files tab, or set the entry file in
@@ -82,7 +136,8 @@ export function EndpointList({ projectId }: { projectId: string }) {
           <Empty title="No endpoint matches the filter" />
         ) : (
           <>
-            <div aria-hidden className="hidden grid-cols-[minmax(0,5fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)] gap-3 border-b border-line px-3 py-1.5 text-sm text-ink-3 lg:grid">
+            <div aria-hidden className={cx("hidden gap-3 border-b border-line px-4 py-1 text-sm text-ink-3 lg:grid", GRID)}>
+              <span>Last result</span>
               <span>Method and path</span>
               <span>File</span>
               <span>Middleware</span>
@@ -90,7 +145,12 @@ export function EndpointList({ projectId }: { projectId: string }) {
             </div>
             <ul ref={list} className="divide-y divide-line">
               {shown.map((endpoint) => (
-                <EndpointRow key={endpoint.id} projectId={projectId} endpoint={endpoint} />
+                <EndpointRow
+                  key={endpoint.id}
+                  projectId={projectId}
+                  endpoint={endpoint}
+                  well={sessions.data ? wells.get(endpoint.id) : undefined}
+                />
               ))}
             </ul>
           </>
@@ -100,7 +160,7 @@ export function EndpointList({ projectId }: { projectId: string }) {
   );
 }
 
-function EndpointRow({ projectId, endpoint }: { projectId: string; endpoint: Endpoint }) {
+function EndpointRow({ projectId, endpoint, well }: { projectId: string; endpoint: Endpoint; well: Well | undefined }) {
   return (
     <li>
       <Link
@@ -108,14 +168,28 @@ function EndpointRow({ projectId, endpoint }: { projectId: string; endpoint: End
         to="/projects/$projectId/endpoint"
         params={{ projectId }}
         search={{ id: endpoint.id }}
-        className="row-link grid gap-x-3 gap-y-0.5 px-3 py-2 lg:grid-cols-[minmax(0,5fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)] focus-visible:bg-raised"
+        className={cx("row-link grid gap-x-3 gap-y-0.5 px-4 py-1.5 focus-visible:bg-raised", GRID)}
       >
+        <span className="flex items-center gap-2 max-lg:order-last">
+          {well ? (
+            <>
+              <WellGlyph well={well} className="size-5" />
+              <span className={cx("text-xs", well.state === "found" ? "font-semibold text-ink" : "text-ink-3")}>
+                {wellResult(well)}
+                {well.later && ", a later run did not finish"}
+                {well.stale && ", code copied since"}
+              </span>
+            </>
+          ) : (
+            <span className="text-xs text-ink-3">Runs not loaded</span>
+          )}
+        </span>
         <span className="flex min-w-0 items-baseline gap-2">
           <Method method={endpoint.method} />
           <span className="min-w-0 font-mono text-sm font-medium [overflow-wrap:anywhere]">{endpoint.path}</span>
         </span>
         <span className="min-w-0 font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">
-          {endpoint.file}:{endpoint.line}
+          {handlerPlace(endpoint).file}:{handlerPlace(endpoint).line}
         </span>
         <span className="min-w-0 font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">
           {endpoint.middlewares.length ? endpoint.middlewares.join(", ") : <span className="hidden text-ink-3 lg:inline">none</span>}

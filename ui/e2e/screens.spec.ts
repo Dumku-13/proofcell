@@ -1,4 +1,4 @@
-import { expect, expectNoViolations, finishedRun, firstProject, smallTargets, test } from "./support";
+import { expect, expectNoViolations, finishedRun, firstProject, reset, smallTargets, test } from "./support";
 
 async function screens(page: import("@playwright/test").Page) {
   const project = await firstProject(page);
@@ -12,6 +12,9 @@ async function screens(page: import("@playwright/test").Page) {
     `/projects/${project}`,
     `/projects/${project}?tab=files&file=server.js`,
     `/projects/${project}?tab=scan`,
+    `/projects/${project}?tab=dependencies`,
+    `/projects/${project}?tab=settings`,
+    `/projects/${project}?view=plate`,
     `/projects/${project}/endpoint?id=${encodeURIComponent("GET /orders/:id")}`,
     `/runs/${run}`,
     `/runs/${run}/result`,
@@ -32,6 +35,19 @@ for (const [name, viewport] of [
 ] as const) {
   test.describe(name, () => {
     test.use({ viewport });
+
+    test("an empty installation passes axe and fits the width", async ({ page }) => {
+      await reset(page, { empty: true });
+      for (const path of ["/", "/projects", "/findings", "/history", "/audit", "/import"]) {
+        await test.step(path, async () => {
+          await page.goto(path);
+          await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+          await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+          await expectNoViolations(page);
+        });
+      }
+    });
 
     test("every screen passes axe, fits the width and has targets big enough", async ({ page }) => {
       test.setTimeout(150_000);

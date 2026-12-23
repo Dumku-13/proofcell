@@ -51,7 +51,8 @@ const KIND: Record<GraphNode["kind"], string> = {
 
 const counted = (folder: Folder) => {
   const mocked = folder.members.filter((n) => n.status === "mocked").length;
-  return `${plural(folder.members.length, "file")}${mocked ? `, ${mocked} mocked` : ""}`;
+  const maybe = folder.members.filter((n) => n.use_uncertain).length;
+  return `${plural(folder.members.length, "file")}${mocked ? `, ${mocked} mocked` : ""}${maybe ? `, ${maybe} may be used` : ""}`;
 };
 
 function DependencyNode({ data, selected }: NodeProps<MapNode>) {
@@ -63,6 +64,8 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
       className={cx(
         "flex flex-col justify-center rounded-sm bg-surface px-2",
         folder ? "cursor-pointer border-4 border-double" : "border-2",
+        // Dashed: whether the endpoint uses it is not settled.
+        node.use_uncertain && "border-dashed",
         style.border,
         selected && "outline outline-2 outline-focus",
       )}
@@ -75,6 +78,10 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
       <span className="truncate text-xs leading-4 text-ink-3">
         {folder ? (
           counted(folder)
+        ) : node.use_uncertain ? (
+          <>
+            <span className={style.text}>{style.label.toLowerCase()}</span> {KIND[node.kind]}, may be used
+          </>
         ) : node.used_by_endpoint === false ? (
           // Shorter wording, so that it fits the box.
           <>
@@ -96,6 +103,8 @@ function RoutedEdge({ id, data, markerEnd, style }: EdgeProps<RoutedFlowEdge>) {
   const path = (data?.points ?? []).map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ");
   return <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} {...(style ? { style } : {})} />;
 }
+
+const MAYBE = "May be used (dashed on the map): loaded by code the endpoint uses, though no use of it was found.";
 
 /** Room around the drawing, so no box sits against the panel edge. */
 const FIT = { padding: `${MAP_MARGIN}px`, minZoom: MIN_ZOOM, maxZoom: 1 } as const;
@@ -158,6 +167,7 @@ export function DependencyView({
           {unsure && <p className="text-ink-2 first-letter:uppercase">{reveal(unsure)}</p>}
         </div>
       )}
+      {graph.nodes.some((n) => n.use_uncertain) && <p className="border-b border-line px-3 py-2 text-xs text-ink-3 min-[700px]:hidden">{MAYBE}</p>}
       {map && <DependencyMap graph={drawn} {...folding} selected={selected ?? null} onSelect={onSelect} />}
       <DependencyTable graph={shown} {...folding} selected={selected ?? null} onSelect={onSelect} />
     </>
@@ -204,7 +214,7 @@ function DependencyMap({
     position: { x, y },
     data: { node, folder: folders.find((f) => f.id === node.id) },
     selected: node.id === selected,
-    ariaLabel: `${node.label}, ${KIND[node.kind]}, ${NODE_STATUS[node.status].label}`,
+    ariaLabel: `${node.label}, ${KIND[node.kind]}, ${NODE_STATUS[node.status].label}${node.use_uncertain ? ", may be used" : ""}`,
     width: NODE_WIDTH,
     height: NODE_HEIGHT,
   }));
@@ -216,7 +226,7 @@ function DependencyMap({
     target: edge.to,
     type: "routed" as const,
     data: { points: edge.points },
-    markerEnd: { type: MarkerType.ArrowClosed, color: touches(edge) ? "#8cbcff" : "#6b788c" },
+    markerEnd: { type: MarkerType.ArrowClosed, color: touches(edge) ? "var(--color-focus)" : "var(--color-edge)" },
     style: {
       ...(edge.kind === THROUGH ? { strokeDasharray: "4 4" } : {}),
       ...(touches(edge) ? { stroke: "var(--color-focus)", strokeWidth: 2 } : {}),
@@ -260,7 +270,7 @@ function DependencyMap({
           preventScrolling={false}
           zoomOnScroll={false}
         >
-          <Background gap={20} color="#252c37" />
+          <Background gap={20} color="var(--color-line)" />
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
@@ -274,6 +284,7 @@ function DependencyMap({
           </li>
         ))}
         {wide && edges.some((e) => e.kind === THROUGH) && <li>A dashed line passes through something that is not shown.</li>}
+        {wide && graph.nodes.some((n) => n.use_uncertain) && <li>{MAYBE}</li>}
       </ul>
     </>
   );
@@ -312,6 +323,7 @@ function DependencyTable({
         <span className="block text-xs text-ink-3">
           {KIND[node.kind]}
           {node.used_by_endpoint === false && ", loaded at start"}
+          {node.use_uncertain && ", may be used"}
         </span>
         <span className="block text-xs text-ink-2 sm:hidden">{node.note && <Prose text={node.note} />}</span>
       </td>
