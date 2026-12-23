@@ -23,9 +23,7 @@ const SQL_BOOLEAN: Meta = meta("sqli.boolean", "SQL injection (true/false condit
 pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
     if base.inputs.is_empty() {
         for m in [SQL_ERROR, SQL_BOOLEAN] {
-            r.begin(m);
-            r.inconclusive("the endpoint has no input that analysis could find");
-            r.finish(Ok(()))?;
+            r.skip(m, "the endpoint has no input that analysis could find");
         }
         return Ok(());
     }

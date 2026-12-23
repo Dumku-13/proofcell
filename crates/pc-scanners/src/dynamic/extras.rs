@@ -44,14 +44,16 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
         (REDIRECT, true, ""),
         (HEADER, true, ""),
     ] {
+        if base.inputs.is_empty() {
+            r.skip(meta, "the endpoint has no input that analysis could find");
+            continue;
+        }
+        if !able {
+            r.skip(meta, why_not);
+            continue;
+        }
         r.begin(meta);
-        let result = if base.inputs.is_empty() {
-            r.inconclusive("the endpoint has no input that analysis could find");
-            Ok(())
-        } else if !able {
-            r.inconclusive(why_not);
-            Ok(())
-        } else {
+        let result = {
             match meta.rule_id {
                 "cmdi.marker" => command_injection(r, base).await,
                 "path.traversal" => path_traversal(r, base).await,
@@ -137,7 +139,7 @@ async fn command_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), St
                 recommendation: "Run the program directly with an argument list (`execFile`), never through a shell, and validate the value against an allow-list first.".into(),
                 request: reply.request.clone(),
                 response: reply.response.clone(),
-                note: Some(format!("computed result seen in {channel}, repeated")),
+                note: Some(format!("Computed result seen in {channel}, repeated")),
                 // Only recorded when the proof is in the response body: a
                 // replay can check for it there, but has no access to the
                 // application log a log-only proof would need instead.
@@ -191,7 +193,7 @@ async fn path_traversal(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
                     recommendation: "Reduce the value with `path.basename` before using it, or resolve it and reject any result outside the intended folder.".into(),
                     request: reply.request.clone(),
                     response: reply.response.clone(),
-                    note: Some("planted file content returned verbatim, repeated".into()),
+                    note: Some("Planted file content returned verbatim, repeated".into()),
                     highlights: vec![canary.value.clone()],
                 });
                 // This is what the canary suite would otherwise also flag as
@@ -252,7 +254,7 @@ async fn reflected_xss(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
             recommendation: "Escape the value for HTML before writing it into the page, or send it with a non-HTML content type.".into(),
             request: reply.request.clone(),
             response: reply.response.clone(),
-            note: Some("unencoded reflection, repeated".into()),
+            note: Some("Unencoded reflection, repeated".into()),
             highlights: vec![payload],
         });
         return Ok(());
@@ -316,7 +318,7 @@ async fn ssrf(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
                 recommendation: "Allow only known hosts and protocols for outgoing requests, resolved and checked against the allow-list after following redirects, not just the string the caller sent.".into(),
                 request: reply.request.clone(),
                 response: reply.response.clone(),
-                note: Some("the application called the callback listener, repeated with a fresh token".into()),
+                note: Some("The application called the callback listener, repeated with a fresh token".into()),
                 highlights: Vec::new(),
             });
             return Ok(());

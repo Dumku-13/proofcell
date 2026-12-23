@@ -9,7 +9,7 @@ use pc_core::{CanaryKind, Confidence, Severity, Suite};
 
 const META: Meta = Meta {
     rule_id: "canary.leak",
-    title: "A planted secret left the sandbox",
+    title: "Planted secrets",
     suite: Suite::Canary,
 };
 
@@ -73,7 +73,7 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
             recommendation: "Trace what in the handler reads or logs this value and remove it from what is returned, logged or sent onward.".into(),
             request: leak.request,
             response: leak.response,
-            note: Some(format!("seen in {channel}")),
+            note: Some(format!("Seen in {channel}")),
             highlights: vec![leak.canary.value],
         });
     }

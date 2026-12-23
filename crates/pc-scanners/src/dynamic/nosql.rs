@@ -29,25 +29,29 @@ fn operators() -> [Value; 4] {
 }
 
 pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
+    if matches!(base.spec.method(), "GET" | "HEAD") {
+        r.skip(META, "this method has no body to carry an operator in");
+        return Ok(());
+    }
+    let has_body_input = base
+        .inputs
+        .iter()
+        .any(|i| i.location == ParamLocation::Body);
+    if !has_body_input {
+        r.skip(META, "no body field found for an operator to replace");
+        return Ok(());
+    }
     r.begin(META);
     let result = nosql_injection(r, base).await;
     r.finish(result)
 }
 
 async fn nosql_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
-    if matches!(base.spec.method(), "GET" | "HEAD") {
-        r.inconclusive("this method has no body to carry an operator in");
-        return Ok(());
-    }
     let body_inputs: Vec<_> = base
         .inputs
         .iter()
         .filter(|i| i.location == ParamLocation::Body)
         .collect();
-    if body_inputs.is_empty() {
-        r.inconclusive("no body field found for an operator to replace");
-        return Ok(());
-    }
     // The baseline itself already answering as a success proves nothing
     // about whether an operator changed that -- it needs a field this
     // endpoint actually rejects a plain wrong value for.
@@ -91,7 +95,7 @@ async fn nosql_injection(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop
                 request: reply.request.clone(),
                 response: reply.response.clone(),
                 note: Some(format!(
-                    "baseline (plain wrong value) refused with {}; the operator succeeded with {}, repeated",
+                    "Baseline (plain wrong value) refused with {}; the operator succeeded with {}, repeated",
                     base.reply.status(),
                     reply.status()
                 )),

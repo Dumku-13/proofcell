@@ -19,36 +19,32 @@ const fn meta(rule_id: &'static str, title: &'static str) -> Meta {
     }
 }
 
-const STACK_TRACE: Meta = meta(
-    "validation.stack-trace",
-    "Internal error details are returned to the caller",
-);
-const MISSING_FIELD: Meta = meta(
-    "validation.missing-field",
-    "A missing required input is not handled gracefully",
-);
-const MALFORMED_BODY: Meta = meta(
-    "validation.malformed-body",
-    "A malformed request body is not handled gracefully",
-);
-const PROTO_POLLUTION: Meta = meta(
-    "validation.prototype-pollution",
-    "A crafted body can pollute Object.prototype",
-);
+const STACK_TRACE: Meta = meta("validation.stack-trace", "Error details in responses");
+const MISSING_FIELD: Meta = meta("validation.missing-field", "Missing required input");
+const MALFORMED_BODY: Meta = meta("validation.malformed-body", "Malformed body");
+const PROTO_POLLUTION: Meta = meta("validation.prototype-pollution", "Prototype pollution");
 
 pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
     for meta in [STACK_TRACE, MISSING_FIELD, MALFORMED_BODY, PROTO_POLLUTION] {
+        let needs_input = meta.rule_id != "validation.malformed-body";
+        if needs_input && base.inputs.is_empty() {
+            r.skip(meta, "the endpoint has no input that analysis could find");
+            continue;
+        }
+        let needs_body = matches!(
+            meta.rule_id,
+            "validation.malformed-body" | "validation.prototype-pollution"
+        );
+        if needs_body && matches!(base.spec.method(), "GET" | "HEAD") {
+            r.skip(meta, "this method has no body to send one in");
+            continue;
+        }
         r.begin(meta);
-        let result = if base.inputs.is_empty() && meta.rule_id != "validation.malformed-body" {
-            r.inconclusive("the endpoint has no input that analysis could find");
-            Ok(())
-        } else {
-            match meta.rule_id {
-                "validation.stack-trace" => stack_trace_leak(r, base).await,
-                "validation.missing-field" => missing_field(r, base).await,
-                "validation.malformed-body" => malformed_body(r, base).await,
-                _ => prototype_pollution(r, base).await,
-            }
+        let result = match meta.rule_id {
+            "validation.stack-trace" => stack_trace_leak(r, base).await,
+            "validation.missing-field" => missing_field(r, base).await,
+            "validation.malformed-body" => malformed_body(r, base).await,
+            _ => prototype_pollution(r, base).await,
         };
         r.finish(result)?;
     }
@@ -89,7 +85,7 @@ async fn stack_trace_leak(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Sto
             let trace = stack_trace(reply.body()).unwrap_or_default();
             r.report(Draft {
                 rule_id: STACK_TRACE.rule_id,
-                title: STACK_TRACE.title.into(),
+                title: "Internal error details are returned to the caller".into(),
                 severity: Severity::Medium,
                 confidence: Confidence::High,
                 cwe: "CWE-209",
@@ -103,7 +99,7 @@ async fn stack_trace_leak(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Sto
                 recommendation: "Catch the exception, log it server-side, and answer with a generic error message and no stack trace.".into(),
                 request: reply.request.clone(),
                 response: reply.response.clone(),
-                note: Some("stack trace in the response body, repeated".into()),
+                note: Some("Stack trace in the response body, repeated".into()),
                 highlights: vec![trace],
             });
             return Ok(());
@@ -130,7 +126,7 @@ async fn missing_field(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
         }
         r.report(Draft {
             rule_id: MISSING_FIELD.rule_id,
-            title: MISSING_FIELD.title.into(),
+            title: "A missing required input is not handled gracefully".into(),
             severity: Severity::Low,
             confidence: Confidence::High,
             cwe: "CWE-20",
@@ -143,7 +139,7 @@ async fn missing_field(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
             recommendation: "Check that every input the handler reads is present before using it, and answer 400 when it is not.".into(),
             request: reply.request.clone(),
             response: reply.response.clone(),
-            note: Some("unhandled exception on a missing field, repeated".into()),
+            note: Some("Unhandled exception on a missing field, repeated".into()),
             highlights: Vec::new(),
         });
         return Ok(());
@@ -152,10 +148,6 @@ async fn missing_field(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
 }
 
 async fn malformed_body(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
-    if base.spec.method() == "GET" || base.spec.method() == "HEAD" {
-        r.inconclusive("this method has no body to send one in");
-        return Ok(());
-    }
     // Syntactically broken JSON, then an oversized one (bounded: this is a
     // validation probe, not a flood). Both are things `express.json()`
     // itself rejects unless the handler has its own body parsing.
@@ -206,7 +198,7 @@ fn malformed_draft(what: &str, reply: &Reply, cause: &str) -> Draft {
         recommendation: "Validate the parsed body's shape before using it, and let body-parser errors answer 400.".into(),
         request: reply.request.clone(),
         response: reply.response.clone(),
-        note: Some(format!("unhandled exception on {cause}")),
+        note: Some(format!("Unhandled exception on {cause}")),
         highlights: Vec::new(),
     }
 }
@@ -215,10 +207,6 @@ fn malformed_draft(what: &str, reply: &Reply, cause: &str) -> Draft {
 /// key name copies this onto `Object.prototype` itself, affecting every
 /// plain object in the process from then on.
 async fn prototype_pollution(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
-    if base.spec.method() == "GET" || base.spec.method() == "HEAD" {
-        r.inconclusive("this method has no body to carry a payload in");
-        return Ok(());
-    }
     let marker = "pcpoll";
     for body in [
         json!({ "__proto__": { "polluted": marker } }),
@@ -240,7 +228,7 @@ async fn prototype_pollution(r: &mut Runner<'_>, base: &Baseline) -> Result<(), 
                 recommendation: "Reject or drop `__proto__`, `constructor` and `prototype` keys before merging a request body into any object.".into(),
                 request: reply.request.clone(),
                 response: reply.response.clone(),
-                note: Some("unhandled exception on a __proto__ key".into()),
+                note: Some("Unhandled exception on a __proto__ key".into()),
                 highlights: Vec::new(),
             });
             return Ok(());
