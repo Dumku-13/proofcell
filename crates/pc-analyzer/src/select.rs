@@ -123,16 +123,17 @@ impl KeyCheck {
     fn holds(&self, root: &Path, path: &str) -> bool {
         let found = std::fs::metadata(root.join(path));
         let stamp: Option<Stamp> = found.ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
-        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // Not held while the file is read, so that several can be read at once.
+        let known = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(stamp) = stamp
-            && let Some(&(seen, holds)) = known.get(path)
+            && let Some(&(seen, holds)) = known().get(path)
             && seen == stamp
         {
             return holds;
         }
         let holds = holds_a_private_key(root, path);
         if let Some(stamp) = stamp {
-            known.insert(path.to_owned(), (stamp, holds));
+            known().insert(path.to_owned(), (stamp, holds));
         }
         holds
     }
@@ -293,7 +294,17 @@ impl Selection {
                 placeholders.push(path.clone());
             }
         }
-        assets.retain(|path| !keys.holds(root, path));
+        let looked_at: Vec<&String> = assets.iter().collect();
+        let holds = pc_js::on_threads(&looked_at, |path| keys.holds(root, path));
+        let keys_found: Vec<String> = looked_at
+            .into_iter()
+            .zip(holds)
+            .filter(|&(_, holds)| holds)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in &keys_found {
+            assets.remove(path);
+        }
 
         let (mut packages, undeclared) =
             packages(analysis, &reached, &strings, !stubbed.is_empty(), opaque);

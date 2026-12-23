@@ -41,9 +41,11 @@ impl Analysis {
         let config = config::load_config(root)?;
         let package = config::package_json(root)?;
 
-        let files: Vec<SourceFile> = pc_js::source_files(root)
+        let paths = pc_js::source_files(root);
+        let files: Vec<SourceFile> = pc_js::parse_files(root, &paths)
             .into_iter()
-            .filter_map(|path| match pc_js::parse_file(root, &path) {
+            .zip(paths)
+            .filter_map(|(parsed, path)| match parsed {
                 Ok(file) => Some(file),
                 Err(e) => {
                     tracing::warn!("skipped {path}: {e:#}");
@@ -71,10 +73,7 @@ impl Analysis {
         let router_modules = router_modules(&mut interp, files.len());
         let registrars = registrars(&interp);
         drop(interp);
-        let facts = files
-            .iter()
-            .map(|f| deps::facts(root, f, &aliases))
-            .collect();
+        let facts = pc_js::on_threads(&files, |f| deps::facts(root, f, &aliases));
         let paths = files.iter().map(|f| f.path.clone()).collect();
         Ok(Self {
             config,
