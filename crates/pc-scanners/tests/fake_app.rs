@@ -1,6 +1,11 @@
 //! The whole dynamic engine against small apps written as closures. Fast, and needs no
 //! Docker: for rules about judging answers. Real behaviour is tested in `dynamic.rs`.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "a helper that fails should fail its test"
+)]
+
 mod common;
 
 use async_trait::async_trait;

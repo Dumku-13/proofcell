@@ -5,6 +5,10 @@
 
 // Each test binary uses a different part of this.
 #![allow(dead_code)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a helper that fails should fail its test"
+)]
 
 use async_trait::async_trait;
 use pc_core::{
