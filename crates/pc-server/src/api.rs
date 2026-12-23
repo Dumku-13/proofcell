@@ -372,6 +372,12 @@ async fn delete_project(
     let project = find_project(&s, id).await?;
     s.store.delete_project(id).await?;
     drop_workspace(&s, &project.workspace_path).await;
+    if s.engine.docker_version().await.is_some() {
+        match s.engine.remove_images(id).await {
+            Ok(n) => tracing::info!("removed {n} images of project {id}"),
+            Err(e) => tracing::warn!("could not remove the images of project {id}: {e:#}"),
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

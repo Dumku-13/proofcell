@@ -7,7 +7,7 @@
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { finished, leftovers, root, startServer } from "./server.mjs";
+import { docker, finished, leftovers, root, startServer } from "./server.mjs";
 
 const problems = [];
 const check = (ok, text) => { console.log(`${ok ? "ok    " : "FAILED"} ${text}`); if (!ok) problems.push(text); };
@@ -64,7 +64,10 @@ async function fixAndCompare() {
       check(response.ok && response.headers.get("content-type")?.startsWith(type) && text.includes(sign) && text.includes(orders), `${format} report (${text.length} characters)`);
     }
     check(leftovers(before.id) + leftovers(after.id) === "", "nothing left behind");
+    const images = () => docker("images", "-q", "--filter", `label=proofcell.project=${project.id}`).split("\n").filter(Boolean).length;
+    const had = images();
     await api("DELETE", `/projects/${project.id}`);
+    check(had > 0 && images() === 0, `deleting the project removes its ${had} images`);
     check((await api("GET", "/projects")).length === 0 && readFileSync(file, "utf8") === fixed, "deleting the project leaves the original folder alone");
   } catch (e) {
     check(false, `fix and compare: ${e.message}`);

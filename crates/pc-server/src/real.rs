@@ -62,6 +62,7 @@ impl Engine for RealEngine {
     ) -> Result<Box<dyn Target>> {
         let SandboxRequest {
             id,
+            project_id,
             root,
             config,
             plan,
@@ -70,6 +71,7 @@ impl Engine for RealEngine {
         let spec = SandboxSpec {
             instance,
             id,
+            project: project_id.to_string(),
             root,
             config,
             plan,
@@ -83,6 +85,10 @@ impl Engine for RealEngine {
 
     async fn cleanup_orphans(&self) -> Result<usize> {
         pc_sandbox::cleanup_orphans(&self.instance).await
+    }
+
+    async fn remove_images(&self, project_id: Uuid) -> Result<usize> {
+        pc_sandbox::remove_images(&self.instance, &project_id.to_string()).await
     }
 
     async fn test(&self, run: DynamicRun<'_>) -> Result<()> {

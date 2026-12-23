@@ -152,6 +152,9 @@ impl Engine for Fake {
         self.sweeps.fetch_add(1, SeqCst);
         Ok(0)
     }
+    async fn remove_images(&self, _: Uuid) -> Result<usize> {
+        Ok(0)
+    }
     async fn test(&self, run: DynamicRun<'_>) -> Result<()> {
         let request = HttpRequest {
             method: "GET".into(),

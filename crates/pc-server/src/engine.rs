@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 pub struct SandboxRequest {
     pub id: String,
+    pub project_id: Uuid,
     pub root: PathBuf,
     pub config: ProjectConfig,
     pub plan: BuildPlan,
@@ -47,6 +48,8 @@ pub trait Engine: Send + Sync {
     /// Safe to call at any time, whatever `start` managed to create.
     async fn destroy(&self, id: &str) -> Result<()>;
     async fn cleanup_orphans(&self) -> Result<usize>;
+    /// Images hold a copy of the project's source, so they go when the project goes.
+    async fn remove_images(&self, project_id: Uuid) -> Result<usize>;
     /// Reports through `run.sink`; nothing else is returned.
     async fn test(&self, run: DynamicRun<'_>) -> Result<()>;
 }

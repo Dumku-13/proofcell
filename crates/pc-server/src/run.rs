@@ -390,6 +390,7 @@ async fn work(
     .await;
     let request = SandboxRequest {
         id: session.id.to_string(),
+        project_id: project.id,
         root,
         config: config.clone(),
         plan,
@@ -605,6 +606,7 @@ pub async fn replay(
             );
             let spec = SandboxRequest {
                 id: id.to_string(),
+                project_id: project.id,
                 root,
                 config,
                 plan,
