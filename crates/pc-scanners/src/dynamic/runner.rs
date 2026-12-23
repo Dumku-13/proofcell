@@ -329,7 +329,7 @@ impl<'a> Runner<'a> {
             } else {
                 (CheckOutcome::Passed, None)
             };
-            let left_out = c.left_out.filter(|_| outcome != CheckOutcome::Failed);
+            let left_out = c.left_out.filter(|_| outcome == CheckOutcome::Passed);
             let notes: Vec<String> = [reason, c.note, left_out].into_iter().flatten().collect();
             let note = (!notes.is_empty()).then(|| notes.join("; "));
             let covered = if outcome == CheckOutcome::Passed {
