@@ -1,0 +1,10 @@
+{
+  "entry": "server.js",
+  "port": 3000,
+  "identities": [{ "role": "anonymous" }],
+  "services": [{ "kind": "mongo", "env": "MONGO_URL" }],
+  "samples": {
+    "POST /v1/search": { "body": { "owner": "alice" } },
+    "POST /v2/search": { "body": { "owner": "alice" } }
+  }
+}
