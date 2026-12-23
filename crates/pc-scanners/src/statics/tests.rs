@@ -661,3 +661,61 @@ fn is_test_file_matches_every_named_pattern() {
         assert!(!is_test_file(path), "{path} should not be a test file");
     }
 }
+
+#[test]
+fn collapsed_findings_of_different_secret_kinds_stay_apart() {
+    // Both static.secret.token, but one AWS key and one GitHub token --
+    // merging them under one title would hide that there are two
+    // different kinds of credential here, not one repeated twice.
+    let findings = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "config.yml",
+            "aws: AKIAABCDEFGHIJKLMNOP\ngh: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+        ),
+    ]);
+    let matches: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule_id == "static.secret.token" && f.file.as_deref() == Some("config.yml"))
+        .collect();
+    assert_eq!(
+        matches.len(),
+        2,
+        "an AWS key and a GitHub token must not merge into one finding: {matches:?}"
+    );
+    assert_ne!(matches[0].title, matches[1].title);
+}
+
+#[test]
+fn a_collapsed_fingerprint_changes_when_its_members_do() {
+    let before = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "config.yml",
+            "password: \"aB3!xZ9pLk\"\ntoken: \"qR7#mN2wTy\"\n",
+        ),
+    ]);
+    let after = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "config.yml",
+            "password: \"aB3!xZ9pLk\"\nsecret: \"different!9Val\"\n",
+        ),
+    ]);
+    let fp = |findings: &[Finding]| {
+        findings
+            .iter()
+            .find(|f| {
+                f.rule_id == "static.secret.assignment" && f.file.as_deref() == Some("config.yml")
+            })
+            .expect("expected a collapsed finding")
+            .fingerprint
+            .clone()
+    };
+    assert_ne!(
+        fp(&before),
+        fp(&after),
+        "swapping one secret for a different one should change the merged fingerprint, \
+         or a scan-to-scan comparison would read this as unchanged"
+    );
+}

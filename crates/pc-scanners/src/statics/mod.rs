@@ -195,35 +195,44 @@ fn looks_like_utf16(bytes: &[u8]) -> bool {
     sample.len() >= 4 && sample.iter().filter(|b| **b == 0).count() * 3 >= sample.len()
 }
 
-/// A test file: `test`, `tests` or `__tests__` as a path segment, `cypress`
-/// anywhere in the path, or `.spec.` / `.test.` in the file name -- exactly
-/// as named, kept apart from `pc_analyzer`'s own, similarly named but not
-/// identical check, which this crate does not reuse because it is private.
+/// A test file: `test`, `tests`, `__tests__` or `cypress` as a path
+/// segment, or `.spec.` / `.test.` in the file name -- exactly as named,
+/// each checked as a whole segment so a real file that merely contains one
+/// of these words, such as a juice shop's own `cypressJuiceDispenser.ts`,
+/// is not caught by it. Kept apart from `pc_analyzer`'s own, similarly
+/// named but not identical check, which this crate does not reuse because
+/// it is private.
 fn is_test_file(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    if lower.contains("cypress") {
-        return true;
-    }
     let mut segments = lower.split('/').rev();
     let name = segments.next().unwrap_or_default();
     name.contains(".spec.") || name.contains(".test.") || {
         let mut segments = lower.split('/');
-        segments.any(|s| matches!(s, "test" | "tests" | "__tests__"))
+        segments.any(|s| matches!(s, "test" | "tests" | "__tests__" | "cypress"))
     }
 }
 
-/// Several findings of the same rule in one file become one, naming the
-/// count and the first few lines, instead of repeating the same thing --
-/// almost always a batch of unrelated sample or translation values, not a
-/// batch of unrelated problems -- once per match. Never drops any of them:
-/// every original finding's own evidence survives in the merged one's
-/// trace, even the ones the description does not list by line.
+/// Several findings of the same rule *and* the same kind of secret in one
+/// file become one, naming the count and the first few lines, instead of
+/// repeating the same thing -- almost always a batch of unrelated sample
+/// or translation values, not a batch of unrelated problems -- once per
+/// match. The kind of secret (carried in `title`, e.g. "hard-coded
+/// credential" vs. a specific token format) is part of the grouping key
+/// too, so two different kinds sharing a rule never merge into one that
+/// hides which of them is actually there. Never drops any of them: every
+/// original finding's own evidence survives in the merged one's trace,
+/// even the ones the description does not list by line, and the merged
+/// fingerprint is built from every member's own fingerprint, so it changes
+/// if the set of secrets behind it does, rather than staying identical
+/// (and so reading, across scans, as "nothing changed here") when one is
+/// swapped for a different one.
 fn collapse_repeats_per_file(findings: Vec<Finding>) -> Vec<Finding> {
-    let mut groups: HashMap<(String, String), Vec<Finding>> = HashMap::new();
+    let mut groups: HashMap<(String, String, String), Vec<Finding>> = HashMap::new();
     for found in findings {
         let key = (
             found.file.clone().unwrap_or_default(),
             found.rule_id.clone(),
+            found.title.clone(),
         );
         groups.entry(key).or_default().push(found);
     }
@@ -252,16 +261,21 @@ fn collapse_repeats_per_file(findings: Vec<Finding>) -> Vec<Finding> {
             "{} Found {count} times in this file ({shown}); each is kept in full below.",
             merged.description
         );
+        merged.recommendation =
+            merged
+                .recommendation
+                .replacen("this value", "every value listed above", 1);
         merged.evidence.trace = group
             .iter()
             .flat_map(|f| f.evidence.trace.iter().cloned())
             .collect();
-        merged.fingerprint = Finding::fingerprint_of(&[
-            "static",
-            &merged.rule_id,
-            &merged.file.clone().unwrap_or_default(),
-            "collapsed",
-        ]);
+        let mut key_parts: Vec<&str> = vec!["static", &merged.rule_id];
+        let file = merged.file.clone().unwrap_or_default();
+        key_parts.push(&file);
+        key_parts.push("collapsed");
+        let members: Vec<&str> = group.iter().map(|f| f.fingerprint.as_str()).collect();
+        key_parts.extend(members);
+        merged.fingerprint = Finding::fingerprint_of(&key_parts);
         out.push(merged);
     }
     out
@@ -370,7 +384,9 @@ fn secret_findings(project_id: Uuid, file: &str, text: &str, out: &mut Vec<Findi
             file: file.to_owned(),
             line: secret.line,
             code: secret.code,
-            note: "value shown masked".into(),
+            // Named so this stands on its own once several of these sit
+            // together in one finding's trace, not just the first.
+            note: format!("{}: {} (value shown masked)", secret.what, secret.name),
         }];
         out.push(found);
     }
