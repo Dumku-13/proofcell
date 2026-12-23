@@ -1,6 +1,6 @@
 use crate::engine::Engine;
 use anyhow::Result;
-use pc_core::{Endpoint, Guard, Project};
+use pc_core::{DependencyGraph, Endpoint, Guard, Project};
 use pc_store::Store;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -34,8 +34,13 @@ pub struct AppState {
     pub slots: Semaphore,
     runs: Mutex<HashMap<Uuid, ActiveRun>>,
     endpoints: Mutex<HashMap<String, Arc<Vec<Endpoint>>>>,
+    /// By workspace path and endpoint id.
+    graphs: Mutex<HashMap<(String, String), Arc<DependencyGraph>>>,
     projects: Mutex<HashMap<Uuid, Arc<RwLock<()>>>>,
 }
+
+/// A graph of a large app is some hundred kilobytes.
+const MAX_GRAPHS: usize = 200;
 
 pub type Shared = Arc<AppState>;
 
@@ -69,6 +74,7 @@ impl AppState {
             slots: Semaphore::new(1),
             runs: Mutex::default(),
             endpoints: Mutex::default(),
+            graphs: Mutex::default(),
             projects: Mutex::default(),
         }))
     }
@@ -129,7 +135,29 @@ impl AppState {
         Ok(found)
     }
 
+    /// What `endpoint` needs, as traced in the current workspace copy.
+    pub async fn graph(
+        &self,
+        project: &Project,
+        endpoint: Endpoint,
+    ) -> Result<Arc<DependencyGraph>> {
+        let key = (project.workspace_path.clone(), endpoint.id.clone());
+        if let Some(hit) = lock(&self.graphs).get(&key) {
+            return Ok(hit.clone());
+        }
+        let (engine, root) = (self.engine.clone(), PathBuf::from(&project.workspace_path));
+        let traced = tokio::task::spawn_blocking(move || engine.trace(&root, &endpoint));
+        let traced = Arc::new(traced.await??);
+        let mut graphs = lock(&self.graphs);
+        if graphs.len() >= MAX_GRAPHS {
+            graphs.clear();
+        }
+        graphs.insert(key, traced.clone());
+        Ok(traced)
+    }
+
     pub fn forget_workspace(&self, path: &str) {
         lock(&self.endpoints).remove(path);
+        lock(&self.graphs).retain(|(of, _), _| of != path);
     }
 }

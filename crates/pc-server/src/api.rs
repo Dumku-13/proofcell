@@ -479,11 +479,8 @@ async fn graph(
         .find(|e| e.id == q.endpoint)
         .cloned()
         .ok_or_else(|| missing("Endpoint"))?;
-    let engine = s.engine.clone();
-    let traced = tokio::task::spawn_blocking(move || {
-        engine.trace(Path::new(&project.workspace_path), &endpoint)
-    });
-    Ok(Json(traced.await.map_err(bad)??))
+    let graph = s.graph(&project, endpoint).await?;
+    Ok(Json(graph.as_ref().clone()))
 }
 
 async fn scan(

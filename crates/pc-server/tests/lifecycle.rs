@@ -32,6 +32,7 @@ struct Fake {
     started: Mutex<Vec<String>>,
     destroyed: Mutex<Vec<String>>,
     sweeps: AtomicUsize,
+    traces: AtomicUsize,
 }
 
 struct FakeTarget(Guard, String);
@@ -105,6 +106,7 @@ impl Engine for Fake {
             .collect())
     }
     fn trace(&self, _: &Path, _: &Endpoint) -> Result<DependencyGraph> {
+        self.traces.fetch_add(1, SeqCst);
         Ok(DependencyGraph::default())
     }
     fn config(&self, _: &Path) -> Result<ProjectConfig> {
@@ -678,6 +680,21 @@ async fn untested_is_never_shown_as_clean() {
         .json("POST", &format!("/api/projects/{project}/scan"), None)
         .await;
     assert_eq!(scan, json!([]));
+}
+
+#[tokio::test]
+async fn a_graph_is_traced_once_for_each_copy() {
+    let app = App::new().await;
+    let project = app.import().await;
+    let graph = format!("/api/projects/{project}/graph?endpoint=GET%20/x");
+    for (copies, traces) in [(0, 1), (0, 1), (1, 2)] {
+        for _ in 0..copies {
+            app.json("POST", &format!("/api/projects/{project}/sync"), None)
+                .await;
+        }
+        app.json("GET", &graph, None).await;
+        assert_eq!(app.fake.traces.load(SeqCst), traces);
+    }
 }
 
 #[tokio::test]
