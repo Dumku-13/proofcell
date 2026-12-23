@@ -273,7 +273,25 @@ fn collapse_repeats_per_file(findings: Vec<Finding>) -> Vec<Finding> {
         let file = merged.file.clone().unwrap_or_default();
         key_parts.push(&file);
         key_parts.push("collapsed");
-        let members: Vec<&str> = group.iter().map(|f| f.fingerprint.as_str()).collect();
+        // A member's own fingerprint is (rule, file, name) -- never the
+        // value, by design: a hardcoded secret that gets rotated in place
+        // is still the same unresolved issue, not a new one, and hashing
+        // a low-entropy value directly, unsalted, into a fingerprint this
+        // crate stores and shows back would itself leak which common
+        // values are in use. For several secrets sharing one name on
+        // different lines, that leaves this merged fingerprint unable to
+        // tell "the value on an existing line changed" from "nothing
+        // changed" -- only line numbers move. Adding or removing one is
+        // still caught, through its own member joining or leaving.
+        let lines: Vec<String> = group
+            .iter()
+            .map(|f| f.line.unwrap_or(0).to_string())
+            .collect();
+        let members: Vec<&str> = group
+            .iter()
+            .zip(&lines)
+            .flat_map(|(f, line)| [f.fingerprint.as_str(), line.as_str()])
+            .collect();
         key_parts.extend(members);
         merged.fingerprint = Finding::fingerprint_of(&key_parts);
         out.push(merged);
