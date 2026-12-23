@@ -17,6 +17,7 @@ mod select;
 mod testing;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 pub use config::load_config;
 
@@ -38,7 +39,8 @@ pub fn trace(root: &Path, endpoint: &Endpoint) -> Result<DependencyGraph> {
     let analysis = Analysis::load(root)?;
     let route = analysis.route(&endpoint.id)?;
     let selection = Selection::new(root, &analysis, route)?;
-    Ok(graph::build(&analysis, &selection, &route.endpoint))
+    let used = usage::usage(root, &analysis, route);
+    Ok(graph::build(&analysis, &selection, &route.endpoint, &used))
 }
 
 pub fn plan(root: &Path, endpoint: &Endpoint) -> Result<BuildPlan> {

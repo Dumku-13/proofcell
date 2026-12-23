@@ -1,7 +1,8 @@
 //! The dependency map shown to the user, with an honest status for every node.
 
 use crate::analysis::Analysis;
-use crate::select::{Selection, fake_env};
+use crate::select::{LOADS_DRIVERS, Selection, fake_env};
+use crate::usage::Usage;
 use pc_core::{DependencyGraph, Endpoint, GraphEdge, GraphNode, NodeKind, NodeStatus, ServiceKind};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,6 +37,9 @@ struct Builder {
     graph: DependencyGraph,
     ids: BTreeSet<String>,
     edges: BTreeSet<(String, String, &'static str)>,
+    used: BTreeSet<String>,
+    /// Nodes for which it is not told whether the endpoint uses them.
+    unsaid: BTreeSet<String>,
 }
 
 impl Builder {
@@ -57,9 +61,16 @@ impl Builder {
                 status,
                 file: file.map(str::to_owned),
                 note,
+                used_by_endpoint: None,
             });
         }
         id
+    }
+
+    fn mark(&mut self, id: &str, used: bool) {
+        if used {
+            self.used.insert(id.to_owned());
+        }
     }
 
     fn edge(&mut self, from: &str, to: &str, kind: &'static str) {
@@ -81,6 +92,7 @@ pub(crate) fn build(
     analysis: &Analysis,
     selection: &Selection,
     endpoint: &Endpoint,
+    usage: &Usage,
 ) -> DependencyGraph {
     let mut b = Builder::default();
     let root = b.node(
@@ -89,12 +101,15 @@ pub(crate) fn build(
         &endpoint.id,
         NodeStatus::Real,
         Some(&endpoint.file),
-        None,
+        usage.unknown.map(|why| {
+            format!("everything the app loads is counted as used by this endpoint: {why}")
+        }),
     );
+    b.mark(&root, true);
 
     for path in &selection.sources {
         let note = (*path == selection.entry).then(|| "entry file".to_owned());
-        b.node(
+        let id = b.node(
             NodeKind::File,
             "file",
             path,
@@ -102,6 +117,7 @@ pub(crate) fn build(
             Some(path),
             note,
         );
+        b.mark(&id, usage.files.contains(path));
     }
     for path in &selection.stubbed {
         b.node(
@@ -125,7 +141,7 @@ pub(crate) fn build(
     let mut folders: BTreeMap<&str, u32> = BTreeMap::new();
     for path in &selection.assets {
         if imported.contains(path) {
-            b.node(
+            let id = b.node(
                 NodeKind::File,
                 "file",
                 path,
@@ -133,6 +149,7 @@ pub(crate) fn build(
                 Some(path),
                 None,
             );
+            b.mark(&id, usage.files.contains(path));
         } else {
             let dir = path.rsplit_once('/').map_or(path.as_str(), |(dir, _)| dir);
             *folders.entry(dir).or_default() += 1;
@@ -148,6 +165,7 @@ pub(crate) fn build(
             Some(format!("{count} file(s) the code reads at run time")),
         );
         b.edge(&root, &id, "reads");
+        b.unsaid.insert(id);
     }
 
     let env = fake_env(analysis, selection);
@@ -163,6 +181,7 @@ pub(crate) fn build(
         };
         let facts = &analysis.facts[id];
         let from = file_id(path);
+        let whole = usage.whole.contains(path);
         for target in &facts.files {
             if b.ids.contains(&file_id(target)) {
                 b.edge(&from, &file_id(target), "imports");
@@ -178,6 +197,7 @@ pub(crate) fn build(
                 Some(format!("imported by {path} but not found in the project")),
             );
             b.edge(&from, &to, "imports");
+            b.mark(&to, whole);
         }
         for name in &facts.packages {
             let missing = selection.undeclared.contains(name);
@@ -200,6 +220,7 @@ pub(crate) fn build(
             };
             let to = b.node(NodeKind::Package, "package", name, status, None, Some(note));
             b.edge(&from, &to, "imports");
+            b.mark(&to, usage.packages.contains(name));
         }
         for name in facts.env.keys() {
             let note = if analysis.config.env.contains_key(name) {
@@ -218,6 +239,7 @@ pub(crate) fn build(
                 Some(note.to_owned()),
             );
             b.edge(&from, &to, "reads");
+            b.mark(&to, usage.env.contains(name));
         }
         let kept = facts.hosts.named.iter();
         let kept = kept.filter(|(name, _)| requested.contains(name));
@@ -231,6 +253,9 @@ pub(crate) fn build(
                 Some("the sandbox has no internet; calls to it fail".to_owned()),
             );
             b.edge(&from, &to, "queries");
+            let written = usage.strings.iter().any(|s| s.contains(host.as_str()));
+            let in_part = usage.files.contains(path) && written;
+            b.mark(&to, whole || in_part);
         }
         let remote = REMOTE_SDKS.map(|s| (s, "the sandbox has no internet; calls to it fail"));
         let local = NOT_PROVIDED.map(|s| (s, "the sandbox does not run one; calls to it fail"));
@@ -245,6 +270,7 @@ pub(crate) fn build(
                     Some(note.to_owned()),
                 );
                 b.edge(&from, &to, "queries");
+                b.mark(&to, usage.packages.contains(package));
             }
         }
         let embedded = [
@@ -265,6 +291,10 @@ pub(crate) fn build(
                     Some("runs inside the app, starting from what the code creates".to_owned()),
                 );
                 b.edge(&from, &to, "queries");
+                let asked = usage.builtins.contains("sqlite")
+                    || usage.packages.contains("sqlite3")
+                    || usage.packages.contains("better-sqlite3");
+                b.mark(&to, whole || asked);
             }
         }
     }
@@ -291,6 +321,12 @@ pub(crate) fn build(
                 "disposable server in the sandbox with fake credentials; {data}"
             )),
         );
+        // Also through a library that loads the driver by name.
+        let asked = usage
+            .packages
+            .iter()
+            .any(|p| drivers.contains(&p.as_str()) || LOADS_DRIVERS.contains(&p.as_str()));
+        b.mark(&to, asked);
         let mut used = false;
         for path in &selection.sources {
             if let Some(id) = analysis.id_of(path)
@@ -304,6 +340,20 @@ pub(crate) fn build(
         }
         if !used {
             b.edge(&file_id(&selection.entry), &to, "queries");
+        }
+    }
+    // An embedded database is there if a library that uses one is.
+    let orm = usage
+        .packages
+        .iter()
+        .any(|p| LOADS_DRIVERS.contains(&p.as_str()));
+    if orm {
+        b.mark("database:SQLite", true);
+    }
+    for node in &mut b.graph.nodes {
+        if !b.unsaid.contains(&node.id) {
+            let used = usage.unknown.is_some() || b.used.contains(&node.id);
+            node.used_by_endpoint = Some(used);
         }
     }
     b.graph

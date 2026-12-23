@@ -760,6 +760,198 @@ fn typescript_path_aliases_are_followed() {
     assert_eq!(plan.env["REDIS_URL"], "redis://redis:6379");
 }
 
+/// The labels of a graph's nodes the endpoint uses, and of those it only needs to start.
+fn split(dir: &Path, id: &str) -> (Vec<String>, Vec<String>) {
+    let endpoints = list_endpoints(dir).unwrap();
+    let graph = crate::trace(dir, get(&endpoints, id)).unwrap();
+    let of = |used: bool| {
+        let mut labels: Vec<String> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind != NodeKind::Endpoint && n.used_by_endpoint == Some(used))
+            .map(|n| n.label.clone())
+            .collect();
+        labels.sort();
+        labels
+    };
+    (of(true), of(false))
+}
+
+#[test]
+fn an_endpoint_uses_what_its_handler_and_middleware_reach_and_no_more() {
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","sequelize":"6","sqlite3":"5","pdfkit":"1","cors":"2"}}"#,
+        ),
+        (
+            "server.ts",
+            r#"
+            import express from 'express'
+            import cors from 'cors'
+            import PDF from 'pdfkit'
+            import * as utils from './lib/utils'
+            import { login } from './routes/login'
+            import { searchProducts } from './routes/search'
+            import * as verify from './routes/verify'
+            import * as users from './controllers/users'
+            import './lib/setup'
+            const app = express()
+            function configure () {
+              app.use(cors())
+              app.use(verify.everyRequest())
+              app.use('/admin', verify.adminOnly())
+              app.post('/login', login())
+              app.get('/search', utils.asyncHandler(searchProducts()))
+              app.get('/users', users.list)
+              app.get('/invoice', (req, res) => new PDF().pipe(res))
+              app.get('/unknown', global.handlers[process.env.WHICH])
+              app.use(verify.afterAll())
+            }
+            configure()
+            app.listen(3000)
+            "#,
+        ),
+        (
+            "lib/utils.ts",
+            "export const asyncHandler = (fn) => (req, res, next) => fn(req, res).catch(next)",
+        ),
+        ("lib/setup.ts", "process.title = process.env.TITLE"),
+        (
+            "routes/login.ts",
+            "import { sign } from '../lib/sign'
+             export function login () { return (req, res) => res.send(sign(req.body.email)) }",
+        ),
+        (
+            "lib/sign.ts",
+            "export const sign = (x) => x + process.env.JWT_SECRET",
+        ),
+        (
+            "routes/search.ts",
+            "import * as models from '../models/index'
+             export function searchProducts () {
+               const limit = process.env.LIMIT
+               return (req, res) => models.db.query(`SELECT ${req.query.q} ${limit}`)
+             }",
+        ),
+        (
+            "models/index.ts",
+            "import { Sequelize } from 'sequelize'
+             import { product } from './product'
+             export const db = new Sequelize('sqlite::memory:')",
+        ),
+        ("models/product.ts", "export const product = 1"),
+        (
+            "routes/verify.ts",
+            "import { log } from '../lib/log'
+             import { roles } from '../lib/roles'
+             export const everyRequest = () => (req, res, next) => { log(req); next() }
+             export const adminOnly = () => (req, res, next) => next(roles)
+             export const afterAll = () => (req, res) => res.end()",
+        ),
+        ("lib/log.ts", "export const log = () => 0"),
+        ("lib/roles.ts", "export const roles = 1"),
+        (
+            "controllers/users.ts",
+            "import { find } from '../services/find'
+             import { report } from '../services/report'
+             export const list = (req, res) => res.json(find())
+             export const print = (req, res) => res.json(report())",
+        ),
+        ("services/find.ts", "export const find = () => []"),
+        ("services/report.ts", "export const report = () => []"),
+    ]);
+
+    // `lib/roles.ts` is only for the middleware of another path, in a file that is used.
+    let (used, only_startup) = split(dir.path(), "GET /search");
+    assert_eq!(
+        used,
+        [
+            "LIMIT",
+            "cors",
+            "express",
+            "lib/log.ts",
+            "lib/setup.ts",
+            "lib/utils.ts",
+            "models/index.ts",
+            "models/product.ts",
+            "routes/search.ts",
+            "routes/verify.ts",
+            "sequelize",
+            "server.ts",
+            "TITLE",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+    );
+    for other in [
+        "routes/login.ts",
+        "lib/sign.ts",
+        "lib/roles.ts",
+        "services/report.ts",
+        "pdfkit",
+        "JWT_SECRET",
+    ] {
+        assert!(
+            only_startup.iter().any(|l| l == other),
+            "{other}: {only_startup:?}"
+        );
+    }
+
+    // A controller counts only for the function the route names.
+    let (used, only_startup) = split(dir.path(), "GET /users");
+    assert!(used.iter().any(|l| l == "services/find.ts"), "{used:?}");
+    assert!(
+        only_startup.iter().any(|l| l == "services/report.ts"),
+        "{only_startup:?}"
+    );
+    assert!(
+        only_startup.iter().any(|l| l == "routes/search.ts"),
+        "{only_startup:?}"
+    );
+
+    // An inline handler brings what it names, not what else the file imports.
+    let (used, _) = split(dir.path(), "GET /invoice");
+    assert!(used.iter().any(|l| l == "pdfkit"), "{used:?}");
+    assert!(!used.iter().any(|l| l == "routes/search.ts"), "{used:?}");
+
+    // Nothing is known about this handler, so nothing is left out, and it is said.
+    let (used, only_startup) = split(dir.path(), "GET /unknown");
+    assert!(only_startup.is_empty(), "{only_startup:?}");
+    assert!(used.iter().any(|l| l == "services/report.ts"), "{used:?}");
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let graph = crate::trace(dir.path(), get(&endpoints, "GET /unknown")).unwrap();
+    let note = graph.nodes[0].note.as_deref().unwrap_or_default();
+    assert!(note.contains("counted as used"), "{note}");
+}
+
+#[test]
+fn a_name_declared_thousands_of_times_gives_up_and_counts_everything() {
+    let many = 4000;
+    let declared = "var x = 1;\n".repeat(many);
+    let used = "x;".repeat(many);
+    let server = format!(
+        "const app = require('express')();
+         const other = require('./other');
+         {declared}
+         app.get('/heavy', (req, res) => {{ {used} res.end() }});
+         app.listen(3000);"
+    );
+    let dir = project(&[
+        ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
+        ("server.js", &server),
+        ("other.js", "module.exports = 1"),
+    ]);
+    let started = std::time::Instant::now();
+    let (used, only_startup) = split(dir.path(), "GET /heavy");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    assert!(only_startup.is_empty(), "{only_startup:?}");
+    assert!(used.iter().any(|l| l == "other.js"), "{used:?}");
+}
+
 #[test]
 fn only_addresses_that_are_requested_are_services() {
     let dir = project(&[

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Libraries that load a database driver by name, so nothing imports it.
-const LOADS_DRIVERS: [&str; 5] = [
+pub(crate) const LOADS_DRIVERS: [&str; 5] = [
     "sequelize",
     "knex",
     "typeorm",

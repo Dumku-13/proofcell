@@ -17,6 +17,32 @@ const MAX_WALK: usize = 5_000_000;
 /// Syntax nodes read while looking for request inputs.
 const MAX_SCANNED: usize = 5_000_000;
 
+/// A stretch of one file, in bytes.
+pub(crate) type Span = (FileId, usize, usize);
+
+fn span(file: FileId, node: tree_sitter::Node<'_>) -> Span {
+    (file, node.start_byte(), node.end_byte())
+}
+
+/// The function, or the factory that makes it: `() => { const x = y; return (q) => x }`.
+fn with_factory(mut node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
+    let mut at = node;
+    while let Some(parent) = at.parent() {
+        match parent.kind() {
+            "arrow_function" | "function_expression" | "function_declaration" => node = parent,
+            "return_statement" | "statement_block" | "parenthesized_expression" => {
+                // Only what is returned belongs to the factory around it.
+                if parent.kind() == "statement_block" && at.kind() != "return_statement" {
+                    break;
+                }
+            }
+            _ => break,
+        }
+        at = parent;
+    }
+    node
+}
+
 /// An endpoint plus what the planner needs to know about how it is reached.
 pub(crate) struct Route {
     pub endpoint: Endpoint,
@@ -24,6 +50,13 @@ pub(crate) struct Route {
     pub chain_files: BTreeSet<FileId>,
     /// File that created the app serving this route.
     pub app_file: FileId,
+    /// The handler and middleware as written where the route is registered.
+    pub registrations: Vec<Span>,
+    /// The functions that run for it, with the factories that make them.
+    pub functions: Vec<Span>,
+    pub handler: Option<Span>,
+    /// Whether the handler is known as a function.
+    pub handler_resolved: bool,
 }
 
 struct Walk<'i, 'a> {
@@ -261,12 +294,19 @@ impl<'a> Walk<'_, 'a> {
         }
         let path_file = self.interp.files[file].path.clone();
         let mut read = Vec::new();
+        let written = |item: &Item<'a>| item.source.map(|(file, node)| span(file, node));
+        let registrations = std::iter::once(handler)
+            .chain(middlewares)
+            .filter_map(written)
+            .collect();
+        let mut functions = Vec::new();
         let funcs: Vec<Func<'a>> = std::iter::once(handler)
             .chain(middlewares)
             .flat_map(Item::funcs)
             .collect();
         for func in funcs {
             chain_files.insert(func.file);
+            functions.push(span(func.file, with_factory(func.node)));
             params::collect(self.interp, func, &mut read, &mut self.scan);
         }
 
@@ -306,6 +346,10 @@ impl<'a> Walk<'_, 'a> {
             },
             chain_files,
             app_file: self.app_file,
+            registrations,
+            functions,
+            handler: written(handler),
+            handler_resolved: !handler.funcs().is_empty(),
         });
     }
 }
