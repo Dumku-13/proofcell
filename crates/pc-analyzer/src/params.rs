@@ -1,7 +1,8 @@
 //! Which request inputs a handler reads.
 
 use crate::interp::{
-    Func, Interp, MAX_NAME, Value, field, is_function_kind, named, param_patterns, unwrap_expr,
+    ANY_FILE, FORM, Func, Interp, Item, MAX_NAME, MULTER, NAMES, NO_FILE, Value, field,
+    is_function_kind, named, param_patterns, unwrap_expr,
 };
 use pc_core::{Param, ParamLocation};
 use std::collections::HashMap;
@@ -20,12 +21,130 @@ enum Alias {
     Part(ParamLocation, String),
 }
 
+/// What is known of the multipart form a route takes, from the code that reads it.
+#[derive(Default)]
+pub(crate) struct Form {
+    /// Set when the code reads an uploaded file, whatever its field is called.
+    pub reads_file: bool,
+    /// Upload middleware that the handler calls itself.
+    called: Vec<(String, Option<(String, u32)>)>,
+}
+
+/// The file inputs of a route. `read` holds those the code reads by name (`req.files.x`);
+/// upload middleware names them itself.
+pub(crate) fn uploads(
+    method: &str,
+    items: &[&Item<'_>],
+    form: Form,
+    files: &[pc_js::SourceFile],
+    read: &mut Vec<Param>,
+) {
+    let written = |item: &&Item<'_>| {
+        let (id, node) = item.source?;
+        let kind = match &item.value {
+            Value::Package(value) => value.strip_prefix(FORM)?.to_owned(),
+            // `const upload = multer()` written further down than the code that uses it.
+            Value::Unknown => form_written(&files[id], unwrap_expr(node), |name| {
+                declares_multer(&files[id], name)
+            })?,
+            _ => return None,
+        };
+        let line = node.start_position().row as u32 + 1;
+        Some((kind, Some((files[id].path.clone(), line))))
+    };
+    // Put in front of every route, it says nothing about one that has no body.
+    let middleware = items
+        .iter()
+        .filter_map(written)
+        .filter(|_| !matches!(method, "GET" | "HEAD"));
+    let found: Vec<_> = middleware.chain(form.called).collect();
+    let mut names: Vec<(&str, &(String, u32))> = Vec::new();
+    for (kind, at) in &found {
+        if let (Some(list), Some(at)) = (kind.strip_prefix('='), at) {
+            names.extend(list.split(NAMES).map(|name| (name, at)));
+        }
+    }
+    let file = |name: &str, (file, line): &(String, u32)| Param {
+        name: name.to_owned(),
+        location: ParamLocation::File,
+        file: file.clone(),
+        line: *line,
+    };
+    if !names.is_empty() {
+        read.retain(|p| p.location != ParamLocation::File);
+        for (name, at) in names {
+            let known = read
+                .iter()
+                .any(|p| p.location == ParamLocation::File && p.name == name);
+            if !known && name.len() <= MAX_NAME {
+                read.push(file(name, at));
+            }
+        }
+        return;
+    }
+    if read.iter().any(|p| p.location == ParamLocation::File) {
+        return;
+    }
+    // A file is expected, but no field name can be read: one by the usual name.
+    let any = found.iter().find(|(kind, _)| kind == ANY_FILE);
+    let none = found.iter().any(|(kind, _)| kind == NO_FILE);
+    let at = any.and_then(|(_, at)| at.clone());
+    if let Some(at) = at {
+        read.push(file("file", &at));
+    } else if form.reads_file && !none {
+        let first = items.first().and_then(|i| i.source);
+        if let Some((id, node)) = first {
+            let at = (files[id].path.clone(), node.start_position().row as u32 + 1);
+            read.push(file("file", &at));
+        }
+    }
+}
+
+/// What `x.single('name')` and the like make, where `is_multer` says that `x` is multer's.
+fn form_written(
+    file: &pc_js::SourceFile,
+    call: Node<'_>,
+    is_multer: impl Fn(&str) -> bool,
+) -> Option<String> {
+    if call.kind() != "call_expression" {
+        return None;
+    }
+    let callee = field(call, "function")?;
+    let object = field(callee, "object")?;
+    if !is_multer(file.source.get(object.byte_range())?) {
+        return None;
+    }
+    let method = file.source.get(field(callee, "property")?.byte_range())?;
+    let first = field(call, "arguments").and_then(|a| named(a).first().copied());
+    let name = first.and_then(|a| pc_js::string_value(file, a));
+    match method {
+        "single" | "array" => Some(name.map_or(ANY_FILE.to_owned(), |name| format!("={name}"))),
+        "none" => Some(NO_FILE.to_owned()),
+        "fields" | "any" => Some(ANY_FILE.to_owned()),
+        _ => None,
+    }
+}
+
+/// Whether the file has `const name = multer(..)` at its top level.
+fn declares_multer(file: &pc_js::SourceFile, name: &str) -> bool {
+    let declarations = named(file.root())
+        .into_iter()
+        .map(|statement| field(statement, "declaration").unwrap_or(statement));
+    declarations.flat_map(named).any(|declarator| {
+        let text = |n: Node<'_>| file.source.get(n.byte_range()).unwrap_or_default();
+        let made = field(declarator, "value").and_then(|v| field(unwrap_expr(v), "function"));
+        field(declarator, "name").is_some_and(|n| text(n) == name)
+            && made.is_some_and(|f| text(f) == "multer")
+    })
+}
+
 /// Adds what `func` reads from the request. `budget` is the number of syntax nodes
 /// that may still be read, shared by every handler.
 pub(crate) fn collect<'a>(
     interp: &Interp<'a>,
     func: Func<'a>,
     out: &mut Vec<Param>,
+    form: &mut Form,
     budget: &mut usize,
 ) {
     let patterns = param_patterns(func.node);
@@ -37,6 +156,7 @@ pub(crate) fn collect<'a>(
         func,
         aliases: HashMap::new(),
         out,
+        form,
         budget,
         follow: FOLLOW,
     };
@@ -51,6 +171,7 @@ fn location_of(property: &str) -> Option<ParamLocation> {
         "headers" => Some(ParamLocation::Header),
         "cookies" | "signedCookies" => Some(ParamLocation::Cookie),
         "params" => Some(ParamLocation::Path),
+        "files" => Some(ParamLocation::File),
         _ => None,
     }
 }
@@ -71,6 +192,7 @@ struct Scan<'i, 'a, 'o> {
     func: Func<'a>,
     aliases: HashMap<&'a str, Alias>,
     out: &'o mut Vec<Param>,
+    form: &'o mut Form,
     budget: &'o mut usize,
     follow: u32,
 }
@@ -84,7 +206,15 @@ impl<'a> Scan<'_, 'a, '_> {
             .unwrap_or_default()
     }
 
-    fn add(&mut self, location: ParamLocation, name: &str, node: Node<'_>) {
+    fn add(&mut self, location: ParamLocation, mut name: &str, node: Node<'_>) {
+        if location == ParamLocation::File {
+            self.form.reads_file = true;
+            // `req.files.avatar[0].path` is the field `avatar`; `req.files[0]` names none.
+            name = name.split('.').next().unwrap_or_default();
+            if name.bytes().all(|b| b.is_ascii_digit()) {
+                return;
+            }
+        }
         if name.is_empty() || name.len() > MAX_NAME || self.out.len() >= MAX_PARAMS {
             return;
         }
@@ -136,10 +266,81 @@ impl<'a> Scan<'_, 'a, '_> {
                         self.bind(left, &alias);
                     }
                 }
-                "member_expression" | "subscript_expression" => self.access(node),
+                "member_expression" | "subscript_expression" => {
+                    self.single_file(node);
+                    self.access(node);
+                }
                 "call_expression" => self.call(node),
                 _ => {}
             }
+        }
+    }
+
+    /// `req.file`, which an upload middleware sets. Its field is named by the middleware.
+    fn single_file(&mut self, node: Node<'a>) {
+        let of_request =
+            field(node, "object").is_some_and(|o| matches!(self.resolve(o), Some(Alias::Request)));
+        if of_request && self.key(node).is_some_and(|k| k == "file") {
+            self.form.reads_file = true;
+        }
+    }
+
+    /// `upload.single('x')(req, res, next)` and the like, and the hand-written readers of a
+    /// form: `form.parse(req, (err, fields, files) => ..)` and `parser.on('file', ..)`.
+    fn reads_form(&mut self, node: Node<'a>, callee: Node<'a>, args: &[Node<'a>]) {
+        let source = &self.interp.files[self.func.file];
+        let text = |n: Option<&Node<'a>>| n.and_then(|a| pc_js::string_value(source, *a));
+        let member = (field(callee, "object"), field(callee, "property"));
+        if let (Some(_), Some(property)) = member
+            && self.text(property) == "on"
+            && text(args.first()).is_some_and(|event| event == "file")
+        {
+            self.form.reads_file = true;
+            return;
+        }
+        let takes_request = args
+            .first()
+            .is_some_and(|a| matches!(self.resolve(*a), Some(Alias::Request)));
+        if !takes_request {
+            return;
+        }
+        if let (Some(_), Some(property)) = member
+            && self.text(property) == "parse"
+            && let Some(done) = args.get(1)
+            && is_function_kind(done.kind())
+            && let [_, fields, files] = param_patterns(*done)[..]
+        {
+            self.bind(fields, &Alias::Part(ParamLocation::Body, String::new()));
+            self.bind(files, &Alias::Part(ParamLocation::File, String::new()));
+            self.form.reads_file = true;
+            return;
+        }
+        let at = Some((source.path.clone(), node.start_position().row as u32 + 1));
+        let kept = match callee.kind() {
+            "identifier" => match self.interp.lookup(self.func.scope, self.text(callee)) {
+                Value::Package(p) => p.strip_prefix(FORM).map(str::to_owned),
+                _ => None,
+            },
+            // Made where it is called.
+            "call_expression" => {
+                let made = field(callee, "function");
+                let of_multer = made.and_then(|f| field(f, "object")).is_some_and(|o| {
+                    let value = self.interp.lookup(self.func.scope, self.text(o));
+                    matches!(value, Value::Package(p) if &*p == MULTER)
+                });
+                let first = field(callee, "arguments").and_then(|a| named(a).first().copied());
+                let method = made.and_then(|f| field(f, "property"));
+                let method = method.map_or("", |p| self.text(p));
+                of_multer.then(|| match (method, text(first.as_ref())) {
+                    ("single" | "array", Some(name)) => format!("={name}"),
+                    ("none", _) => NO_FILE.to_owned(),
+                    _ => ANY_FILE.to_owned(),
+                })
+            }
+            _ => None,
+        };
+        if let Some(kind) = kept {
+            self.form.called.push((kind, at));
         }
     }
 
@@ -224,6 +425,7 @@ impl<'a> Scan<'_, 'a, '_> {
             }
             return;
         }
+        self.reads_form(node, callee, &args);
         if self.follow == 0 {
             return;
         }
@@ -247,6 +449,7 @@ impl<'a> Scan<'_, 'a, '_> {
             func: target,
             aliases: HashMap::new(),
             out: self.out,
+            form: self.form,
             budget: self.budget,
             follow: self.follow - 1,
         };
@@ -312,6 +515,9 @@ impl<'a> Scan<'_, 'a, '_> {
                         },
                         _ => continue,
                     };
+                    if matches!(alias, Alias::Request) && key == "file" {
+                        self.form.reads_file = true;
+                    }
                     let inner = match alias {
                         Alias::Request => match location_of(key) {
                             Some(l) => Alias::Part(l, String::new()),
