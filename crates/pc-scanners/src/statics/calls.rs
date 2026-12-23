@@ -181,7 +181,12 @@ impl<'t> Engine<'t> {
             trace.push(step.clone());
         }
         self.hits
-            .entry((step.file.clone(), step.line, bit))
+            .entry((
+                step.file.clone(),
+                step.line,
+                bit,
+                trace.first().map(|s| (s.file.clone(), s.line)),
+            ))
             .or_insert(Hit {
                 class: bit,
                 file: step.file,

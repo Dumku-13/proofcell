@@ -23,13 +23,19 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
 - The source scan follows helpers declared inside a function such as `main()`.
 - Findings in files an endpoint may not use are shown as unsure instead of left out.
 - `Project.copied_at`, so results of older code can be marked.
-- Sample apps for sign-in, uploads, SQLite, MongoDB, routers, TypeScript and ES modules (tester).
+- Dependency map: imports are followed by name; files only the old, wider rule reaches stay in, marked as unsure
+  (engine, `080e69d`). Endpoints say where their handler is written.
+- A source finding in a helper that routes share belongs to the routes whose input gets there (`dce8e7e`).
+- Sample apps for 13 areas, from sign-in and uploads to crashes and slow starts (tester).
 
 ## Verified
 
 - `e2e.mjs` and `controls.mjs` (32 of 32) passed on the release build of 23:53. Commits after that are covered by fast tests
   only until the next full run.
 - `controls.mjs` failed once earlier tonight under heavy load and has passed every time since; the cause was not found.
+- Fast tests on the merged code `080e69d`: 260 passed. After `dce8e7e` only `pc-scanners` was run again: 66 passed.
+- Tester: 16 of 16 checks of the settings API; template, outgoing-request, redirect and environment-leak flaws found live
+  on the flawed routes.
 - OWASP Juice Shop v20.5.0 (`2ce4a9b`), changed only by adding a `proofcell.json` with 10 placeholders, inside the sandbox:
 
 | Endpoint | Run | Proven live | Not proven |
@@ -39,9 +45,15 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
 | `GET /redirect` | completed, 55 s | missing input handled badly (low) | most checks inconclusive: 406 |
 | `POST /profile/image/url` | completed, 44 s | no live finding | SSRF, not confirmed |
 
-## Held back
+## Running now
 
-- Engine `176494b` (narrower "used by the endpoint"): a review confirmed eight ways it could miss code that runs. Being fixed.
+- Comparison of old and new dependency maps for every endpoint of six projects: no file may drop out.
+- Tester: both Docker suites, `e2e.mjs` and `controls.mjs` on `c00cd8b`.
+- UI redesign: reviewed on screenshots at 00:46, not merged. Six points went back, four of them needed before the merge.
+
+## Known false alarm
+
+- The source scan reports a redirect that is checked properly (`fixtures/try-redirect`, `/v2/go`). Queued.
 
 ## Incidents
 
