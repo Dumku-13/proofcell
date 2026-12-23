@@ -1,106 +1,152 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { healthQuery, projectsQuery, statsQuery } from "../../api/queries";
-import type { Health, Stats } from "../../api/types";
-import { SessionTable } from "../../components/SessionTable";
-import { cx, Empty, ErrorNote, Loading, Page, PageHeader, Panel, SeverityMark } from "../../components/ui";
-import { plural } from "../../lib/format";
-import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT } from "../../lib/severity";
+import { Fragment } from "react";
+import { endpointsQuery, healthQuery, projectsQuery, sessionsQuery, statsQuery } from "../../api/queries";
+import type { Health, Project, Session, Stats } from "../../api/types";
+import { Plate, PlateLegend } from "../../components/Plate";
+import { SessionLink } from "../../components/SessionTable";
+import { cx, ErrorNote, Loading, Page, Screen, SeveritySummary, StatusTag } from "../../components/ui";
+import { formatAgo, formatDateTime, plural } from "../../lib/format";
+import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../../lib/severity";
 import { useTitle } from "../../lib/useTitle";
 
 export function OverviewScreen() {
   useTitle("Overview");
   const stats = useQuery(statsQuery);
   const projects = useQuery(projectsQuery);
+  const sessions = useQuery({ ...sessionsQuery(), refetchInterval: 4000 });
   const health = useQuery(healthQuery);
 
-  if (stats.isPending || projects.isPending) {
+  if (stats.isPending || projects.isPending || sessions.isPending) {
     return (
       <Page>
         <Loading rows={6} />
       </Page>
     );
   }
-  if (stats.isError || projects.isError) {
+  if (stats.isError || projects.isError || sessions.isError) {
     return (
       <Page>
-        <ErrorNote error={stats.error ?? projects.error} onRetry={() => void Promise.all([stats.refetch(), projects.refetch()])} />
+        <ErrorNote
+          error={stats.error ?? projects.error ?? sessions.error}
+          onRetry={() => void Promise.all([stats.refetch(), projects.refetch(), sessions.refetch()])}
+        />
       </Page>
     );
   }
   if (!projects.data.length) return <FirstRun health={health.data} />;
 
   return (
-    <Page wide>
-      <PageHeader
-        title="Overview"
-        meta={`${plural(stats.data.projects, "project")}, ${plural(stats.data.sessions, "test run")}`}
-        actions={
-          <Link to="/import" className="btn">
-            Import a project
-          </Link>
-        }
-      />
-      <SeverityStrip stats={stats.data} />
-      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <Panel
-          title="Recent runs"
-          actions={
-            <Link to="/history" className="link link-target text-sm">
-              All runs
-            </Link>
-          }
-        >
-          {stats.data.recent_sessions.length ? (
-            <SessionTable sessions={stats.data.recent_sessions} projects={projects.data} />
-          ) : (
-            <Empty title="Nothing has been tested yet">Open a project, pick an endpoint and start a test.</Empty>
-          )}
-        </Panel>
-        <Panel title="Projects">
-          <ul className="divide-y divide-line">
-            {projects.data.map((project) => (
-              <li key={project.id}>
-                <Link to="/projects/$projectId" params={{ projectId: project.id }} className="row-link px-3 py-2">
-                  <span className="flex justify-between gap-3">
-                    <span className="min-w-0 truncate font-medium">{project.name}</span>
-                    <span className="whitespace-nowrap text-sm text-ink-3">{plural(project.endpoint_count, "endpoint")}</span>
-                  </span>
-                  <span className="block truncate font-mono text-xs text-ink-3">{project.source_path}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </Panel>
+    <Screen
+      title="Overview"
+      meta={
+        <>
+          {plural(stats.data.projects, "project")}, {plural(stats.data.sessions, "test run")}
+          <OpenProblems stats={stats.data} />
+        </>
+      }
+      actions={
+        <Link to="/import" className="btn">
+          Import a project
+        </Link>
+      }
+      bodyClass="lg:grid lg:grid-cols-[minmax(0,1fr)_21rem] lg:overflow-hidden"
+    >
+      <div className="min-w-0 lg:overflow-auto" role="region" aria-label="Plates" tabIndex={0}>
+        {projects.data.map((project) => (
+          <ProjectPlate key={project.id} project={project} sessions={sessions.data} />
+        ))}
+        <div className="px-4 py-3">
+          <PlateLegend />
+        </div>
       </div>
-    </Page>
+      <RecentRuns sessions={stats.data.recent_sessions} projects={projects.data} />
+    </Screen>
   );
 }
 
-function SeverityStrip({ stats }: { stats: Stats }) {
+/** What is open across all projects, each count a way to the list. */
+function OpenProblems({ stats }: { stats: Stats }) {
+  if (!total(stats.findings)) return <>. No open problems.</>;
+  const present = SEVERITIES.filter((s) => stats.findings[s] > 0);
   return (
-    <section aria-label="Findings by severity" className="panel grid grid-cols-5 divide-x divide-line overflow-hidden">
-      {SEVERITIES.map((severity) => {
-        const n = stats.findings[severity];
-        return (
-          <Link
-            key={severity}
-            to="/findings"
-            search={{ severity: [severity] }}
-            className="row-link min-w-0 px-2 py-2.5 sm:px-4"
-          >
-            <span className={cx("block text-2xl font-semibold tabular-nums", n ? SEVERITY_TEXT[severity] : "text-ink-3")}>
-              {n}
-            </span>
-            <span className={cx("flex items-center gap-1.5 text-xs sm:text-sm", n ? SEVERITY_TEXT[severity] : "text-ink-3")}>
-              <span className="hidden sm:inline">
-                <SeverityMark severity={severity} />
-              </span>
-              <span className="truncate">{SEVERITY_LABEL[severity]}</span>
-            </span>
+    <>
+      . Open problems:{" "}
+      {present.map((severity, i) => (
+        <Fragment key={severity}>
+          {i > 0 && ", "}
+          <Link to="/findings" search={{ severity: [severity] }} className={cx("font-semibold underline underline-offset-3", SEVERITY_TEXT[severity])}>
+            {stats.findings[severity]} {SEVERITY_LABEL[severity].toLowerCase()}
           </Link>
-        );
-      })}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+function ProjectPlate({ project, sessions }: { project: Project; sessions: Session[] }) {
+  const endpoints = useQuery(endpointsQuery(project.id));
+  return (
+    <section aria-labelledby={`plate-${project.id}`} className="border-b border-line px-4 py-3">
+      <div className="mb-1 flex flex-wrap items-baseline gap-x-3">
+        <h2 id={`plate-${project.id}`} className="text-lg">
+          <Link to="/projects/$projectId" params={{ projectId: project.id }} className="link link-target">
+            {project.name}
+          </Link>
+        </h2>
+        <span className="min-w-0 truncate font-mono text-xs text-ink-3" title={project.source_path}>
+          {project.source_path}
+        </span>
+      </div>
+      {endpoints.isPending ? (
+        <Loading rows={3} label={`Loading the endpoints of ${project.name}`} />
+      ) : endpoints.isError ? (
+        <ErrorNote error={endpoints.error} onRetry={() => void endpoints.refetch()} />
+      ) : (
+        <Plate
+          projectId={project.id}
+          projectName={project.name}
+          endpoints={endpoints.data}
+          sessions={sessions}
+          copiedAt={project.created_at}
+          legend={false}
+        />
+      )}
+    </section>
+  );
+}
+
+function RecentRuns({ sessions, projects }: { sessions: Session[]; projects: Project[] }) {
+  const names = new Map(projects.map((p) => [p.id, p.name]));
+  return (
+    <section aria-labelledby="recent" className="flex min-h-0 flex-col max-lg:border-t lg:border-l border-line">
+      <div className="panel-head">
+        <h2 id="recent">Recent runs</h2>
+        <Link to="/history" className="link link-target text-sm">
+          All runs
+        </Link>
+      </div>
+      {!sessions.length ? (
+        <p className="px-4 py-3 text-sm text-ink-3">Nothing has been tested yet. Select a well to open its endpoint and start a test.</p>
+      ) : (
+        <ul className="min-h-0 divide-y divide-line lg:overflow-auto">
+          {sessions.map((session) => (
+            <li key={session.id}>
+              <SessionLink session={session} className="row-link px-4 py-2">
+                <span className="block font-mono text-sm [overflow-wrap:anywhere]">{session.endpoint_id}</span>
+                <span className="flex flex-wrap items-center gap-x-3 text-xs text-ink-3">
+                  <StatusTag status={session.status} />
+                  <SeveritySummary counts={session.counts} empty={session.status === "completed" ? "No findings" : ""} />
+                  <span>{names.get(session.project_id) ?? "Deleted project"}</span>
+                  <time dateTime={session.created_at} title={formatDateTime(session.created_at)}>
+                    {formatAgo(session.created_at)}
+                  </time>
+                </span>
+              </SessionLink>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
@@ -112,8 +158,8 @@ function FirstRun({ health }: { health: Health | undefined }) {
     ["Kill switch", health ? !health.kill_switch : undefined, health?.kill_switch ? "engaged, release it to run tests" : "released"],
   ];
   return (
-    <Page>
-      <div className="max-w-2xl py-4 sm:py-10">
+    <div className="px-4 py-6 sm:px-8 sm:py-10">
+      <div className="max-w-2xl">
         <h1 className="text-2xl">Import a project to start</h1>
         <p className="mt-3 max-w-[60ch] text-ink-2">
           Point Proofcell at a folder with an Express app. It works on a copy, lists the endpoints, and runs only the one you
@@ -141,6 +187,6 @@ function FirstRun({ health }: { health: Health | undefined }) {
           ))}
         </dl>
       </div>
-    </Page>
+    </div>
   );
 }

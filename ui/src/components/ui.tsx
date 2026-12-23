@@ -32,6 +32,43 @@ export function Prose({ text }: { text: string }) {
   );
 }
 
+/**
+ * A screen of the workbench: a title bar and a body. On a desktop the body scrolls
+ * on its own, or holds panes that do; on a phone the whole page scrolls.
+ */
+export function Screen({
+  title,
+  meta,
+  actions,
+  back,
+  mono,
+  children,
+  bodyClass = "lg:overflow-auto",
+}: {
+  title: ReactNode;
+  meta?: ReactNode;
+  actions?: ReactNode;
+  /** A link to where this screen hangs, above the title. */
+  back?: ReactNode;
+  mono?: boolean;
+  children: ReactNode;
+  bodyClass?: string;
+}) {
+  return (
+    <div className="flex min-h-full flex-col lg:h-full">
+      <header className="flex shrink-0 flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-line px-4 py-3">
+        <div className="min-w-0">
+          {back}
+          <h1 className={cx("break-words", mono && "font-mono text-lg [font-stretch:100%]")}>{title}</h1>
+          {meta && <div className="mt-0.5 text-sm text-ink-3">{meta}</div>}
+        </div>
+        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      </header>
+      <div className={cx("min-w-0 flex-1 lg:min-h-0", bodyClass)}>{children}</div>
+    </div>
+  );
+}
+
 export function Page({ children, wide }: { children: ReactNode; wide?: boolean }) {
   return <div className={cx("mx-auto w-full px-3 py-4 sm:px-5", wide ? "max-w-[1600px]" : "max-w-6xl")}>{children}</div>;
 }

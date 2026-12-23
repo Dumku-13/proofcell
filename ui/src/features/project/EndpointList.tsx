@@ -55,7 +55,7 @@ export function EndpointList({ projectId }: { projectId: string }) {
 
   return (
     <div onKeyDown={move}>
-      <div className="mb-2 flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <input
           ref={input}
           type="search"
@@ -73,7 +73,7 @@ export function EndpointList({ projectId }: { projectId: string }) {
           <span className="kbd">Enter</span> open
         </p>
       </div>
-      <Panel>
+      <Panel className="dense">
         {!endpoints.data.length ? (
           <Empty title="No Express routes found">
             Proofcell looks for app and router calls such as app.get(). Check the Files tab, or set the entry file in
@@ -83,7 +83,7 @@ export function EndpointList({ projectId }: { projectId: string }) {
           <Empty title="No endpoint matches the filter" />
         ) : (
           <>
-            <div aria-hidden className="hidden grid-cols-[minmax(0,5fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)] gap-3 border-b border-line px-3 py-1.5 text-sm text-ink-3 lg:grid">
+            <div aria-hidden className="hidden grid-cols-[minmax(0,5fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)] gap-3 border-b border-line px-4 py-1 text-sm text-ink-3 lg:grid">
               <span>Method and path</span>
               <span>File</span>
               <span>Middleware</span>
@@ -109,7 +109,7 @@ function EndpointRow({ projectId, endpoint }: { projectId: string; endpoint: End
         to="/projects/$projectId/endpoint"
         params={{ projectId }}
         search={{ id: endpoint.id }}
-        className="row-link grid gap-x-3 gap-y-0.5 px-3 py-2 lg:grid-cols-[minmax(0,5fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)] focus-visible:bg-raised"
+        className="row-link grid gap-x-3 gap-y-0.5 px-4 py-1.5 lg:grid-cols-[minmax(0,5fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)] focus-visible:bg-raised"
       >
         <span className="flex min-w-0 items-baseline gap-2">
           <Method method={endpoint.method} />

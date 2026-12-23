@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { TrashIcon } from "@phosphor-icons/react";
 import { useState } from "react";
-import { endpointsQuery, projectQuery, useDeleteProject } from "../../api/queries";
-import { Dialog, ErrorNote, Loading, Page, PageHeader, TabPanel, Tabs, Prose } from "../../components/ui";
+import { endpointsQuery, projectQuery, sessionsQuery, useDeleteProject } from "../../api/queries";
+import { Plate } from "../../components/Plate";
+import { Dialog, ErrorNote, Loading, Page, Screen, TabPanel, Tabs, Prose } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
 import { SyncProject } from "../../components/SyncProject";
@@ -20,6 +21,7 @@ export function ProjectScreen() {
   const navigate = useNavigate({ from: "/projects/$projectId" });
   const project = useQuery(projectQuery(projectId));
   const endpoints = useQuery(endpointsQuery(projectId));
+  const sessions = useQuery({ ...sessionsQuery(), refetchInterval: 4000 });
   useTitle(project.data?.name);
 
   if (project.isPending) {
@@ -38,24 +40,23 @@ export function ProjectScreen() {
   }
 
   return (
-    <Page wide>
-      <PageHeader
-        title={project.data.name}
-        meta={
-          <>
-            <span className="font-mono [overflow-wrap:anywhere]">{project.data.source_path}</span>
-            <span className="block">Copied {formatDateTime(project.data.created_at)}. The original is never changed.</span>
-          </>
-        }
-        actions={
-          <>
-            <SyncProject id={projectId} />
-            <DeleteProject id={projectId} name={project.data.name} />
-          </>
-        }
-      />
+    <Screen
+      title={project.data.name}
+      meta={
+        <>
+          <span className="font-mono [overflow-wrap:anywhere]">{project.data.source_path}</span>
+          <span className="block">Copied {formatDateTime(project.data.created_at)}. The original is never changed.</span>
+        </>
+      }
+      actions={
+        <>
+          <SyncProject id={projectId} />
+          <DeleteProject id={projectId} name={project.data.name} />
+        </>
+      }
+    >
       {project.data.notes.length > 0 && (
-        <ul aria-label="Import notes" className="mb-3 list-disc border border-line py-2 pr-3 pl-7 text-sm text-ink-2">
+        <ul aria-label="Import notes" className="list-disc border-b border-line bg-surface py-2 pr-4 pl-9 text-sm text-ink-2">
           {project.data.notes.map((note) => (
             <li key={note} className="[overflow-wrap:anywhere]">
               <Prose text={note} />
@@ -63,25 +64,45 @@ export function ProjectScreen() {
           ))}
         </ul>
       )}
-      <Tabs<Tab>
-        id="project"
-        label="Project sections"
-        active={tab}
-        onChange={(next) => void navigate({ search: next === "endpoints" ? {} : { tab: next }, replace: true })}
-        tabs={[
-          { id: "endpoints", label: "Endpoints", count: endpoints.data?.length },
-          { id: "files", label: "Files" },
-          { id: "scan", label: "Source scan" },
-          { id: "dependencies", label: "Dependencies" },
-        ]}
-      />
-      <TabPanel id="project" tab={tab} className="pt-3">
+      <section aria-label="Plate" className="border-b border-line px-4 py-3">
+        {endpoints.isPending || sessions.isPending ? (
+          <Loading rows={3} label="Loading the plate" />
+        ) : endpoints.isError || sessions.isError ? (
+          <ErrorNote
+            error={endpoints.error ?? sessions.error}
+            onRetry={() => void Promise.all([endpoints.refetch(), sessions.refetch()])}
+          />
+        ) : (
+          <Plate
+            projectId={projectId}
+            projectName={project.data.name}
+            endpoints={endpoints.data}
+            sessions={sessions.data}
+            copiedAt={project.data.created_at}
+          />
+        )}
+      </section>
+      <div className="px-4 pt-1">
+        <Tabs<Tab>
+          id="project"
+          label="Project sections"
+          active={tab}
+          onChange={(next) => void navigate({ search: next === "endpoints" ? {} : { tab: next }, replace: true })}
+          tabs={[
+            { id: "endpoints", label: "Endpoints", count: endpoints.data?.length },
+            { id: "files", label: "Files" },
+            { id: "scan", label: "Source scan" },
+            { id: "dependencies", label: "Dependencies" },
+          ]}
+        />
+      </div>
+      <TabPanel id="project" tab={tab}>
         {tab === "endpoints" && <EndpointList projectId={projectId} />}
         {tab === "files" && <FileBrowser projectId={projectId} />}
         {tab === "scan" && <ScanTab projectId={projectId} />}
         {tab === "dependencies" && <DependenciesTab projectId={projectId} />}
       </TabPanel>
-    </Page>
+    </Screen>
   );
 }
 
