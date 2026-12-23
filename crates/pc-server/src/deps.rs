@@ -318,9 +318,7 @@ mod tests {
         if let Some(lock) = lock {
             std::fs::write(copy.path().join("package-lock.json"), lock).unwrap();
         }
-        let engine = Arc::new(RealEngine {
-            instance: "test".into(),
-        });
+        let engine = Arc::new(RealEngine::new("test".into()));
         let state = AppState::new(data.path().to_owned(), 0, engine)
             .await
             .unwrap();
