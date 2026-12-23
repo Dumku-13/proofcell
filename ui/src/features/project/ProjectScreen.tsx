@@ -9,9 +9,10 @@ import { useTitle } from "../../lib/useTitle";
 import { SyncProject } from "../../components/SyncProject";
 import { EndpointList } from "./EndpointList";
 import { FileBrowser } from "./FileBrowser";
+import { DependenciesTab } from "./DependenciesTab";
 import { ScanTab } from "./ScanTab";
 
-type Tab = "endpoints" | "files" | "scan";
+type Tab = "endpoints" | "files" | "scan" | "dependencies";
 
 export function ProjectScreen() {
   const { projectId } = useParams({ from: "/projects/$projectId" });
@@ -71,12 +72,14 @@ export function ProjectScreen() {
           { id: "endpoints", label: "Endpoints", count: endpoints.data?.length },
           { id: "files", label: "Files" },
           { id: "scan", label: "Source scan" },
+          { id: "dependencies", label: "Dependencies" },
         ]}
       />
       <TabPanel id="project" tab={tab} className="pt-3">
         {tab === "endpoints" && <EndpointList projectId={projectId} />}
         {tab === "files" && <FileBrowser projectId={projectId} />}
         {tab === "scan" && <ScanTab projectId={projectId} />}
+        {tab === "dependencies" && <DependenciesTab projectId={projectId} name={project.data.name} />}
       </TabPanel>
     </Page>
   );

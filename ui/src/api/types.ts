@@ -1,10 +1,13 @@
 /** Contract types. The generated files are the source of truth; this only gathers them. */
 export type { Access } from "./generated/Access";
+export type { Advisory } from "./generated/Advisory";
 export type { AuthzMatrix } from "./generated/AuthzMatrix";
 export type { CheckOutcome } from "./generated/CheckOutcome";
 export type { CheckResult } from "./generated/CheckResult";
 export type { Confidence } from "./generated/Confidence";
+export type { Dependency } from "./generated/Dependency";
 export type { DependencyGraph } from "./generated/DependencyGraph";
+export type { DependencyReport } from "./generated/DependencyReport";
 export type { Endpoint } from "./generated/Endpoint";
 export type { EventKind } from "./generated/EventKind";
 export type { Evidence } from "./generated/Evidence";

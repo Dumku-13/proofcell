@@ -3,6 +3,7 @@ import { api, ApiError, enc } from "./client";
 import type {
   AuditLine,
   DependencyGraph,
+  DependencyReport,
   Endpoint,
   FileContent,
   Finding,
@@ -95,6 +96,28 @@ export const graphQuery = (id: string, endpoint: string) =>
     queryFn: ({ signal }) =>
       api<DependencyGraph>(`/api/projects/${enc(id)}/graph?endpoint=${enc(endpoint)}`, { signal }),
   });
+
+/** Read from the lockfile; this never uses the network. */
+export const dependenciesQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "dependencies"],
+    queryFn: ({ signal }) => api<DependencyReport>(`/api/projects/${enc(id)}/dependencies`, { signal }),
+  });
+
+export const checkKey = (id: string) => ["dependency-check", id] as const;
+
+/** Sends package names and versions out. Only ever call it from a confirmed click. */
+export function useCheckDependencies(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationKey: checkKey(id),
+    mutationFn: () =>
+      api<DependencyReport>(`/api/projects/${enc(id)}/dependencies/check`, { method: "POST", body: { allow_network: true } }),
+    onSuccess: (report) => {
+      client.setQueryData(dependenciesQuery(id).queryKey, report);
+    },
+  });
+}
 
 export const sessionsQuery = (project?: string) =>
   queryOptions({
