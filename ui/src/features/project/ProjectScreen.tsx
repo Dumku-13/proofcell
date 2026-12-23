@@ -79,7 +79,7 @@ export function ProjectScreen() {
         {tab === "endpoints" && <EndpointList projectId={projectId} />}
         {tab === "files" && <FileBrowser projectId={projectId} />}
         {tab === "scan" && <ScanTab projectId={projectId} />}
-        {tab === "dependencies" && <DependenciesTab projectId={projectId} name={project.data.name} />}
+        {tab === "dependencies" && <DependenciesTab projectId={projectId} />}
       </TabPanel>
     </Page>
   );
