@@ -1,6 +1,6 @@
 # Morning report
 
-State of `build/proofcell` on 2026-12-23, 12:55. Work is still going on; this file is kept current.
+State of `build/proofcell` on 2026-12-23, 13:25. Everything that was started is finished and merged.
 
 ## In short
 
@@ -38,9 +38,9 @@ answered normally, and the check that found it passed. Otherwise it stays open a
 
 ## What does not work yet
 
-- Dependencies from a pnpm lockfile are not read; only package-lock.json and yarn.lock are.
-- Source findings are matched to the nearest route above them in the file. That is wrong for a helper function between two routes: the test of the second route then hides the flaw. Being changed; the scan of the whole project shows it either way.
-- When the only input of an endpoint is its sign-in header, the injection checks show as "inconclusive". They should say "skipped". Being changed.
+- Dependencies from a pnpm lockfile are not read; only package-lock.json and yarn.lock are. For package-lock.json, a missing package is noticed, but not an installed version that no longer fits package.json.
+- Source findings outside a route's own code, such as in a shared helper, show for every endpoint that uses the file. Proofcell cannot tell which of them is affected.
+- An endpoint that refuses its sample request, such as a login with a wrong password, cannot be tested well: most checks show as "inconclusive". A good sample in `proofcell.json` helps.
 - Packages from a private npm registry or mirror are left out, on purpose for now. Endpoints that need them cannot be tested fully.
 - Without a `proofcell.json` that names test users, the access checks cannot say much. The UI says so.
 

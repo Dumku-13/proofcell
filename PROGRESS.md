@@ -16,19 +16,17 @@ Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `
 - `start.ps1` verified from a clean clone: ready after 144 s.
 - All 14 fixture endpoints complete in real sandboxes; nothing above info on the fixed twin.
 
-## Open branches (linked sessions)
-- `claude/engine-ac21cc`: done and merged, dependency check and its review fixes included
-- `claude/ui-51aae2`: done and merged, Dependencies tab included
-- `claude/scanners-78d664`: template injection merged. Still open: unrepeated proofs as inconclusive, unreadable config files
-  reported, route attribution of source findings, neutral check titles, skipped instead of inconclusive when there is nothing
-  to test, lint
+## Open branches
+None. The engine, scanners and UI sessions are done and merged into `build/proofcell`.
 
 ## Next
-1. Merge as they commit. After each merge: `cargo build -p pc-server`, `node scripts/e2e.mjs`, `node scripts/controls.mjs`, and
-   `cargo test -p pc-sandbox --test docker -- --ignored --test-threads=4` when the sandbox changed.
-2. When all are done: clean clippy for the workspace, `start.ps1` from a fresh clone again, one last code review.
-3. Extras if there is time: SBOM and CVE check with the network lookup off by default, FastAPI.
+1. Try a real project, for example OWASP Juice Shop. Cloning it from GitHub needs the owner's permission.
+2. FastAPI as a second stack.
+3. Semgrep next to our own source analysis, named in the brief and left out so far.
 4. Keep `MORNING_REPORT.md` current; every line in it must have been run.
+
+After each change: `cargo build -p pc-server`, `node scripts/e2e.mjs`, `node scripts/controls.mjs`, and
+`cargo test -p pc-sandbox --test docker -- --ignored --test-threads=4` when the sandbox changed.
 
 ## Rules that are easy to break
 - A finding is only closed by proof: `crates/pc-core/src/verdict.rs`. Checks report what they examined in `CheckResult.covered`.

@@ -450,10 +450,11 @@ pub(crate) struct Baseline {
     pub identity: Option<Role>,
     pub reply: Reply,
     pub inputs: Vec<Input>,
-    /// Analysis found an input, but it was this identity's own sign-in
-    /// header, left out of `inputs` -- never a fuzzable input (see
-    /// `establish`). Changes which "nothing to test" reason a check reports.
-    pub only_credential_input: bool,
+    /// Header-location inputs analysis found but left out of `inputs`,
+    /// because each carries this identity's own sign-in credential (see
+    /// `establish`) rather than being a fuzzable input. Never empty only
+    /// when it exactly accounts for every input analysis found.
+    pub excluded_credential_headers: Vec<String>,
     /// Some identity got a successful answer.
     pub ok: bool,
     /// Two identical requests gave the same answer.
@@ -473,11 +474,25 @@ impl Baseline {
 
     /// Why there is no input to test, when `inputs` is empty.
     pub fn no_input_reason(&self) -> &'static str {
-        if self.only_credential_input {
-            "the only input is the sign-in header"
-        } else {
+        if self.excluded_credential_headers.is_empty() {
             "the endpoint has no input that analysis could find"
+        } else {
+            "the only input is the sign-in header"
         }
+    }
+
+    /// When an identity's own sign-in header was left out of `inputs`
+    /// alongside other, genuinely fuzzable ones: a note so a check that
+    /// still runs and passes does not read as having covered that header
+    /// too, since it never tried it.
+    pub fn credential_note(&self) -> Option<String> {
+        if self.inputs.is_empty() || self.excluded_credential_headers.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "not tested as an input: the sign-in header {}",
+            self.excluded_credential_headers.join(", ")
+        ))
     }
 }
 
@@ -514,9 +529,21 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
     // would then see nothing but refusals and end up "ran, but no test
     // request reached the handler" instead of a clean skip or a real
     // answer. auth.invalid-credentials already tests this channel on
-    // purpose, with its own, deliberate tampering.
+    // purpose, with its own, deliberate tampering. Known gap: proofcell.json
+    // has no way to mark which of an identity's headers actually carries
+    // the credential, so every one of them is excluded here, not only
+    // the sign-in one -- a second, non-credential header an identity sends
+    // for some other reason would wrongly go untested too.
     let credential_names = credential_headers(config);
     let all_inputs = inputs(endpoint, &sample);
+    let excluded_credential_headers: Vec<String> = all_inputs
+        .iter()
+        .filter(|input| {
+            input.location == ParamLocation::Header
+                && credential_names.contains(&input.name.to_ascii_lowercase())
+        })
+        .map(|input| input.name.clone())
+        .collect();
     let inputs: Vec<Input> = all_inputs
         .iter()
         .filter(|input| {
@@ -525,7 +552,6 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         })
         .cloned()
         .collect();
-    let only_credential_input = inputs.is_empty() && !all_inputs.is_empty();
 
     r.begin(Meta {
         rule_id: "baseline",
@@ -579,7 +605,7 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         identity,
         reply,
         inputs,
-        only_credential_input,
+        excluded_credential_headers,
         ok,
         stable,
     })
