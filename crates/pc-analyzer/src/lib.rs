@@ -3,12 +3,14 @@
 
 mod aliases;
 mod analysis;
+mod bindings;
 mod config;
 mod deps;
 mod graph;
 mod hosts;
 mod interp;
 pub mod npm;
+mod outline;
 mod params;
 mod routes;
 mod select;
@@ -18,6 +20,8 @@ mod testing;
 #[cfg(test)]
 mod tests;
 mod usage;
+#[cfg(test)]
+mod usage_tests;
 
 pub use config::load_config;
 
@@ -50,8 +54,23 @@ pub fn trace(root: &Path, endpoint: &Endpoint) -> Result<DependencyGraph> {
     let analysis = Analysis::load(root)?;
     let route = analysis.route(&endpoint.id)?;
     let selection = Selection::new(root, &analysis, route)?;
-    let used = usage::usage(root, &analysis, route);
-    Ok(graph::build(&analysis, &selection, &route.endpoint, &used))
+    let coarse = usage::whole_files(root, &analysis, route);
+    let mut graph = graph::build(&analysis, &selection, &route.endpoint, &coarse);
+    let named = usage::usage(root, &analysis, route);
+    // Gave up, or nothing to tell apart: then the whole files are all that is known.
+    if coarse.unknown.is_some() || named.unknown.is_some() {
+        return Ok(graph);
+    }
+    let exact = graph::build(&analysis, &selection, &route.endpoint, &named);
+    // Same project and selection, so the same nodes in the same order.
+    for (node, exact) in graph.nodes.iter_mut().zip(exact.nodes) {
+        node.use_uncertain =
+            node.used_by_endpoint == Some(true) && exact.used_by_endpoint != Some(true);
+        if exact.used_by_endpoint == Some(true) {
+            node.used_by_endpoint = Some(true);
+        }
+    }
+    Ok(graph)
 }
 
 pub fn plan(root: &Path, endpoint: &Endpoint) -> Result<BuildPlan> {

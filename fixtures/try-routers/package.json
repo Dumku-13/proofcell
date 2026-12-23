@@ -1,0 +1,9 @@
+{
+  "name": "try-routers",
+  "private": true,
+  "version": "1.0.0",
+  "description": "INTENTIONALLY VULNERABLE in /api/v1 (a guard placed after one route). Proofcell try-app. Never deploy.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "express": "^5.1.0" }
+}

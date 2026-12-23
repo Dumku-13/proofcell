@@ -104,6 +104,58 @@ fn a_wrapped_handler_is_named_after_the_inner_function() {
     assert_eq!(handler("GET /c"), Some("requireRole"));
     assert_eq!(get(&found, "GET /d").middlewares, ["authWrapper"]);
     assert_eq!(params(get(&found, "GET /a")), [(ParamLocation::Query, "q")]);
+    // The location is that of the function the handler is named after, not of the wrapper.
+    for id in ["GET /a", "GET /b", "GET /d"] {
+        assert_eq!(written_at(get(&found, id)), Some(("search.js", 1)), "{id}");
+    }
+}
+
+fn written_at(endpoint: &Endpoint) -> Option<(&str, u32)> {
+    endpoint.handler_file.as_deref().zip(endpoint.handler_line)
+}
+
+#[test]
+fn a_handler_is_located_where_it_is_written() {
+    let found = endpoints_of(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","express-async-handler":"1"}}"#,
+        ),
+        (
+            "app.js",
+            r#"
+            const express = require('express');
+            const asyncHandler = require('express-async-handler');
+            const users = require('./users');
+            const app = express();
+            app.get('/inline', (req, res) => res.end());
+            app.get('/named', users.list);
+            app.get('/wrapped', asyncHandler(users.show));
+            app.get('/made', users.make('x'));
+            app.get('/static', express.static('public'));
+            app.get('/unknown', global.handlers[process.env.WHICH]);
+            app.listen(3000);
+            "#,
+        ),
+        (
+            "users.js",
+            "exports.list = (req, res) => res.end()
+             exports.show = async function show (req, res) { res.end() }
+
+             function make (kind) {
+               return (req, res) => res.send(kind)
+             }
+             exports.make = make",
+        ),
+    ]);
+    let at = |id| written_at(get(&found, id));
+    assert_eq!(at("GET /inline"), Some(("app.js", 6)));
+    assert_eq!(at("GET /named"), Some(("users.js", 1)));
+    assert_eq!(at("GET /wrapped"), Some(("users.js", 2)));
+    // The factory, where a reader starts.
+    assert_eq!(at("GET /made"), Some(("users.js", 4)));
+    assert_eq!(at("GET /static"), None);
+    assert_eq!(at("GET /unknown"), None);
 }
 
 #[test]
@@ -760,7 +812,8 @@ fn typescript_path_aliases_are_followed() {
     assert_eq!(plan.env["REDIS_URL"], "redis://redis:6379");
 }
 
-/// The labels of a graph's nodes the endpoint uses, and of those it only needs to start.
+/// The labels of a graph's nodes the endpoint certainly uses, and of those it may only
+/// need to start.
 fn split(dir: &Path, id: &str) -> (Vec<String>, Vec<String>) {
     let endpoints = list_endpoints(dir).unwrap();
     let graph = crate::trace(dir, get(&endpoints, id)).unwrap();
@@ -768,7 +821,8 @@ fn split(dir: &Path, id: &str) -> (Vec<String>, Vec<String>) {
         let mut labels: Vec<String> = graph
             .nodes
             .iter()
-            .filter(|n| n.kind != NodeKind::Endpoint && n.used_by_endpoint == Some(used))
+            .filter(|n| n.kind != NodeKind::Endpoint && n.used_by_endpoint.is_some())
+            .filter(|n| (n.used_by_endpoint == Some(true) && !n.use_uncertain) == used)
             .map(|n| n.label.clone())
             .collect();
         labels.sort();
@@ -838,9 +892,12 @@ fn an_endpoint_uses_what_its_handler_and_middleware_reach_and_no_more() {
             "models/index.ts",
             "import { Sequelize } from 'sequelize'
              import { product } from './product'
-             export const db = new Sequelize('sqlite::memory:')",
+             import { coupon } from './coupon'
+             export const db = new Sequelize('sqlite::memory:')
+             product(db)",
         ),
-        ("models/product.ts", "export const product = 1"),
+        ("models/product.ts", "export const product = (db) => db"),
+        ("models/coupon.ts", "export const coupon = 1"),
         (
             "routes/verify.ts",
             "import { log } from '../lib/log'
@@ -893,6 +950,8 @@ fn an_endpoint_uses_what_its_handler_and_middleware_reach_and_no_more() {
         "routes/login.ts",
         "lib/sign.ts",
         "lib/roles.ts",
+        // Imported by a file that is used, but nothing names it.
+        "models/coupon.ts",
         "services/report.ts",
         "pdfkit",
         "JWT_SECRET",

@@ -1,0 +1,9 @@
+{
+  "entry": "server.js",
+  "port": 3000,
+  "identities": [{ "role": "anonymous" }],
+  "samples": {
+    "GET /v1/lookup": { "query": { "host": "example.com" } },
+    "GET /v2/lookup": { "query": { "host": "example.com" } }
+  }
+}

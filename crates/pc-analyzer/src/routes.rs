@@ -329,6 +329,19 @@ impl<'a> Walk<'_, 'a> {
                 .filter(|p| p.location != ParamLocation::Path),
         );
 
+        // Where the function the handler is named after is written. Wrappers come first.
+        let funcs = handler.funcs();
+        let around = handler
+            .source
+            .map_or(0, |(file, node)| self.interp.wrappers_around(file, node));
+        let location = funcs
+            .get(around.min(funcs.len().saturating_sub(1)))
+            .map(|func| {
+                let written = &self.interp.files[func.file];
+                (written.path.clone(), written.line(with_factory(func.node)))
+            });
+        let (handler_file, handler_line) = location.unzip();
+
         self.index.insert(endpoint_id.clone(), self.routes.len());
         self.routes.push(Route {
             endpoint: Endpoint {
@@ -338,8 +351,8 @@ impl<'a> Walk<'_, 'a> {
                 file: path_file,
                 line,
                 handler: handler.name.as_deref().map(str::to_owned),
-                handler_file: None,
-                handler_line: None,
+                handler_file,
+                handler_line,
                 middlewares: middlewares
                     .iter()
                     .map(|m| m.name.as_deref().unwrap_or("inline").to_owned())

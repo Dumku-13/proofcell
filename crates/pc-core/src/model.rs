@@ -112,6 +112,11 @@ pub struct GraphNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub used_by_endpoint: Option<bool>,
+    /// Counted as used only because it is loaded by a file the endpoint uses: no use of it by
+    /// name was found. Such a use can be missed, so its findings are shown, marked as unsure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub use_uncertain: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -1,0 +1,15 @@
+{
+  "entry": "server.js",
+  "port": 3000,
+  "identities": [
+    { "role": "anonymous" },
+    { "role": "user", "headers": { "x-api-key": "key-alice" } },
+    { "role": "admin", "headers": { "x-api-key": "key-root" } }
+  ],
+  "access": {
+    "GET /api/v1/admin/reports": "admin",
+    "GET /api/v1/admin/users": "admin",
+    "GET /api/v2/admin/reports": "admin",
+    "GET /api/v2/admin/users": "admin"
+  }
+}

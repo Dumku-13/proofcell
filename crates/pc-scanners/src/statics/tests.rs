@@ -720,3 +720,32 @@ fn differently_named_secrets_in_one_file_are_fixed_one_by_one() {
         "the password stays open, the token is gone, the secret is new"
     );
 }
+
+#[test]
+fn a_helper_declared_beside_the_routes_is_followed() {
+    let app = |helper: &str, sql: &str, args: &str| {
+        let source = format!(
+            r#"const app = require("express")();
+async function main() {{
+  const db = await open();
+  {helper}
+  app.get("/s", (req, res) => {{
+    const q = String(req.query.q ?? "");
+    res.json(rows({sql}, {args}));
+  }});
+}}
+main();
+"#
+        );
+        let found = scan(&[("app.js", &source)]);
+        found.into_iter().map(|f| f.rule_id).collect::<Vec<_>>()
+    };
+    let declared = "function rows(sql, params) { return db.prepare(sql).all(params); }";
+    let arrow = "const rows = (sql, params) => db.prepare(sql).all(params);";
+    for helper in [declared, arrow] {
+        let built = app(helper, "`SELECT 1 FROM t WHERE a = '${q}'`", "[]");
+        assert_eq!(built, ["static.sqli"], "{helper}");
+        let bound = app(helper, "'SELECT 1 FROM t WHERE a = ?'", "[q]");
+        assert!(bound.is_empty(), "{helper}: {bound:?}");
+    }
+}
