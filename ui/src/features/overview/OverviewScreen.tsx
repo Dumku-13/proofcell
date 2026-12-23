@@ -195,13 +195,15 @@ function Problem({ finding, project }: { finding: Finding; project: string | und
           <span className="min-w-0 text-sm [overflow-wrap:anywhere]">
             <Prose text={finding.title} />
           </span>
-          <span className="ml-auto shrink-0">
+        </span>
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">
+            {finding.endpoint_id ?? (finding.file ? `${finding.file}:${finding.line ?? 1}` : finding.rule_id)}
+            {project && <span className="font-sans">{` in ${project}`}</span>}
+          </span>
+          <span className="shrink-0">
             <FoundBy source={finding.source} />
           </span>
-        </span>
-        <span className="block font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">
-          {finding.endpoint_id ?? (finding.file ? `${finding.file}:${finding.line ?? 1}` : finding.rule_id)}
-          {project && <span className="font-sans">{` in ${project}`}</span>}
         </span>
       </Link>
     </li>

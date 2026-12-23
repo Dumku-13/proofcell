@@ -158,6 +158,9 @@ function NamedPlate({ projectId, projectName, plate }: Props) {
 }
 
 /** Rows of wells in columns, with one readout for whatever is pointed at. */
+/** A group this large would be a tall sliver in one column. */
+const WIDE = 20;
+
 function BarePlate({ projectId, projectName, plate }: Props) {
   const [read, setRead] = useState<Well | null>(null);
   // The row labels share one column, as wide as the longest segment.
@@ -176,7 +179,7 @@ function BarePlate({ projectId, projectName, plate }: Props) {
           <div
             key={row.segment}
             data-row
-            className="grid break-inside-avoid gap-x-3 py-0.5 font-mono text-xs"
+            className={cx("grid break-inside-avoid gap-x-3 py-0.5 font-mono text-xs", row.wells.length > WIDE && "[column-span:all]")}
             style={{ gridTemplateColumns: `${label} minmax(0,1fr)` }}
           >
             <span className="truncate pt-1.5 text-ink-2" title={row.segment}>

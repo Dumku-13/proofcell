@@ -17,8 +17,13 @@ export function FileBrowser({ projectId }: { projectId: string }) {
   const open = (path: string) => void navigate({ search: { tab: "files", file: path }, replace: true });
 
   return (
-    <div className="grid lg:grid-cols-[17rem_minmax(0,1fr)]">
-      <Panel title="Files" className="border-line max-lg:border-b lg:border-r" bodyClass="max-h-[16rem] overflow-auto lg:max-h-[68dvh]">
+    // Both panes take what the header and tabs leave, and scroll on their own.
+    <div className="grid lg:min-h-[26rem] lg:flex-1 lg:grid-cols-[17rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+      <Panel
+        title="Files"
+        className="border-line max-lg:border-b lg:flex lg:min-h-0 lg:flex-col lg:border-r"
+        bodyClass="max-h-[16rem] overflow-auto lg:max-h-none lg:flex-1"
+      >
         {tree.isPending ? (
           <Loading rows={8} label="Loading file tree" />
         ) : tree.isError ? (
@@ -33,9 +38,17 @@ export function FileBrowser({ projectId }: { projectId: string }) {
           </ul>
         )}
       </Panel>
-      <Panel title={file ? <span className="font-mono text-sm font-medium [overflow-wrap:anywhere]">{file}</span> : "Source"}>
+      <Panel
+        title={file ? <span className="font-mono text-sm font-medium [overflow-wrap:anywhere]">{file}</span> : "Source"}
+        className="lg:flex lg:min-h-0 lg:flex-col"
+        bodyClass="lg:flex lg:flex-1 lg:flex-col"
+      >
         {file ? (
-          <FileView projectId={projectId} path={file} line={line} />
+          <div className="relative h-[68dvh] lg:h-auto lg:min-h-0 lg:flex-1">
+            <div className="absolute inset-0">
+              <FileView projectId={projectId} path={file} line={line} height="100%" />
+            </div>
+          </div>
         ) : (
           <Empty title="Select a file to read it">This is Proofcell's copy of your code.</Empty>
         )}

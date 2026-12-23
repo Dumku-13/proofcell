@@ -46,8 +46,8 @@ function Editor({ projectId, text, saved }: { projectId: string; text: string | 
   };
 
   return (
-    <div className="grid lg:grid-cols-[minmax(0,1fr)_21rem]">
-      <section aria-label="proofcell.json" className="min-w-0 border-line lg:border-r">
+    <div className="grid lg:min-h-[26rem] lg:flex-1 lg:grid-cols-[minmax(0,1fr)_21rem] lg:grid-rows-[minmax(0,1fr)]">
+      <section aria-label="proofcell.json" className="min-w-0 border-line lg:flex lg:min-h-0 lg:flex-col lg:border-r">
         <div className="border-b border-line px-4 py-2 text-sm">
           <p className="font-medium">
             {saved
@@ -130,7 +130,7 @@ function Editor({ projectId, text, saved }: { projectId: string; text: string | 
 function AsRead({ projectId }: { projectId: string }) {
   const config = useQuery(configQuery(projectId));
   return (
-    <Panel title="As Proofcell reads it" className="border-line max-lg:border-t">
+    <Panel title="As Proofcell reads it" className="border-line max-lg:border-t lg:min-h-0 lg:overflow-auto">
       {config.isPending ? (
         <Loading rows={5} />
       ) : config.isError ? (

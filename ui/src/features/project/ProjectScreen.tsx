@@ -38,6 +38,7 @@ export function ProjectScreen() {
     );
   }
 
+  const fills = tab === "settings" || tab === "files";
   return (
     <Screen
       title={project.data.name}
@@ -53,6 +54,8 @@ export function ProjectScreen() {
           <DeleteProject id={projectId} name={project.data.name} />
         </>
       }
+      // The editor and the file panes fill what the header and tabs leave.
+      bodyClass={fills ? "lg:flex lg:flex-col lg:overflow-auto" : "lg:overflow-auto"}
     >
       {project.data.notes.length > 0 && (
         <ul aria-label="Import notes" className="list-disc border-b border-line bg-surface py-2 pr-4 pl-9 text-sm text-ink-2">
@@ -78,7 +81,7 @@ export function ProjectScreen() {
           ]}
         />
       </div>
-      <TabPanel id="project" tab={tab}>
+      <TabPanel id="project" tab={tab} className={fills ? "lg:flex lg:flex-1 lg:flex-col" : ""}>
         {tab === "endpoints" && <EndpointList projectId={projectId} />}
         {tab === "files" && <FileBrowser projectId={projectId} />}
         {tab === "scan" && <ScanTab projectId={projectId} />}

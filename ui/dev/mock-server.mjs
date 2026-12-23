@@ -763,7 +763,8 @@ async function simulate(run, project, endpoint) {
         // Sends nothing: it judges every response, log line and callback of the run.
         verdict("canary.leak", "Planted secrets", "passed");
       }
-      for (const p of failed) check(p.rule, p.title, suite, "failed", sent[p.rule]);
+      // A check is named after what it tries, not after what it found.
+      for (const p of failed) check(p.rule, CHECK_TITLES[p.rule], suite, "failed", sent[p.rule]);
     }
     if (suites.includes("static")) {
       const before = run.findings.length;
@@ -800,6 +801,17 @@ async function simulate(run, project, endpoint) {
     setStatus(run, error.message === "cancelled" ? "cancelled" : "failed");
   }
 }
+
+const CHECK_TITLES = {
+  "sqli.error-based": "SQL injection (database errors)",
+  "validation.stack-trace": "Error details in responses",
+  "xss.reflected": "Reflected cross-site scripting",
+  "path.traversal": "Path traversal",
+  "cmdi.marker": "Command injection",
+  "authz.idor": "Another user's resource",
+  "authz.role-bypass": "Role restriction",
+  "canary.leak": "Planted secrets",
+};
 
 /** The sandbox stays: no "destroyed" is ever reported for it. */
 function leave(run) {
