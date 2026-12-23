@@ -5,8 +5,10 @@
 
 use super::injection::probe;
 use super::request::Baseline;
+use super::response::markers;
 use super::runner::{Channel, Draft, Meta, Runner, Stop};
 use pc_core::{Confidence, Severity, Suite};
+use std::time::Duration;
 use uuid::Uuid;
 
 const fn meta(rule_id: &'static str, title: &'static str) -> Meta {
@@ -20,25 +22,40 @@ const fn meta(rule_id: &'static str, title: &'static str) -> Meta {
 const COMMAND: Meta = meta("cmdi.marker", "Command injection");
 const PATH: Meta = meta("path.traversal", "Path traversal");
 const XSS: Meta = meta("xss.reflected", "Reflected cross-site scripting");
+const SSRF: Meta = meta("ssrf.callback", "Server-side request forgery");
+const REDIRECT: Meta = meta("redirect.open", "Open redirect");
 
 pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
-    for (meta, able) in [
-        (COMMAND, true),
-        (PATH, !r.file_canaries().is_empty()),
-        (XSS, true),
+    let has_callback = r.ctx.target.callback_url().is_some();
+    for (meta, able, why_not) in [
+        (COMMAND, true, ""),
+        (
+            PATH,
+            !r.file_canaries().is_empty(),
+            "the sandbox planted no file canary to read back",
+        ),
+        (XSS, true, ""),
+        (
+            SSRF,
+            has_callback,
+            "the sandbox has no callback listener for this target",
+        ),
+        (REDIRECT, true, ""),
     ] {
         r.begin(meta);
         let result = if base.inputs.is_empty() {
             r.inconclusive("the endpoint has no input that analysis could find");
             Ok(())
         } else if !able {
-            r.inconclusive("the sandbox planted no file canary to read back");
+            r.inconclusive(why_not);
             Ok(())
         } else {
             match meta.rule_id {
                 "cmdi.marker" => command_injection(r, base).await,
                 "path.traversal" => path_traversal(r, base).await,
-                _ => reflected_xss(r, base).await,
+                "xss.reflected" => reflected_xss(r, base).await,
+                "ssrf.callback" => ssrf(r, base).await,
+                _ => open_redirect(r, base).await,
             }
         };
         r.finish(result)?;
@@ -221,6 +238,126 @@ async fn reflected_xss(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
             highlights: vec![payload],
         });
         return Ok(());
+    }
+    Ok(())
+}
+
+/// A token-bearing callback URL only this sandbox's listener answers to; a
+/// request the application itself makes there, and only there, proves it
+/// followed an attacker-chosen destination server-side.
+async fn ssrf(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
+    let Some(base_url) = r.ctx.target.callback_url() else {
+        r.inconclusive("the sandbox has no callback listener for this target");
+        return Ok(());
+    };
+    let probe_token = token();
+    let payloads = [
+        format!("{base_url}/{probe_token}"),
+        format!("{base_url}/{probe_token}/"),
+    ];
+    for input in &base.inputs {
+        for payload in &payloads {
+            let mut reply = probe(r, base, base.spec.with(input, payload.clone())).await?;
+            let seen = r
+                .await_callback(&mut reply, &probe_token, Duration::from_secs(3))
+                .await;
+            if !seen {
+                continue;
+            }
+            // Repeat before believing it: a stray callback must not be a coincidence.
+            let again_token = token();
+            let again_payload = format!("{base_url}/{again_token}");
+            let mut again = probe(r, base, base.spec.with(input, again_payload)).await?;
+            let seen_again = r
+                .await_callback(&mut again, &again_token, Duration::from_secs(3))
+                .await;
+            if !seen_again {
+                continue;
+            }
+            r.report(Draft {
+                rule_id: SSRF.rule_id,
+                title: format!(
+                    "Server-side request forgery in {} parameter `{}`",
+                    input.place(),
+                    input.name
+                ),
+                severity: Severity::High,
+                confidence: Confidence::High,
+                cwe: "CWE-918",
+                param: Some(input.name.clone()),
+                key: vec!["ssrf".into(), input.key()],
+                description: format!(
+                    "The `{}` value chooses where the server sends a request: a URL pointing at the sandbox's own callback listener made the application call it, twice, with a fresh token each time.",
+                    input.name
+                ),
+                recommendation: "Allow only known hosts and protocols for outgoing requests, resolved and checked against the allow-list after following redirects, not just the string the caller sent.".into(),
+                request: reply.request.clone(),
+                response: reply.response.clone(),
+                note: Some("the application called the callback listener, repeated with a fresh token".into()),
+                highlights: Vec::new(),
+            });
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// A `Location` pointing at a host nobody could have meant to send the
+/// caller to, because this scan invented it on the spot.
+fn redirects_to_our_host(location: &str) -> bool {
+    let trimmed = location.trim();
+    [
+        format!("http://{}", markers::REDIRECT_HOST),
+        format!("https://{}", markers::REDIRECT_HOST),
+        format!("//{}", markers::REDIRECT_HOST),
+    ]
+    .iter()
+    .any(|prefix| trimmed.starts_with(prefix.as_str()))
+}
+
+async fn open_redirect(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
+    let payloads = [
+        format!("http://{}/x", markers::REDIRECT_HOST),
+        format!("//{}/x", markers::REDIRECT_HOST),
+        format!("https://{}/x", markers::REDIRECT_HOST),
+    ];
+    for input in &base.inputs {
+        for payload in &payloads {
+            let reply = probe(r, base, base.spec.with(input, payload.clone())).await?;
+            let location = reply.header("location").unwrap_or_default();
+            if !matches!(reply.status(), 301 | 302 | 303 | 307 | 308)
+                || !redirects_to_our_host(location)
+            {
+                continue;
+            }
+            let location = location.to_owned();
+            let again = probe(r, base, base.spec.with(input, payload.clone())).await?;
+            let again_location = again.header("location").unwrap_or_default();
+            if !matches!(again.status(), 301 | 302 | 303 | 307 | 308)
+                || !redirects_to_our_host(again_location)
+            {
+                continue;
+            }
+            r.report(Draft {
+                rule_id: REDIRECT.rule_id,
+                title: format!("Open redirect in {} parameter `{}`", input.place(), input.name),
+                severity: Severity::Medium,
+                confidence: Confidence::High,
+                cwe: "CWE-601",
+                param: Some(input.name.clone()),
+                key: vec!["redirect".into(), input.key()],
+                description: format!(
+                    "The `{}` value decides where the browser is sent next: a value naming a host this scan invented came back as the redirect target, twice.",
+                    input.name
+                ),
+                recommendation: "Redirect only to local paths or to hosts on an allow-list, never to a caller-supplied absolute URL.".into(),
+                request: reply.request.clone(),
+                response: reply.response.clone(),
+                note: Some(format!("Location: {location}, repeated")),
+                highlights: vec![location],
+            });
+            return Ok(());
+        }
     }
     Ok(())
 }

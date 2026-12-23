@@ -57,6 +57,16 @@
       "body": {
         "host": "localhost"
       }
+    },
+    "GET /tools/fetch": {
+      "query": {
+        "url": "http://127.0.0.1:3000/debug"
+      }
+    },
+    "GET /tools/go": {
+      "query": {
+        "to": "/"
+      }
     }
   }
 }
