@@ -4,7 +4,7 @@ import { matchesExchange } from "../features/run/exchangeFilter";
 import { countOutcomes, sortChecks } from "./checks";
 import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
-import { bigFolders, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup } from "./graph";
+import { MAP_MARGIN, MIN_ZOOM, bigFolders, shortPath, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup } from "./graph";
 import { matrixVerdict, toGrid } from "./matrix";
 import { phases } from "./phases";
 import { proofNeedles, segments } from "./proof";
@@ -198,6 +198,45 @@ describe("phases", () => {
 
   it("is all pending before the first status", () => {
     expect(phases([], 0).every((p) => p.state === "pending")).toBe(true);
+  });
+});
+
+describe("folders read at run time", () => {
+  const read = (label: string) => ({ id: `file:${label}`, kind: "file" as const, label, status: "real" as const, file: null, note: null });
+  const graph = (labels: string[]) => ({ nodes: labels.map(read), edges: [] });
+  const many = Array.from({ length: 7 }, (_, i) => `web/src/app/p${i}`);
+
+  it("leaves a handful as they are", () => {
+    expect(bigFolders(graph(many))).toEqual([]);
+  });
+
+  it("puts those under one top folder in a box named after what they share", () => {
+    const folders = bigFolders(graph([...many, "web/src/assets", "data/a", "data/b", "config"]));
+    expect(folders.map((f) => [f.label, f.members.length, f.of])).toEqual([
+      ["web/src/", 8, "folder"],
+      ["data/", 2, "folder"],
+    ]);
+  });
+
+  it("does not take a missing or a stand-in file for a folder", () => {
+    const nodes = [...many, "a/b", "a/c"].map((label) => ({ ...read(label), status: "mocked" as const }));
+    expect(bigFolders({ nodes, edges: [] })).toEqual([]);
+  });
+});
+
+describe("a path cut to fit", () => {
+  it("keeps the last part and drops from the middle", () => {
+    expect(shortPath("server.js", 18)).toBe("server.js");
+    expect(shortPath("frontend/src/app/about", 18)).toBe("frontend/…/about");
+    expect(shortPath("frontend/src/app/", 16)).toBe("frontend/…/app/");
+    expect(shortPath("GET /rest/products/search", 18)).toBe("GET /rest/…/search");
+  });
+
+  it("keeps the end of a last part that is too long by itself", () => {
+    const cut = shortPath("frontend/src/app/challenge-solved-notification", 18);
+    expect(cut).toHaveLength(18);
+    expect(cut.endsWith("notification")).toBe(true);
+    expect(shortPath("@ai-sdk/openai-compatible", 18)).toBe("…openai-compatible");
   });
 });
 
@@ -405,7 +444,8 @@ describe("dependency map", () => {
       ],
     };
     const drawing = fitLayout(graph, 855);
-    expect(drawing.width).toBeLessThanOrEqual(800);
+    // Fits the panel without shrinking further than still reads.
+    expect(drawing.width * MIN_ZOOM).toBeLessThanOrEqual(855 - 2 * MAP_MARGIN);
     expect(drawing.height).toBeLessThanOrEqual(Math.ceil(61 / 4 + 3) * 80);
     for (const { points } of drawing.edges) {
       for (let i = 1; i < points.length; i += 1) {
@@ -416,6 +456,17 @@ describe("dependency map", () => {
         expect(behind).toEqual([]);
       }
     }
+  });
+
+  it("draws a level too wide for any tree as a grid that fits", () => {
+    const ids = Array.from({ length: 16 }, (_, i) => `n${i}`);
+    // Every other one leads on, so none of those can be moved down a row.
+    const graph = {
+      nodes: [{ ...node("root", { file: null }), kind: "endpoint" as const }, ...ids.map((id) => node(id)), ...ids.slice(0, 7).map((id) => node(`${id}-child`))],
+      edges: [...ids.map((id) => edge("root", id)), ...ids.slice(0, 7).map((id) => edge(id, `${id}-child`))],
+    };
+    const drawing = fitLayout(graph, 790);
+    expect(drawing.width * MIN_ZOOM).toBeLessThanOrEqual(790 - 2 * MAP_MARGIN);
   });
 
   it("opens a drawing that does not fit at its top", () => {

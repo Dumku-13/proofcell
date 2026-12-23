@@ -242,7 +242,38 @@ function graph(endpoint) {
     add(from, "imports", node("f:lib/audit.js", "file", "lib/audit.js", "real", "lib/audit.js", "Loaded by the handler's file; no use of it was found."));
     Object.assign(nodes[nodes.length - 1], { use_uncertain: true });
   }
+  if (db.map === "wide") return wideGraph(endpoint);
   return db.map === "large" ? largeGraph(endpoint) : { nodes, edges };
+}
+
+/** As a real app can have before its handler: more than a header has room for. */
+const MANY_MIDDLEWARES = ["compression", "cors", "helmet.noSniff", "helmet.frameguard", ...Array.from({ length: 14 }, (_, i) => `check.step${i + 1}`)];
+
+/**
+ * The shape OWASP Juice Shop has: the code reads folder upon folder at run time, and the
+ * server sends each as a file node with no path of its own.
+ */
+function wideGraph(endpoint) {
+  const nodes = [{ id: "endpoint", kind: "endpoint", label: endpoint.id, status: "real", file: endpoint.file, note: null }];
+  const edges = [];
+  const add = (from, edge, kind, label, { status = "real", file = kind === "file" ? label : null, note = null } = {}) => {
+    const id = `${kind}:${label}`;
+    nodes.push({ id, kind, label, status, file, note });
+    edges.push({ from, to: id, kind: edge });
+    return id;
+  };
+  const server = add("endpoint", "handles", "file", "server.js");
+  const read = (label) => add("endpoint", "reads", "file", label, { file: null, note: "2 file(s) the code reads at run time" });
+  for (const name of ["app", "app/about", "app/challenge-solved-notification", "app/score-board/components/filter-settings"]) read(`frontend/src/${name}`);
+  for (let i = 1; i <= 77; i += 1) read(`frontend/src/app/part-${String(i).padStart(2, "0")}`);
+  for (const name of ["i18n", "public/images/products", "public/videos"]) read(`frontend/src/assets/${name}`);
+  for (const name of [".well-known", ".well-known/csaf", "data/static", "data/static/i18n", "ftp", "ftp/quarantine", "test/files", "test/smoke"]) read(name);
+  for (const name of ["config", "encryptionkeys", "uploads/complaints", "views"]) read(name);
+  for (const name of ["routes/search.js", "routes/verify.js", "routes/vulnCodeSnippetFixes.js"]) add(server, "imports", "file", name);
+  for (const name of ["compression", "cors", "express", "helmet", "i18n", "morgan", "@ai-sdk/openai-compatible"]) add(server, "imports", "package", name);
+  for (const folder of ["lib", "models"]) for (let i = 1; i <= 12; i += 1) add(server, "imports", "file", `${folder}/m${i}.js`);
+  add(server, "reads", "env", "NODE_ENV", { status: "mocked" });
+  return { nodes, edges };
 }
 
 /**
@@ -531,7 +562,7 @@ function openFindings() {
 }
 // The scenario `endpoints` pads the list, to see a large project.
 const endpointList = () =>
-  ENDPOINTS.concat(
+  ENDPOINTS.map((e) => (db.map === "wide" && e.id === "GET /users/search" ? { ...e, middlewares: MANY_MIDDLEWARES } : e)).concat(
     Array.from({ length: Math.max(0, db.endpoints - ENDPOINTS.length) }, (_, i) => {
       const path = `/api/group${String(i % 14)}/item${String(i)}`;
       return { id: `GET ${path}`, method: "GET", path, file: "routes/many.js", line: i + 1, handler: null, handler_file: null, handler_line: null, middlewares: [], params: [] };

@@ -149,3 +149,37 @@ test("on a phone the test comes first, and the source stays closed until asked f
   await expectNoViolations(page);
   expect(await smallTargets(page)).toEqual([]);
 });
+
+test("run-time folders by the dozen are a few boxes, with the two top levels in view", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "wide");
+  const frontend = node(page, "folders:frontend/src");
+  await expect(frontend).toContainText("frontend/src/");
+  await expect(frontend).toContainText("84 folders read");
+  await expect(node(page, "file:frontend/src/app/about")).toHaveCount(0);
+
+  // Endpoint, what it uses, and what that uses: all of it without panning.
+  for (const id of ["endpoint", "file:server.js", "folders:frontend/src", "file:views", "folder:lib", "package:@ai-sdk/openai-compatible", "env:NODE_ENV"]) {
+    await expect(node(page, id), id).toBeInViewport({ ratio: 1 });
+  }
+
+  // The end of a long name shows, and the whole of it on hover.
+  const long = node(page, "file:routes/vulnCodeSnippetFixes.js");
+  await expect(long).toContainText("Fixes.js");
+  await expect(long.getByTitle("routes/vulnCodeSnippetFixes.js")).toBeVisible();
+
+  const more = page.getByRole("button", { name: "15 more" });
+  await expect(page.getByText("check.step14")).toHaveCount(0);
+  await more.click();
+  await expect(page.getByText("check.step14")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("button", { name: "Show fewer" }).click();
+
+  await expectNoViolations(page);
+  expect(await smallTargets(page)).toEqual([]);
+
+  await frontend.click();
+  await expect(node(page, "file:frontend/src/app/about")).toHaveCount(1);
+  await page.getByRole("button", { name: "Close frontend/src/" }).click();
+  await expect(frontend).toHaveCount(1);
+});
