@@ -63,10 +63,10 @@ export function Checks({ checks }: { checks: CheckResult[] }) {
                   <td>
                     <span className="block"><Prose text={check.title} /></span>
                     <span className="block font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">{check.rule_id}</span>
-                    {check.note && <span className="mt-0.5 block text-sm text-ink-2 [overflow-wrap:anywhere]"><Prose text={check.note} /></span>}
+                    <CheckNote check={check} />
                   </td>
                   <td className="hidden whitespace-nowrap text-ink-2 md:table-cell">{suiteLabel(check.suite)}</td>
-                  <td className="hidden text-right tabular-nums sm:table-cell">{check.requests}</td>
+                  <td className="hidden text-right tabular-nums sm:table-cell">{check.requests || "-"}</td>
                 </tr>
               ))}
             </tbody>
@@ -74,5 +74,16 @@ export function Checks({ checks }: { checks: CheckResult[] }) {
         </div>
       </Panel>
     </div>
+  );
+}
+
+function CheckNote({ check }: { check: CheckResult }) {
+  // A pass without a request of its own judged the traffic of other checks.
+  const note = check.note ?? (check.outcome === "passed" && !check.requests ? "Covered by another check." : null);
+  if (!note) return null;
+  return (
+    <span className="mt-0.5 block text-sm text-ink-2 [overflow-wrap:anywhere]">
+      <Prose text={note} />
+    </span>
   );
 }

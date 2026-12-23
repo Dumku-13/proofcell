@@ -324,3 +324,25 @@
 .code-gutter-mark {
   border-left: 3px solid var(--color-edge);
 }
+
+/* A standalone link or link button: at least 24 px to hit. */
+.link.link-target {
+  display: inline-block;
+  min-height: 1.5rem;
+  padding-block: 0.25rem;
+  line-height: 1rem;
+}
+
+/* Tab strips scroll without a scrollbar; a fade shows there is more. */
+.tabstrip {
+  scrollbar-width: none;
+}
+.tabstrip[data-more="right"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+}
+.tabstrip[data-more="left"] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 2.5rem), transparent);
+}
+.tabstrip[data-more="both"] {
+  mask-image: linear-gradient(to right, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent);
+}

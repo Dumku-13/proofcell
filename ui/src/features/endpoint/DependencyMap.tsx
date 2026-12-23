@@ -12,7 +12,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { DependencyGraph, GraphNode, NodeStatus } from "../../api/types";
 import { cx, NODE_STATUS, NodeStatusTag, Prose } from "../../components/ui";
 import { byStatus, layoutGraph, NODE_HEIGHT, NODE_WIDTH, PER_ROW, perRowFor, type Point } from "../../lib/graph";
@@ -53,6 +53,9 @@ function RoutedEdge({ id, data, markerEnd }: EdgeProps<Edge<{ points: Point[] },
   return <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} />;
 }
 
+/** Room around the drawing, so no box sits against the panel edge. */
+const FIT = { padding: "40px", minZoom: 0.7, maxZoom: 1 } as const;
+
 const nodeTypes = { dependency: DependencyNode };
 const edgeTypes = { routed: RoutedEdge };
 
@@ -66,9 +69,14 @@ export function DependencyMap({
   onSelect: (node: GraphNode) => void;
 }) {
   const [perRow, setPerRow] = useState(PER_ROW);
+  const refit = useRef<() => void>(undefined);
   const measure = useCallback((box: HTMLDivElement | null) => {
     if (!box) return;
-    const observer = new ResizeObserver(() => setPerRow(perRowFor(box.clientWidth)));
+    const observer = new ResizeObserver(() => {
+      setPerRow(perRowFor(box.clientWidth));
+      // After the canvas has taken the new size (a scrollbar appearing is enough to change it).
+      requestAnimationFrame(() => refit.current?.());
+    });
     observer.observe(box);
     return () => observer.disconnect();
   }, []);
@@ -99,7 +107,7 @@ export function DependencyMap({
   return (
     <>
       {wide && (
-      <div ref={measure} className="border-b border-line" style={{ height: Math.min(Math.max(height + 48, 240), 640) }}>
+      <div ref={measure} className="border-b border-line" style={{ height: Math.min(Math.max(height + 80, 240), 680) }}>
         <ReactFlow
           key={`${perRow}:${graph.nodes.map((n) => n.id).join("|")}`}
           nodes={flowNodes}
@@ -108,7 +116,10 @@ export function DependencyMap({
           edgeTypes={edgeTypes}
           onNodeClick={(_, node) => onSelect(node.data.node)}
           fitView
-          fitViewOptions={{ padding: "20px", minZoom: 0.85, maxZoom: 1 }}
+          fitViewOptions={FIT}
+          onInit={(instance) => {
+            refit.current = () => void instance.fitView(FIT);
+          }}
           minZoom={0.3}
           nodesDraggable={false}
           nodesConnectable={false}
@@ -160,7 +171,7 @@ export function DependencyTable({
           {rows.map((node) => (
             <tr key={node.id} className={cx(selected === node.id && "bg-raised")}>
               <td>
-                <button type="button" className="link cursor-pointer text-left font-mono text-xs [overflow-wrap:anywhere]" onClick={() => onSelect(node)}>
+                <button type="button" className="link link-target cursor-pointer text-left font-mono text-xs [overflow-wrap:anywhere]" onClick={() => onSelect(node)}>
                   {node.label}
                 </button>
                 <span className="block text-xs text-ink-3">{KIND[node.kind]}</span>
