@@ -54,7 +54,7 @@ export function FileView({
   projectId: string;
   path: string;
   line?: number | undefined;
-  marks?: { line: number; note: string }[];
+  marks?: { line: number }[];
   height?: string;
 }) {
   const file = useQuery(fileQuery(projectId, path));
