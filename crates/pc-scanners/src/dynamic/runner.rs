@@ -16,6 +16,16 @@ const MAX_PER_CHECK: u32 = 80;
 const MAX_TOTAL: u32 = 700;
 const EVIDENCE_BODY: usize = 16 * 1024;
 
+/// Every check note is written lower-case, mid-sentence style, at its call
+/// site; this is the one place that capitalizes it for display.
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Stop {
     /// The guard said no. Nothing else may be sent.
@@ -338,7 +348,7 @@ impl<'a> Runner<'a> {
             suite: meta.suite,
             outcome,
             requests,
-            note,
+            note: note.map(|n| capitalize_first(&n)),
             covered,
         };
         self.emit(EventKind::Check, json!(check));

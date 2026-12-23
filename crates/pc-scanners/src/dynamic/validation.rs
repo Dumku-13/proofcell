@@ -28,7 +28,7 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
     for meta in [STACK_TRACE, MISSING_FIELD, MALFORMED_BODY, PROTO_POLLUTION] {
         let needs_input = meta.rule_id != "validation.malformed-body";
         if needs_input && base.inputs.is_empty() {
-            r.skip(meta, "the endpoint has no input that analysis could find");
+            r.skip(meta, base.no_input_reason());
             continue;
         }
         let needs_body = matches!(

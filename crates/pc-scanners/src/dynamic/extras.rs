@@ -45,7 +45,7 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
         (HEADER, true, ""),
     ] {
         if base.inputs.is_empty() {
-            r.skip(meta, "the endpoint has no input that analysis could find");
+            r.skip(meta, base.no_input_reason());
             continue;
         }
         if !able {
