@@ -749,3 +749,36 @@ main();
         assert!(bound.is_empty(), "{helper}: {bound:?}");
     }
 }
+
+#[test]
+fn a_shared_helper_blames_only_the_routes_that_misuse_it() {
+    let source = r#"const app = require("express")();
+function rows(sql, params) {
+  return db.prepare(sql).all(params);
+}
+app.get("/v1/a", (req, res) => {
+  res.json(rows(`SELECT 1 FROM t WHERE a = '${req.query.q}'`, []));
+});
+app.get("/v1/b", (req, res) => {
+  res.json(rows(`SELECT 2 FROM t WHERE a = '${req.query.q}'`, []));
+});
+app.get("/v2/a", (req, res) => {
+  res.json(rows("SELECT 1 FROM t WHERE a = ?", [req.query.q]));
+});
+"#;
+    let found = scan(&[("app.js", source)]);
+    let mut routes: Vec<_> = found
+        .iter()
+        .map(|f| {
+            (
+                f.rule_id.as_str(),
+                f.endpoint_id.as_deref().unwrap(),
+                f.line,
+            )
+        })
+        .collect();
+    routes.sort();
+    let at = |route| ("static.sqli", route, Some(3));
+    assert_eq!(routes, [at("GET /v1/a"), at("GET /v1/b")]);
+    assert_ne!(found[0].fingerprint, found[1].fingerprint);
+}

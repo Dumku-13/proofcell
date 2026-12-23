@@ -18,6 +18,8 @@ The lead edits this file. Workers take the first open task in their list and log
    failures and make each say what happened and what to do.
 7. **Start-up under load:** `controls.mjs` failed once while a release build ran (runs not completed, cause not
    recorded). See whether a slow start is told apart from a hanging app.
+   From the tester: `did not listen within 30 s` does not say whether the app was slow or hanging (`fixtures/try-slow-start`).
+   When Proofcell invents values for environment variables, the run should say which ones (`fixtures/try-env`).
 8. **File uploads.** Endpoints that take a multipart file are reported as having no input. Recognise the usual upload
    middleware and list its fields as inputs. Needs a new input location: ask the lead when you start.
 
@@ -41,5 +43,7 @@ The lead edits this file. Workers take the first open task in their list and log
 - [x] `/api/projects/{id}/settings`: settings kept by Proofcell, so the user's folder need not change.
 - [x] `Session.warnings`; clearer reasons for inconclusive checks; fewer false "needs no credentials".
 - [x] Source scan: helpers declared inside a function such as `main()` are followed (tester, area 3).
+- [x] Source findings in a shared helper belong to the routes whose input gets there.
+- [ ] Source scan: `ok ? to : "/"` with a real check of `to` is still reported as an open redirect (tester, `try-redirect`).
 - [ ] An endpoint that only takes a file upload should say so instead of "no input".
 - [ ] Review, merge, full regression, report.

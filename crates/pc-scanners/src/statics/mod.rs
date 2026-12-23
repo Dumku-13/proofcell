@@ -149,11 +149,16 @@ fn finding(project_id: Uuid, rule_id: &str, file: &str, line: u32, parts: &[&str
     }
 }
 
-fn flow_finding(project_id: Uuid, hit: &Hit, nth: usize) -> Finding {
+/// `from` is the route the input was read in, when the dangerous call is in code that several
+/// routes can share.
+fn flow_finding(project_id: Uuid, hit: &Hit, nth: usize, from: Option<&str>) -> Finding {
     let rule = rule(hit.class);
     let nth = nth.to_string();
     let code = hit.code.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = finding(project_id, rule.id, &hit.file, hit.line, &[&code, &nth]);
+    let mut parts = vec![code.as_str(), nth.as_str()];
+    parts.extend(from);
+    let mut out = finding(project_id, rule.id, &hit.file, hit.line, &parts);
+    out.endpoint_id = from.map(str::to_owned);
     let param = hit.source.clone();
     out.title = format!("{} from `{param}`", rule.title);
     out.severity = rule.severity;
@@ -446,7 +451,7 @@ fn find_registrations(file: &SourceFile) -> Vec<Registration> {
     found
 }
 
-/// Sets `Finding.endpoint_id` only when its line is known to lie inside
+/// Which route a line belongs to: only when it is known to lie inside
 /// that specific route's own registration call -- never a guess from
 /// "the nearest route registered before it", which a helper function
 /// defined between two routes and called from the *later* one, not the
@@ -456,60 +461,60 @@ fn find_registrations(file: &SourceFile) -> Vec<Registration> {
 /// at all (a shared helper such as `db.js`), a registration this syntax
 /// walk could not resolve to a span, or two registrations whose spans
 /// both cover the line (two verbs sharing one line, the same handler
-/// registered under two routes) all leave `endpoint_id` as `None`.
-fn attribute_routes(files: &[SourceFile], root: &Path, findings: &mut [Finding]) {
-    let Ok(endpoints) = pc_analyzer::list_endpoints(root) else {
-        return;
-    };
-    if endpoints.is_empty() {
-        return;
+/// registered under two routes) all give `None`.
+struct Routes {
+    /// File, endpoint id, first and last line.
+    spans: Vec<(String, String, (u32, u32))>,
+}
+
+impl Routes {
+    fn new(files: &[SourceFile], root: &Path) -> Self {
+        let endpoints = pc_analyzer::list_endpoints(root).unwrap_or_default();
+        // Every registration call this syntax walk found, per file, keyed by
+        // (method, line) the same way `pc_analyzer` itself identifies one --
+        // `None` once a second call lands on the same key, since there is then
+        // no single span to trust for it.
+        // (file) -> (method, line) -> that registration's own span, or None once
+        // a second one lands on the same key.
+        type Span = (u32, u32);
+        type ByKey = HashMap<(String, u32), Option<Span>>;
+        let mut by_file: HashMap<&str, ByKey> = HashMap::new();
+        for file in files {
+            if !endpoints.iter().any(|e| e.file == file.path) {
+                continue;
+            }
+            let registrations = by_file.entry(file.path.as_str()).or_default();
+            for found in find_registrations(file) {
+                let key = (found.method, found.line);
+                registrations
+                    .entry(key)
+                    .and_modify(|span| *span = None)
+                    .or_insert(Some(found.span));
+            }
+        }
+        // Each endpoint's own span, resolved through that map -- `None` when
+        // this walk never found a matching, unambiguous registration for it.
+        let mut spans = Vec::new();
+        for endpoint in &endpoints {
+            let key = (endpoint.method.to_ascii_lowercase(), endpoint.line);
+            if let Some(Some(span)) = by_file
+                .get(endpoint.file.as_str())
+                .and_then(|r| r.get(&key))
+            {
+                spans.push((endpoint.file.clone(), endpoint.id.clone(), *span));
+            }
+        }
+        Self { spans }
     }
-    // Every registration call this syntax walk found, per file, keyed by
-    // (method, line) the same way `pc_analyzer` itself identifies one --
-    // `None` once a second call lands on the same key, since there is then
-    // no single span to trust for it.
-    // (file) -> (method, line) -> that registration's own span, or None once
-    // a second one lands on the same key.
-    type Span = (u32, u32);
-    type ByKey = HashMap<(String, u32), Option<Span>>;
-    let mut by_file: HashMap<&str, ByKey> = HashMap::new();
-    for file in files {
-        if !endpoints.iter().any(|e| e.file == file.path) {
-            continue;
-        }
-        let registrations = by_file.entry(file.path.as_str()).or_default();
-        for found in find_registrations(file) {
-            let key = (found.method, found.line);
-            registrations
-                .entry(key)
-                .and_modify(|span| *span = None)
-                .or_insert(Some(found.span));
-        }
-    }
-    // Each endpoint's own span, resolved through that map -- `None` when
-    // this walk never found a matching, unambiguous registration for it.
-    let mut spans: Vec<(&str, &str, (u32, u32))> = Vec::new();
-    for endpoint in &endpoints {
-        let key = (endpoint.method.to_ascii_lowercase(), endpoint.line);
-        if let Some(Some(span)) = by_file
-            .get(endpoint.file.as_str())
-            .and_then(|r| r.get(&key))
-        {
-            spans.push((endpoint.file.as_str(), endpoint.id.as_str(), *span));
-        }
-    }
-    for found in findings.iter_mut() {
-        if found.endpoint_id.is_some() {
-            continue;
-        }
-        let (Some(file), Some(line)) = (found.file.as_deref(), found.line) else {
-            continue;
-        };
-        let mut matches = spans
+
+    fn at(&self, file: &str, line: u32) -> Option<&str> {
+        let mut matches = self
+            .spans
             .iter()
-            .filter(|(f, _, (start, end))| *f == file && *start <= line && line <= *end);
-        if let (Some((_, id, _)), None) = (matches.next(), matches.next()) {
-            found.endpoint_id = Some((*id).to_owned());
+            .filter(|(f, _, (start, end))| f == file && *start <= line && line <= *end);
+        match (matches.next(), matches.next()) {
+            (Some((_, id, _)), None) => Some(id),
+            _ => None,
         }
     }
 }
@@ -578,13 +583,30 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
         ));
     }
 
+    let routes = Routes::new(&files, root);
     let mut out = Vec::new();
-    let mut seen: HashMap<(u16, &str, &str), usize> = HashMap::new();
+    // One finding for each dangerous call. In code outside any route, one for each route whose
+    // input gets there, so that routes calling the same helper safely are not blamed.
+    let mut places: BTreeMap<(&str, u32, u16), BTreeMap<Option<&str>, &Hit>> = BTreeMap::new();
     for hit in engine.hits.values() {
+        let from = match (routes.at(&hit.file, hit.line), hit.trace.first()) {
+            (None, Some(origin)) => routes.at(&origin.file, origin.line),
+            _ => None,
+        };
+        let place = (hit.file.as_str(), hit.line, hit.class);
+        places.entry(place).or_default().entry(from).or_insert(hit);
+    }
+    let mut seen: HashMap<(u16, &str, &str), usize> = HashMap::new();
+    for ((file, _, class), by_route) in &places {
+        let Some(first) = by_route.values().next() else {
+            continue;
+        };
         let nth = seen
-            .entry((hit.class, hit.file.as_str(), hit.code.as_str()))
+            .entry((*class, *file, first.code.as_str()))
             .or_default();
-        out.push(flow_finding(project_id, hit, *nth));
+        for (from, hit) in by_route {
+            out.push(flow_finding(project_id, hit, *nth, *from));
+        }
         *nth += 1;
     }
 
@@ -678,7 +700,11 @@ fn scan_project(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan> {
         out.push(found);
     }
 
-    attribute_routes(&files, root, &mut out);
+    for found in &mut out {
+        if let (None, Some(file), Some(line)) = (&found.endpoint_id, &found.file, found.line) {
+            found.endpoint_id = routes.at(file, line).map(str::to_owned);
+        }
+    }
 
     // Still reported, never dropped: a test file can have the exact flaw
     // this finding describes, intentionally or not, and hiding it would

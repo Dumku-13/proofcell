@@ -60,7 +60,9 @@ pub(crate) struct Engine<'t> {
     modules: HashMap<usize, Rc<ModuleInfo<'t>>>,
     loading: HashSet<usize>,
     /// Keyed by place and sink class so each is reported once.
-    pub hits: BTreeMap<(String, u32, u16), Hit>,
+    /// By place, class and the line the input was read on: a helper that several routes call
+    /// has one hit for each.
+    pub hits: BTreeMap<(String, u32, u16, Option<(String, u32)>), Hit>,
     pub dangerous: BTreeMap<(String, u32), Dangerous>,
     stack: Vec<(usize, usize)>,
     memo: HashMap<(usize, usize, String), Val<'t>>,
@@ -383,11 +385,12 @@ impl<'t> Engine<'t> {
                     Kind::Response { .. } => 's',
                     _ => 'o',
                 };
-                let (bits, source) = a
-                    .taint
-                    .as_ref()
-                    .map_or((0, ""), |t| (t.bits, t.source.as_str()));
-                format!("{kind}{bits}:{source},")
+                let Some(t) = &a.taint else {
+                    return format!("{kind},");
+                };
+                // Where it was read counts: `q` of one route is not `q` of another.
+                let (file, line) = t.steps.first().map_or(("", 0), |s| (&s.file, s.line));
+                format!("{kind}{}:{}:{file}:{line},", t.bits, t.source)
             })
             .collect();
         let key = (file, node.id(), signature);

@@ -37,19 +37,11 @@ fn a_finding_is_attributed_to_its_own_route_not_a_sibling_in_the_same_file() {
     let redirect = find("static.open-redirect", "routes/tools.js");
     assert_eq!(redirect.endpoint_id.as_deref(), Some("GET /tools/go"));
 
-    // db.js and store.js register no route at all: never guess one.
-    for finding in &scan.findings {
-        if finding
-            .file
-            .as_deref()
-            .is_some_and(|f| f == "db.js" || f == "store.js")
-        {
-            assert_eq!(
-                finding.endpoint_id, None,
-                "a shared file with no route must not be attributed: {finding:?}"
-            );
-        }
-    }
+    // store.js registers no route: the finding belongs to the one whose input gets there.
+    let shared = find("static.regex-injection", "store.js");
+    assert_eq!(shared.endpoint_id.as_deref(), Some("POST /users/login"));
+    let read_at = &shared.evidence.trace[0];
+    assert_eq!(read_at.file, "routes/users.js");
 }
 
 fn write(dir: &std::path::Path, files: &[(&str, &str)]) {
