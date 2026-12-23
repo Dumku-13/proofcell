@@ -332,7 +332,7 @@ async fn launch(
         project: &spec.project,
     };
     let context = image::context(&spec.root, &spec.plan, &preload, images, sink.as_ref())?;
-    let (tag, typescript) = (context.tag.clone(), context.typescript);
+    let (tag, typescript) = (context.app.tag.clone(), context.typescript);
     let scripted = context.scripted.clone();
     let placeholders = context.placeholders.iter();
     let placeholders = placeholders.map(|path| format!("{path}: {}", pc_analyzer::PLACEHOLDER));

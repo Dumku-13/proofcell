@@ -1,0 +1,9 @@
+{
+  "entry": "server.js",
+  "port": 3000,
+  "identities": [{ "role": "anonymous" }],
+  "samples": {
+    "GET /v1/fetch": { "query": { "url": "https://api.example.com/status" } },
+    "GET /v2/fetch": { "query": { "url": "https://api.example.com/status" } }
+  }
+}
