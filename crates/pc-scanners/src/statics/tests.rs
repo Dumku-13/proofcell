@@ -904,3 +904,25 @@ fn a_join_of_sql_models_is_no_operator_injection() {
         "static.nosqli",
     );
 }
+
+#[test]
+fn an_unsafe_upload_belongs_to_the_only_route_that_uses_it() {
+    let owner = |second: &str| {
+        let source = format!(
+            r#"const express = require("express"); const multer = require("multer");
+const app = express();
+const keep = multer({{ storage: multer.diskStorage({{
+  filename: (req, file, cb) => cb(null, file.originalname),
+}}) }});
+const other = multer();
+app.post("/a", keep.single("f"), (req, res) => res.end());
+app.post("/b", {second}.single("f"), (req, res) => res.end());
+"#
+        );
+        let found = scan(&[("app.js", &source)]);
+        let found = found.iter().find(|f| f.rule_id == config::UPLOAD_NAME);
+        found.unwrap().endpoint_id.clone()
+    };
+    assert_eq!(owner("other").as_deref(), Some("POST /a"));
+    assert_eq!(owner("keep"), None);
+}

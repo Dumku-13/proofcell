@@ -781,6 +781,8 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
     }
     r.finish(result)?;
     r.refusal_is_answer = ok && is_sign_in(endpoint);
+    let status = chosen.as_ref().map_or(0, |(_, _, reply)| reply.status());
+    r.never_accepted = (!ok).then_some(status);
     r.inputs = inputs.iter().map(|i| (i.name.clone(), i.key())).collect();
     let (spec, identity, reply) = chosen.ok_or(Stop::Budget)?;
     Ok(Baseline {

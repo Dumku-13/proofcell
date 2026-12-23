@@ -154,6 +154,9 @@ pub(crate) struct Runner<'a> {
     /// On a sign-in endpoint whose ordinary request works, a refusal is the app's verdict on
     /// the input we changed. Anywhere else it may only mean that a session has ended.
     pub refusal_is_answer: bool,
+    /// The status of the ordinary request, if it did not succeed. Then an answer like it only
+    /// shows that the app turned the request away, not that the code behind that is safe.
+    pub never_accepted: Option<u16>,
 }
 
 impl<'a> Runner<'a> {
@@ -177,6 +180,7 @@ impl<'a> Runner<'a> {
             accounted_canaries: std::collections::HashSet::new(),
             answered_any: false,
             refusal_is_answer: false,
+            never_accepted: None,
         }
     }
 
@@ -315,10 +319,12 @@ impl<'a> Runner<'a> {
             } else if c.exercised == 0 {
                 (
                     CheckOutcome::Inconclusive,
-                    Some(
-                        "every test request was refused or went unanswered, so nothing was proven"
-                            .into(),
-                    ),
+                    Some(match self.never_accepted {
+                        Some(status) => format!(
+                            "no test request got further than the ordinary one (status {status}), so nothing was proven"
+                        ),
+                        None => "every test request was refused or went unanswered, so nothing was proven".into(),
+                    }),
                 )
             } else {
                 (CheckOutcome::Passed, None)
@@ -434,7 +440,10 @@ impl<'a> Runner<'a> {
             && (!matches!(r.status, 401 | 403 | 429) || (self.refusal_is_answer && r.status != 429))
         {
             self.answered_any = true;
-            if let Some(c) = &mut self.current {
+            let accepted = (200..400).contains(&r.status);
+            if let Some(c) = &mut self.current
+                && (accepted || self.never_accepted.is_none())
+            {
                 c.exercised += 1;
             }
         }

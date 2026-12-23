@@ -523,6 +523,27 @@ impl Routes {
         Self { spans }
     }
 
+    /// The only endpoint that uses the top-level variable declared around `line`, if nothing
+    /// else does: `const upload = multer(..)` belongs to the route it is put in front of.
+    fn only_user(&self, file: &SourceFile, line: u32) -> Option<&str> {
+        let mut name = None;
+        pc_js::walk(file.root(), &mut |node| {
+            let around = file.line(node) <= line && line as usize <= node.end_position().row + 1;
+            if name.is_none() && node.kind() == "variable_declarator" && around {
+                name = node.child_by_field_name("name");
+            }
+        });
+        let name = name.filter(|n| n.kind() == "identifier")?;
+        let mut used = Vec::new();
+        pc_js::walk(file.root(), &mut |node| {
+            if node.kind() == "identifier" && node != name && file.text(node) == file.text(name) {
+                used.push(self.at(&file.path, file.line(node)));
+            }
+        });
+        let first = (*used.first()?)?;
+        used.iter().all(|id| *id == Some(first)).then_some(first)
+    }
+
     fn at(&self, file: &str, line: u32) -> Option<&str> {
         let mut matches = self
             .spans
@@ -683,6 +704,9 @@ fn scan_project(
                 weak.line,
                 &[&text, &index],
             );
+            if weak.rule == config::UPLOAD_NAME {
+                found.endpoint_id = routes.only_user(file, weak.line).map(str::to_owned);
+            }
             found.title = weak.title.into();
             found.severity = weak.severity;
             found.cwe = weak.cwe.into();

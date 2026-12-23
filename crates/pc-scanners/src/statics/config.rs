@@ -85,6 +85,8 @@ const SECRET_WORDS: [&str; 8] = [
     "nonce",
 ];
 
+pub(crate) const UPLOAD_NAME: &str = "static.upload-client-name";
+
 /// The callback of multer's `filename` option passing on `file.originalname` as it is.
 fn keeps_client_name(file: &SourceFile, call: Node<'_>) -> bool {
     if call.kind() != "call_expression" {
@@ -158,7 +160,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
         };
         if keeps_client_name(file, node) {
             add(
-                "static.upload-client-name",
+                UPLOAD_NAME,
                 "Uploaded files keep the name the client gave them",
                 "CWE-434",
                 Severity::Medium,
