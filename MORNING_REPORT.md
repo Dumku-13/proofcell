@@ -1,6 +1,6 @@
 # Morning report
 
-State of `build/proofcell` on 2026-12-23, 12:20. Work is still going on; this file is kept current.
+State of `build/proofcell` on 2026-12-23, 12:30. Work is still going on; this file is kept current.
 
 ## In short
 
@@ -27,8 +27,8 @@ powershell -ExecutionPolicy Bypass -File start.ps1
 | Sandbox isolation | Docker test next to an ordinary container: that one reaches the internet, the LAN and the host, the sandbox reaches none of them. Non-root, no capabilities, read-only, limits read back |
 | Clean-up, limits, hanging and crashing apps, Postgres, MySQL, MongoDB, Redis | 18 of 18 Docker tests in `pc-sandbox` |
 | Only npm registry packages are installed | A Git dependency could run code during the image build. Reproduced, fixed, tested |
-| Server: failures, races, lost results | 24 tests with a stand-in engine |
-| Dependency list, vulnerability check, SBOM | Automated tests use a local stand-in service. The real service (OSV) was asked once, for the 65 packages of the vulnerable test app: it knows of no vulnerability in them, so a real advisory has not been seen on screen. Nothing is sent without a confirmation each time, and each lookup is in the audit log |
+| Server: failures, races, lost results | 26 tests with a stand-in engine |
+| Dependency list, vulnerability check, SBOM | Automated tests use a local stand-in service. The real service (OSV) was asked once, for the 65 packages of the vulnerable test app: it knows of no vulnerability in them, so a real advisory has not been seen on screen. Nothing is sent without a confirmation each time, and each lookup is in the audit log. A security review found five flaws, among them a false "all clear" for an outdated lockfile; all five are fixed, with tests |
 | Live tests | SQL, command, path and XSS injection, NoSQL, header and template injection, SSRF, open redirect, input validation, planted secrets, missing or invalid credentials, role bypass, access to another user's data |
 | Source analysis | SQL, shell, path, XSS, SSRF, redirect and more, with the path from input to sink |
 | UI | Looked at in a browser with real runs, at desktop and phone width. No console errors. 40 unit tests, and Playwright tests, with an accessibility check (axe) of every screen at both sizes. The Playwright tests use stand-in data, not a real sandbox |
@@ -38,7 +38,6 @@ answered normally, and the check that found it passed. Otherwise it stays open a
 
 ## What does not work yet
 
-- The dependency check has known flaws that are being fixed: a lockfile that is empty or older than package.json can count as checked, crafted lockfiles can use a lot of time or memory, and known malware is not rated critical.
 - Dependencies from a pnpm lockfile are not read; only package-lock.json and yarn.lock are.
 - A proof that shows up once and not again still lets the check pass. It should be inconclusive. Being changed.
 - Source findings are attributed by file, so an endpoint can show a flaw of another route in the same file.

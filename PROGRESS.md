@@ -17,10 +17,11 @@ Branch `build/proofcell`. Lead session integrates; see `API.md` for contracts, `
 - All 14 fixture endpoints complete in real sandboxes; nothing above info on the fixed twin.
 
 ## Open branches (linked sessions)
-- `claude/engine-ac21cc`: security items done and merged; finishing refused-package edge cases
-- `claude/scanners-78d664`: header injection, NoSQL, template injection, unrepeated proofs as inconclusive, route attribution
-  of source findings, neutral check titles, skipped instead of inconclusive when there is nothing to test, lint
-- `claude/ui-51aae2`: Playwright tests for the main flow, own visual check
+- `claude/engine-ac21cc`: done and merged, dependency check and its review fixes included
+- `claude/ui-51aae2`: done and merged, Dependencies tab included
+- `claude/scanners-78d664`: template injection merged. Still open: unrepeated proofs as inconclusive, unreadable config files
+  reported, route attribution of source findings, neutral check titles, skipped instead of inconclusive when there is nothing
+  to test, lint
 
 ## Next
 1. Merge as they commit. After each merge: `cargo build -p pc-server`, `node scripts/e2e.mjs`, `node scripts/controls.mjs`, and
