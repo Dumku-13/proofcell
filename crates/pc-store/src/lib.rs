@@ -42,6 +42,10 @@ fn project(row: &SqliteRow) -> Result<Project> {
         source_path: row.try_get("source_path")?,
         workspace_path: row.try_get("workspace_path")?,
         created_at: row.try_get::<String, _>("created_at")?.parse()?,
+        copied_at: row
+            .try_get::<Option<String>, _>("copied_at")?
+            .map(|t| t.parse())
+            .transpose()?,
         endpoint_count: row.try_get("endpoint_count")?,
         notes: serde_json::from_str(&row.try_get::<String, _>("notes")?)?,
     })
@@ -72,9 +76,10 @@ impl Store {
     /// Inserts, or updates the parts a re-import can change.
     pub async fn save_project(&self, p: &Project) -> Result<()> {
         sqlx::query(
-            "INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET workspace_path = excluded.workspace_path,
-                 endpoint_count = excluded.endpoint_count, notes = excluded.notes",
+                 endpoint_count = excluded.endpoint_count, notes = excluded.notes,
+                 copied_at = excluded.copied_at",
         )
         .bind(p.id.to_string())
         .bind(&p.name)
@@ -83,6 +88,7 @@ impl Store {
         .bind(p.created_at.to_rfc3339())
         .bind(p.endpoint_count)
         .bind(to_json(&p.notes)?)
+        .bind(p.copied_at.map(|t| t.to_rfc3339()))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -493,6 +499,7 @@ mod tests {
             source_path: "C:/src".into(),
             workspace_path: "C:/ws".into(),
             created_at: Utc::now(),
+            copied_at: None,
             endpoint_count: 3,
             notes: vec![],
         }

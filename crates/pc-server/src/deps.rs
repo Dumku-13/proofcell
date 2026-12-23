@@ -330,6 +330,7 @@ mod tests {
             source_path: String::new(),
             workspace_path: copy.path().to_string_lossy().into_owned(),
             created_at: Utc::now(),
+            copied_at: None,
             endpoint_count: 0,
             notes: vec![],
         };

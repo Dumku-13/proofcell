@@ -301,9 +301,10 @@ fn settings_key(project: Uuid) -> String {
 async fn load(
     s: &Shared,
     source: PathBuf,
-    project: Project,
+    mut project: Project,
     settings: Option<String>,
 ) -> ApiResult<Project> {
+    project.copied_at = Some(Utc::now());
     let data = s.data_dir.clone();
     let copy = move |to: &Path| import::copy(&source, to, &data);
     load_with(s, project, settings, copy).await
@@ -361,6 +362,7 @@ async fn add_project(
         source_path: source.to_string_lossy().into_owned(),
         workspace_path: String::new(),
         created_at: Utc::now(),
+        copied_at: None,
         endpoint_count: 0,
         notes: vec![],
     };

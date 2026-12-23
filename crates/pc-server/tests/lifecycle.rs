@@ -858,6 +858,10 @@ async fn saved_settings_replace_the_projects_own_and_never_touch_the_original() 
     );
     assert_eq!(now().await, mine);
 
+    let copied = |p: &Value| p["copied_at"].as_str().unwrap().to_owned();
+    let imported = copied(&app.json("GET", &base, None).await);
+    assert_eq!(copied(&saved), imported, "the code is still the same");
+
     // Refused settings change nothing and leave no copy behind.
     for bad in ["{", r#"{"port":"high"}"#] {
         let (status, _) = app.call("PUT", &at, Some(json!({ "text": bad }))).await;
@@ -877,6 +881,7 @@ async fn saved_settings_replace_the_projects_own_and_never_touch_the_original() 
     // They outlive a new copy, until they are given up.
     let synced = app.json("POST", &format!("{base}/sync"), None).await;
     assert_eq!(synced["endpoint_count"], 2);
+    assert!(copied(&synced) > imported);
     assert_eq!(now().await, mine);
     app.json("DELETE", &at, None).await;
     assert_eq!(

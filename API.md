@@ -24,7 +24,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | POST `/api/projects` | `{ path, name? }` | `Project` (copies the folder, analyzes it) |
 | GET `/api/projects/{id}` | | `Project` |
 | DELETE `/api/projects/{id}` | | `204` (removes our copy and results, never the original) |
-| POST `/api/projects/{id}/sync` | | `Project`. Copies the original folder again, so a fix can be tested and compared (409 while a run is active) |
+| POST `/api/projects/{id}/sync` | | `Project`, with a new `copied_at` (`null` for a project last copied before this was recorded). Copies the original folder again, so a fix can be tested and compared (409 while a run is active) |
 | GET `/api/projects/{id}/tree` | | `{ path, dir: bool, size }[]` |
 | GET `/api/projects/{id}/file?path=` | | `{ path, content }` |
 | GET `/api/projects/{id}/config` | | `ProjectConfig` as the server understands it, with what it detected itself |
