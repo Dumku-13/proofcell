@@ -34,7 +34,7 @@ test("never checked: nothing is sent until it is confirmed, every time", async (
   // Keyboard: the dialog opens on the safe choice and Escape leaves without sending.
   await panel.getByRole("button", { name: CHECK }).press("Enter");
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("name and version");
+  await expect(dialog).toContainText(/names and versions of \d+ packages from package-lock\.json/);
   await expect(dialog).toContainText("api.osv.dev");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await expectNoViolations(page);
@@ -92,11 +92,15 @@ test("checked with nothing found", async ({ page }) => {
 
 test("some packages not checked: says which and why, never calls them clear", async ({ page }) => {
   const { panel } = await open(page, "partial");
-  await check(page);
+  await expect(panel.getByRole("heading", { name: "Not checked for known vulnerabilities" })).toBeVisible();
+  await panel.getByRole("button", { name: CHECK }).click();
+  const total = Number(/(\d+) packages in package-lock/.exec(await panel.innerText())?.[1]);
+  await expect(page.getByRole("dialog")).toContainText(`names and versions of ${total - 2} packages`);
+  await page.getByRole("button", { name: "Send and check" }).click();
   await expect(panel.getByRole("heading", { name: /in the \d+ packages checked, 2 not checked$/ })).toBeVisible();
   const reasons = panel.getByRole("list", { name: "Packages not checked" });
-  await expect(reasons).toContainText("mock-test-runner not from the npm registry");
-  await expect(reasons).toContainText("the service did not answer");
+  await expect(reasons).toContainText("mock-test-runner@1.0.0 it does not come from the npm registry");
+  await expect(reasons).toContainText("does not say where it comes from");
   await expect(row(page, "express")).toContainText("None found");
   // Only the rows in view are rendered, so ask for one by name.
   const filter = panel.getByRole("searchbox", { name: "Filter packages" });
@@ -117,6 +121,23 @@ test("no lockfile: says so and offers no check", async ({ page }) => {
   await expect(panel.getByRole("button", { name: CHECK })).toHaveCount(0);
   await expect(panel.getByRole("link", { name: /SBOM/ })).toHaveCount(0);
   await expect(panel.getByRole("table")).toHaveCount(0);
+  expect(sent).toEqual([]);
+});
+
+test("an unreadable lockfile: says why, not that there is none", async ({ page }) => {
+  const { panel } = await open(page, "badlock");
+  await expect(panel).toContainText("The lockfile could not be read");
+  await expect(panel).toContainText("yarn.lock: this yarn.lock format is not supported");
+  await expect(panel).not.toContainText("has neither");
+  await expect(panel.getByRole("button", { name: CHECK })).toHaveCount(0);
+});
+
+test("nothing can be sent: says so and offers no check", async ({ page }) => {
+  const { sent, panel } = await open(page, "private");
+  await expect(panel.getByRole("heading", { name: "None of these packages can be checked" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: CHECK })).toHaveCount(0);
+  await expect(panel.getByRole("list", { name: "Packages not checked" })).toContainText("@acme/ui@1.0.0");
+  await expect(row(page, "@acme/ui")).toContainText("Not checked:");
   expect(sent).toEqual([]);
 });
 

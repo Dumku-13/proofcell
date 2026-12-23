@@ -40,6 +40,11 @@ function audit(action, allowed = true, reason = null, sandbox = null) {
 
 /** What the lockfile pins. The scenario `deps` decides what the made-up check then says. */
 async function dependencies(project) {
+  if (db.deps === "badlock") return { lockfile: null, packages: [], checked_at: null, not_checked: [["yarn.lock", "this yarn.lock format is not supported"]], advisories: [] };
+  if (db.deps === "private") {
+    const packages = [{ name: "@acme/ui", version: "1.0.0", direct: true, dev: false, license: null }];
+    return { lockfile: "package-lock.json", packages, checked_at: null, not_checked: [["@acme/ui@1.0.0", "it does not come from the npm registry"]], advisories: [] };
+  }
   const read = async (name) => JSON.parse(await readFile(join(project.source_path, name), "utf8").catch(() => "null"));
   const [lock, manifest] = await Promise.all([read("package-lock.json"), read("package.json")]);
   const empty = { lockfile: null, packages: [], checked_at: null, not_checked: [], advisories: [] };
@@ -57,7 +62,10 @@ async function dependencies(project) {
       packages.push({ name: `mock-package-${String(i).padStart(4, "0")}`, version: "1.0.0", direct: false, dev: i % 7 === 0, license: "MIT" });
     }
   }
-  return { ...empty, lockfile: "package-lock.json", packages, ...db.checked.get(project.id) };
+  // As the real server does: what cannot be looked up is known from the lockfile, before any check.
+  const unsent = db.deps === "partial" ? { qs: "the lockfile does not say where it comes from", "mock-test-runner": "it does not come from the npm registry" } : {};
+  const not_checked = packages.filter((p) => unsent[p.name]).map((p) => [`${p.name}@${p.version}`, unsent[p.name]]);
+  return { ...empty, lockfile: "package-lock.json", packages, not_checked, ...db.checked.get(project.id) };
 }
 
 function check(report) {
@@ -71,12 +79,8 @@ function check(report) {
     fixed_in,
     url,
   });
-  const skipped = db.deps === "partial" ? report.packages.filter((p) => p.name === "qs" || p.name === "mock-test-runner") : [];
   return {
     checked_at: now(),
-    not_checked: skipped.map((p) =>
-      p.name === "qs" ? [`qs@${p.version}`, "the service did not answer for this package"] : [p.name, "not from the npm registry"],
-    ),
     advisories: ["clean", "partial"].includes(db.deps)
       ? []
       : [

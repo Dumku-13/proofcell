@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Advisory, DependencyReport, Severity } from "../api/types";
-import { advisoryLink, checkState, filterPackages, packageRows } from "./dependencies";
+import { advisoryLink, checkState, filterPackages, packageRows, sentCount } from "./dependencies";
 
 const pkg = (name: string, direct = false, dev = false) => ({ name, version: "1.0.0", direct, dev, license: null });
 const advisory = (name: string, id: string, severity: Severity | null): Advisory => ({
@@ -35,7 +35,18 @@ describe("dependency report", () => {
     const results = (r: DependencyReport) => packageRows(r).map((row) => `${row.name}:${row.result}`);
     expect(results(report({ checked_at: null }))).toEqual(["b:unchecked", "a:unchecked"]);
     expect(results(report({ not_checked: [["a@1.0.0", "no answer"]] }))).toEqual(["b:none", "a:unchecked"]);
-    expect(results(report({ not_checked: [["b", "private"]] }))).toEqual(["b:unchecked", "a:none"]);
+    // A name without a version stands only for the copy that has none.
+    expect(results(report({ packages: [pkg("a"), { ...pkg("a"), version: "" }], not_checked: [["a", "not exact"]] }))).toEqual([
+      "a:none",
+      "a:unchecked",
+    ]);
+  });
+
+  it("counts what a check sends", () => {
+    expect(sentCount(report())).toBe(2);
+    expect(sentCount(report({ not_checked: [["a@1.0.0", "private"]] }))).toBe(1);
+    expect(sentCount(report({ packages: [pkg("a"), pkg("a")], not_checked: [["a@1.0.0", "private"]] }))).toBe(1);
+    expect(sentCount(report({ packages: [pkg("a")], not_checked: [["a@1.0.0", "private"]] }))).toBe(0);
   });
 
   it("puts advisories first and an unrated one above medium", () => {

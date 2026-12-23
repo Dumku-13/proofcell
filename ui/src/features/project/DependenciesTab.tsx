@@ -7,7 +7,7 @@ import { ApiError, enc } from "../../api/client";
 import { checkKey, dependenciesQuery, useCheckDependencies } from "../../api/queries";
 import type { Advisory, DependencyReport } from "../../api/types";
 import { cx, Dialog, Empty, ErrorNote, Loading, Panel, SeverityTag } from "../../components/ui";
-import { advisoryLink, checkState, filterPackages, packageRows, type PackageFilter, type PackageRow } from "../../lib/dependencies";
+import { advisoryLink, checkState, filterPackages, packageRows, sentCount, type PackageFilter, type PackageRow } from "../../lib/dependencies";
 import { formatDateTime, plural } from "../../lib/format";
 import { reveal } from "../../lib/text";
 
@@ -15,17 +15,27 @@ export function DependenciesTab({ projectId, name }: { projectId: string; name: 
   const report = useQuery(dependenciesQuery(projectId));
   if (report.isPending) return <Loading rows={6} label="Reading the lockfile" />;
   if (report.isError) return <ErrorNote error={report.error} onRetry={() => void report.refetch()} />;
-  if (report.data.lockfile === null) {
-    return (
-      <div className="panel">
+  if (report.data.lockfile === null) return <NoLockfile unreadable={report.data.not_checked[0]} />;
+  return <Report projectId={projectId} name={name} report={report.data} />;
+}
+
+/** `unreadable` is a lockfile that is there and gave no list, with the reason. */
+function NoLockfile({ unreadable }: { unreadable: [string, string] | undefined }) {
+  return (
+    <div className="panel">
+      {unreadable ? (
+        <Empty title="The lockfile could not be read, so nothing can be checked">
+          <span className="font-mono text-xs">{reveal(unreadable[0])}</span>: {reveal(unreadable[1])}. Fix or replace it in your
+          project, then use Copy again.
+        </Empty>
+      ) : (
         <Empty title="No lockfile, so nothing can be checked">
           The installed versions are read from package-lock.json or yarn.lock, and this copy has neither. Other lockfiles, pnpm's
           included, are not supported yet. Add one of the two to your project, then use Copy again.
         </Empty>
-      </div>
-    );
-  }
-  return <Report projectId={projectId} name={name} report={report.data} />;
+      )}
+    </div>
+  );
 }
 
 function Report({ projectId, name, report }: { projectId: string; name: string; report: DependencyReport }) {
@@ -49,6 +59,7 @@ function Report({ projectId, name, report }: { projectId: string; name: string; 
 function headline(report: DependencyReport, rows: PackageRow[]): { text: string; tone: string } {
   const skipped = rows.filter((r) => r.skipped !== null).length;
   const looked = rows.length - skipped;
+  if (rows.length && sentCount(report) === 0) return { text: "None of these packages can be checked", tone: "text-medium" };
   switch (checkState(report)) {
     case "never":
       return { text: "Not checked for known vulnerabilities", tone: "text-ink" };
@@ -56,9 +67,7 @@ function headline(report: DependencyReport, rows: PackageRow[]): { text: string;
       return { text: `No known vulnerabilities in ${plural(rows.length, "package")}`, tone: "text-pass" };
     case "partial":
       return {
-        text: looked
-          ? `No known vulnerabilities in the ${plural(looked, "package")} checked, ${skipped} not checked`
-          : "None of the packages could be checked",
+        text: `No known vulnerabilities in the ${plural(looked, "package")} checked, ${skipped} not checked`,
         tone: "text-medium",
       };
     default: {
@@ -81,21 +90,22 @@ function Status({ projectId, name, report, rows }: { projectId: string; name: st
   const failure = last?.status === "error" ? last.error : null;
   const { text, tone } = headline(report, rows);
   const lockfile = reveal(report.lockfile ?? "");
+  const sent = sentCount(report);
   return (
     <>
       <section aria-labelledby="deps-state" className="panel flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
         <div role="status" className="min-w-0">
           <h2 id="deps-state" className={cx("text-base", tone)}>
-            {pending ? `Looking up ${plural(rows.length, "package")} at api.osv.dev` : text}
+            {pending ? `Looking up ${plural(sent, "package")} at api.osv.dev` : text}
           </h2>
           <p className="text-sm text-ink-3">
             {report.checked_at
               ? `Checked ${formatDateTime(report.checked_at)} against published advisories. ${plural(rows.length, "package")} in ${lockfile}.`
-              : `${plural(rows.length, "package")} in ${lockfile}. Opening this list sends nothing.`}
+              : `${plural(rows.length, "package")} in ${lockfile}. ${sent ? "Opening this list sends nothing." : "Nothing can be sent to look them up."}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {rows.length > 0 && (
+          {sent > 0 && (
             <button type="button" className="btn btn-primary" disabled={pending} onClick={() => setAsking(true)}>
               {pending ? "Checking..." : "Check for known vulnerabilities"}
             </button>
@@ -118,11 +128,12 @@ function Status({ projectId, name, report, rows }: { projectId: string; name: st
         ))}
       <Dialog open={asking} onClose={() => setAsking(false)} title="Send the package list to api.osv.dev?">
         <p className="text-ink-2">
-          Proofcell will send the name and version of each of the {plural(rows.length, "package")} in {lockfile} to api.osv.dev, a
-          public vulnerability database.
+          Proofcell will send the names and versions of {plural(sent, "package")} from {lockfile} to api.osv.dev, a public
+          vulnerability database.
         </p>
         <p className="mt-2 text-ink-2">
-          No source code, file paths or settings are sent. Names of private packages may be among those sent.
+          Only packages the lockfile shows as coming from the npm registry are sent, so a private package published there is
+          included. No source code, file paths or settings are sent.
         </p>
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" className="btn" onClick={() => setAsking(false)}>

@@ -16,8 +16,21 @@ export type CheckState = "no-lockfile" | "never" | "clean" | "partial" | "found"
 const RANK: Record<Severity | "unrated", number> = { critical: 0, high: 1, unrated: 2, medium: 3, low: 4, info: 5 };
 const rank = (a: Advisory) => RANK[a.severity ?? "unrated"];
 
+/** How the server names a package: without the "@" when the lockfile gives no version. */
+const id = (name: string, version: string) => (version ? `${name}@${version}` : name);
+
+/**
+ * How many name and version pairs a check sends. One installed twice, once from the registry
+ * and once from elsewhere, has one entry in `not_checked` and is still sent.
+ */
+export function sentCount(report: DependencyReport): number {
+  const copies = new Map<string, number>();
+  for (const p of report.packages) copies.set(id(p.name, p.version), (copies.get(id(p.name, p.version)) ?? 0) + 1);
+  for (const [name] of report.not_checked) if (copies.has(name)) copies.set(name, (copies.get(name) ?? 0) - 1);
+  return [...copies.values()].filter((left) => left > 0).length;
+}
+
 export function packageRows(report: DependencyReport): PackageRow[] {
-  const id = (name: string, version: string) => `${name}@${version}`;
   const found = new Map<string, Advisory[]>();
   for (const advisory of report.advisories) {
     const at = id(advisory.package, advisory.version);
@@ -30,7 +43,7 @@ export function packageRows(report: DependencyReport): PackageRow[] {
     const copy = seen.get(at) ?? 0;
     seen.set(at, copy + 1);
     const advisories = [...(found.get(at) ?? [])].sort((a, b) => rank(a) - rank(b));
-    const reason = skipped.get(at) ?? skipped.get(p.name) ?? null;
+    const reason = skipped.get(at) ?? null;
     return {
       ...p,
       key: `${at}#${copy}`,
