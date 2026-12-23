@@ -136,13 +136,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
             </>
           )}
           {", middleware "}
-          {!endpoint.middlewares.length && "none"}
-          {endpoint.middlewares.map((name, i) => (
-            <Fragment key={`${i}:${name}`}>
-              {i > 0 && ", then "}
-              <span className="font-mono">{name}</span>
-            </Fragment>
-          ))}
+          <Middleware names={endpoint.middlewares} />
         </span>
       }
       bodyClass="lg:grid lg:grid-cols-[minmax(0,1fr)_19rem] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
@@ -188,6 +182,35 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
     </Screen>
   );
 }
+
+/** A real app can run twenty of these before the handler: the first few, the rest on request. */
+function Middleware({ names }: { names: string[] }) {
+  const [all, setAll] = useState(false);
+  if (!names.length) return "none";
+  // Never "and 1 more": the name is shorter than saying so.
+  const long = names.length > MIDDLEWARE + 1;
+  const shown = long && !all ? names.slice(0, MIDDLEWARE) : names;
+  return (
+    <>
+      {shown.map((name, i) => (
+        <Fragment key={`${i}:${name}`}>
+          {i > 0 && ", then "}
+          <span className="font-mono">{name}</span>
+        </Fragment>
+      ))}
+      {long && (
+        <>
+          {all ? " " : ", and "}
+          <button type="button" className="link link-target cursor-pointer" aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? "Show fewer" : `${names.length - MIDDLEWARE} more`}
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
+const MIDDLEWARE = 3;
 
 /** What the newest run of this endpoint said, with the way to it. */
 function LastRun({ projectId, endpointId }: { projectId: string; endpointId: string }) {
