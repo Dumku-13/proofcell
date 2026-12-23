@@ -252,7 +252,12 @@ pub struct Session {
     pub suites: Vec<Suite>,
     pub created_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// Why the run itself stopped.
     pub error: Option<String>,
+    /// What else went wrong and needs attention whatever the status is, such as a sandbox
+    /// that could not be removed.
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub counts: SeverityCounts,
 }
 

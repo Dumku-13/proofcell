@@ -22,6 +22,8 @@ pub struct DynamicContext<'a> {
     pub project_id: Uuid,
     pub session_id: Uuid,
     pub endpoint: &'a Endpoint,
+    /// Every endpoint of the project, to tell what guards this one from what runs everywhere.
+    pub endpoints: &'a [Endpoint],
     pub config: &'a ProjectConfig,
     pub suites: &'a [Suite],
     pub target: &'a dyn Target,

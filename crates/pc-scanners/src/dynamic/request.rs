@@ -301,6 +301,14 @@ fn is_admin_word(text: &str) -> bool {
 /// Whether a middleware name reads like an authentication check.
 pub(crate) fn is_auth_middleware(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
+    // These load or protect a session; they turn nobody away for not having one.
+    let last = n.rsplit('.').next().unwrap_or(&n);
+    if ["session", "expresssession", "cookiesession", "initialize"].contains(&last)
+        || n.contains("csrf")
+        || n.contains("xsrf")
+    {
+        return false;
+    }
     // `author` is not authentication.
     let n = n.replace("author_", "").replace("authors", "");
     [
@@ -324,9 +332,34 @@ pub(crate) fn is_auth_middleware(name: &str) -> bool {
     .any(|w| n.contains(w))
 }
 
+/// Where people without a session go to get one.
+fn is_sign_in(endpoint: &Endpoint) -> bool {
+    let last = endpoint.path.rsplit('/').next().unwrap_or_default();
+    let last = last.to_ascii_lowercase().replace(['-', '_'], "");
+    ["login", "signin", "signup", "register"].contains(&last.as_str())
+}
+
+/// The middlewares of `endpoint` that read like an authentication check. One that also runs
+/// when people sign in cannot be a check: nobody would ever get in.
+pub(crate) fn guards<'a>(
+    endpoint: &'a Endpoint,
+    all: &'a [Endpoint],
+) -> impl Iterator<Item = &'a str> {
+    endpoint
+        .middlewares
+        .iter()
+        .filter(|m| is_auth_middleware(m))
+        .filter(|m| {
+            !all.iter()
+                .any(|e| is_sign_in(e) && e.middlewares.contains(m))
+        })
+        .map(String::as_str)
+}
+
 /// The least-privileged role that should reach the endpoint, and how we know.
 pub(crate) fn required_role(
     endpoint: &Endpoint,
+    all: &[Endpoint],
     config: &ProjectConfig,
 ) -> Option<(Role, &'static str)> {
     if let Some(role) = config.access.get(&endpoint.id) {
@@ -335,10 +368,10 @@ pub(crate) fn required_role(
     if endpoint.path.split('/').any(is_admin_word) {
         return Some((Role::Admin, "guessed from the path"));
     }
-    if endpoint.middlewares.iter().any(|m| is_admin_word(m)) {
+    if guards(endpoint, all).any(is_admin_word) {
         return Some((Role::Admin, "guessed from middleware names"));
     }
-    if endpoint.middlewares.iter().any(|m| is_auth_middleware(m)) {
+    if guards(endpoint, all).next().is_some() {
         return Some((Role::User, "guessed from middleware names"));
     }
     None
@@ -349,6 +382,34 @@ pub(crate) fn identity(config: &ProjectConfig, role: Role) -> Option<&Identity> 
 }
 
 /// Every input the endpoint takes, from the analysis, the path and the sample.
+/// Headers that decide how the server reads the rest of the request. A made-up value would
+/// hide the body from the app, so they are never an input.
+const FRAMING_HEADERS: [&str; 8] = [
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "expect",
+    "te",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// Headers a made-up value of which can get an ordinary request refused or answered
+/// differently. They are tested, but left out of the ordinary request.
+const TELLING_HEADERS: [&str; 10] = [
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "host",
+    "if-modified-since",
+    "if-none-match",
+    "origin",
+    "range",
+    "referer",
+    "x-http-method-override",
+];
+
 pub(crate) fn inputs(endpoint: &Endpoint, sample: &Sample) -> Vec<Input> {
     let mut out: Vec<Input> = Vec::new();
     let mut add = |name: &str, location| {
@@ -364,7 +425,10 @@ pub(crate) fn inputs(endpoint: &Endpoint, sample: &Sample) -> Vec<Input> {
         add(&name, ParamLocation::Path);
     }
     for p in &endpoint.params {
-        add(&p.name, p.location);
+        let name = p.name.to_ascii_lowercase();
+        if p.location != ParamLocation::Header || !FRAMING_HEADERS.contains(&name.as_str()) {
+            add(&p.name, p.location);
+        }
     }
     for name in sample.query.keys() {
         add(name, ParamLocation::Query);
@@ -424,7 +488,9 @@ pub(crate) fn spec_for(
             }
             ParamLocation::Header => {
                 let name = input.name.to_ascii_lowercase();
-                if !credential_headers(config).contains(&name) {
+                if !credential_headers(config).contains(&name)
+                    && !TELLING_HEADERS.contains(&name.as_str())
+                {
                     spec.headers.insert(name, guess(&input.name));
                 }
             }
@@ -459,6 +525,22 @@ pub(crate) struct Baseline {
     pub ok: bool,
     /// Two identical requests gave the same answer.
     pub stable: bool,
+}
+
+/// What the user can do about an endpoint that refuses the ordinary request.
+fn refused(status: u16, no_identities: bool) -> String {
+    match status {
+        0 => "the endpoint did not answer the ordinary request".into(),
+        401 | 403 if no_identities => format!(
+            "the ordinary request was refused (status {status}). If the endpoint needs a signed-in user, add one under `identities` in the project settings; if it checks a password itself, add a request that works under `samples`"
+        ),
+        401 | 403 => format!(
+            "every identity was refused (status {status}). Check their headers in the project settings"
+        ),
+        _ => format!(
+            "the ordinary request was not accepted (status {status}). Add a request that works under `samples` in the project settings"
+        ),
+    }
 }
 
 impl Baseline {
@@ -500,7 +582,7 @@ impl Baseline {
 pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
     let endpoint = r.ctx.endpoint;
     let config = r.ctx.config;
-    let order = match required_role(endpoint, config) {
+    let order = match required_role(endpoint, r.ctx.endpoints, config) {
         Some((Role::Admin, _)) => [Role::Admin, Role::User, Role::Other, Role::Anonymous],
         _ => [Role::User, Role::Admin, Role::Other, Role::Anonymous],
     };
@@ -526,8 +608,8 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
     // /admin/stats here) would have its real value overwritten by every
     // probe, breaking authentication for that request regardless of which
     // identity `base.identity` is -- every check iterating `base.inputs`
-    // would then see nothing but refusals and end up "ran, but no test
-    // request reached the handler" instead of a clean skip or a real
+    // would then see nothing but refusals and end up "every test request
+    // was refused" instead of a clean skip or a real
     // answer. auth.invalid-credentials already tests this channel on
     // purpose, with its own, deliberate tampering. Known gap: proofcell.json
     // has no way to mark which of an identity's headers actually carries
@@ -595,9 +677,11 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         }
     }
     if !ok {
-        r.inconclusive("no identity got a successful answer");
+        let status = chosen.as_ref().map_or(0, |(_, _, reply)| reply.status());
+        r.inconclusive(refused(status, config.identities.is_empty()));
     }
     r.finish(result)?;
+    r.refusal_is_answer = ok && is_sign_in(endpoint);
     r.inputs = inputs.iter().map(|i| (i.name.clone(), i.key())).collect();
     let (spec, identity, reply) = chosen.ok_or(Stop::Budget)?;
     Ok(Baseline {
@@ -631,6 +715,90 @@ mod tests {
             ok: true,
             stable: true,
         }
+    }
+
+    #[test]
+    fn a_header_the_app_reads_never_spoils_the_ordinary_request() {
+        let param = |name: &str, location| pc_core::Param {
+            name: name.into(),
+            location,
+            file: "server.js".into(),
+            line: 1,
+        };
+        let endpoint = Endpoint {
+            id: "POST /login".into(),
+            method: "POST".into(),
+            path: "/login".into(),
+            file: "server.js".into(),
+            line: 1,
+            handler: None,
+            handler_file: None,
+            handler_line: None,
+            middlewares: vec![],
+            params: vec![
+                param("email", ParamLocation::Body),
+                param("Content-Type", ParamLocation::Header),
+                param("origin", ParamLocation::Header),
+                param("x-shop", ParamLocation::Header),
+            ],
+        };
+        let request = spec_for(&endpoint, &ProjectConfig::default(), None).build();
+        assert_eq!(request.headers["content-type"], "application/json");
+        assert_eq!(request.headers["x-shop"], "test");
+        assert!(!request.headers.contains_key("origin"));
+        let names: Vec<String> = inputs(&endpoint, &Sample::default())
+            .into_iter()
+            .map(|i| i.name)
+            .collect();
+        assert_eq!(names, ["email", "origin", "x-shop"]);
+    }
+
+    #[test]
+    fn a_middleware_that_also_runs_on_the_login_guards_nothing() {
+        let endpoint = |path: &str, middlewares: &[&str]| Endpoint {
+            id: format!("GET {path}"),
+            method: "GET".into(),
+            path: path.into(),
+            file: "server.js".into(),
+            line: 1,
+            handler: None,
+            handler_file: None,
+            handler_line: None,
+            middlewares: middlewares.iter().map(|m| (*m).to_owned()).collect(),
+            params: vec![],
+        };
+        let all = [
+            endpoint("/search", &["session", "auth.attachUser"]),
+            endpoint("/orders", &["session", "auth.attachUser", "auth.required"]),
+            endpoint("/user/sign-in", &["session", "auth.attachUser"]),
+        ];
+        let config = ProjectConfig::default();
+        let role = |i: usize| required_role(&all[i], &all, &config).map(|(role, _)| role);
+        assert_eq!(role(0), None);
+        assert_eq!(role(1), Some(Role::User));
+        for loads in [
+            "session",
+            "passport.initialize",
+            "passport.session",
+            "csrfToken",
+        ] {
+            assert!(!is_auth_middleware(loads), "{loads}");
+        }
+        for checks in [
+            "requireSession",
+            "passport.authenticate",
+            "verifyToken",
+            "isAdmin",
+        ] {
+            assert!(is_auth_middleware(checks), "{checks}");
+        }
+    }
+
+    #[test]
+    fn a_refused_baseline_says_what_to_add() {
+        assert!(refused(401, true).contains("`identities`"));
+        assert!(refused(403, false).starts_with("every identity"));
+        assert!(refused(406, true).contains("`samples`"));
     }
 
     #[test]

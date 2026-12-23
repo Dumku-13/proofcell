@@ -25,6 +25,7 @@ try {
     failed ||= session.status !== "completed";
     console.log(`\n== ${endpoint_id}: ${session.status} in ${Math.round((Date.now() - started) / 1000)} s, ${result.request_count} requests, left behind: ${leftovers(session.id) || "nothing"}`);
     if (session.error) console.log(session.error);
+    for (const w of session.warnings) console.log("WARNING", w);
     for (const line of result.sandbox?.mocked ?? []) console.log(`  mocked       ${line}`);
     for (const c of result.checks) console.log(`  ${c.outcome.padEnd(12)} ${c.rule_id.padEnd(26)} ${c.note ?? ""}`);
     for (const f of result.findings) console.log(`  FINDING ${f.severity} ${f.rule_id} (${f.source}) ${f.title} | ${f.param ?? ""} ${f.file ?? ""}:${f.line ?? ""}`);

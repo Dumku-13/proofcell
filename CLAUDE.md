@@ -48,7 +48,7 @@ The project path has a space: quote every path.
 - Stop processes by the id you started, never by name. No broad Docker clean-up: other projects' databases
   run on this machine.
 - 16 GB RAM and little disk: `cargo -j6` at most, no second target folder. Builds, Docker suites and Playwright
-  runs go through `node overnight/heavy.mjs <command>`: one at a time on the whole machine.
+  runs go through `node overnight/heavy.mjs <command>`: at most one build and one other at a time on the whole machine.
 - UTF-8 with LF. Files in `.proofcell/` are local scratch and are not committed.
 
 ## Sessions

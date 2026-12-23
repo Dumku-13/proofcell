@@ -564,31 +564,24 @@ fn config_scan_on_a_large_file_stays_fast() {
     // config::scan() used to call SourceFile::line_text for every node it
     // visited, not only the rare one that becomes a finding; line_text
     // itself rescans from the start of the file each call, so a large file
-    // made the whole walk quadratic in its size. 4000 lines of plain object
-    // literals -- large enough that the old behavior would take tens of
-    // seconds even in a debug build, small enough that a fixed one finishes
-    // in a blink.
-    let mut body = String::new();
-    for i in 0..4000 {
-        body.push_str(&format!(
-            "const o{i} = {{ a: {i}, b: 'x', c: {{ nested: {i} }} }};\n"
-        ));
-    }
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("big.js"), body).unwrap();
-
-    let start = std::time::Instant::now();
-    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
-    let elapsed = start.elapsed();
-
+    // made the whole walk quadratic in its size. Compares two sizes, because the time
+    // itself depends on how busy the machine is: four times the lines take about four
+    // times as long, and took sixteen times as long before.
+    let scan = |lines: usize| {
+        let body: String = (0..lines)
+            .map(|i| format!("const o{i} = {{ a: {i}, b: 'x', c: {{ nested: {i} }} }};\n"))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("big.js"), body).unwrap();
+        let start = std::time::Instant::now();
+        let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+        assert!(scan.skipped.is_empty(), "{:?}", scan.skipped);
+        start.elapsed()
+    };
+    // Something else may slow down one of them, but hardly every time.
     assert!(
-        scan.skipped.is_empty(),
-        "unexpected skip: {:?}",
-        scan.skipped
-    );
-    assert!(
-        elapsed.as_secs() < 5,
-        "config::scan should stay roughly linear in file size, took {elapsed:?}"
+        (0..4).any(|_| scan(4000) < scan(1000) * 9),
+        "config::scan should stay roughly linear in file size"
     );
 }
 

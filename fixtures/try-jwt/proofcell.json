@@ -1,0 +1,47 @@
+{
+  "entry": "server.js",
+  "port": 3000,
+  "env": {
+    "JWT_SECRET": "fixture-not-a-real-secret"
+  },
+  "identities": [
+    {
+      "role": "anonymous"
+    },
+    {
+      "role": "user",
+      "headers": {
+        "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJ1c2VyIn0.wyHgm3ApeA2qe2CX0EjoWkWO5ZkFpYiG4VrgWajjv54"
+      },
+      "owns": {
+        "id": "1"
+      }
+    },
+    {
+      "role": "admin",
+      "headers": {
+        "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjIsIm5hbWUiOiJyb290Iiwicm9sZSI6ImFkbWluIn0.vdLS7cJ_th0EXFXWubFhFRbBBZ1oAfHyhye5PeIOeBE"
+      }
+    }
+  ],
+  "access": {
+    "GET /v1/profile": "user",
+    "GET /v2/profile": "user",
+    "GET /v1/admin/users": "admin",
+    "GET /v2/admin/users": "admin"
+  },
+  "samples": {
+    "POST /login": {
+      "body": {
+        "username": "alice",
+        "password": "alice-pass"
+      }
+    },
+    "POST /v2/login": {
+      "body": {
+        "username": "alice",
+        "password": "alice-pass"
+      }
+    }
+  }
+}

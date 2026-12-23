@@ -93,6 +93,10 @@ fn finding(run: &DynamicRun<'_>, request: HttpRequest, response: HttpResponse) -
 impl Engine for Fake {
     fn endpoints(&self, root: &Path) -> Result<Vec<Endpoint>> {
         let text = std::fs::read_to_string(root.join("routes.txt"))?;
+        // As the real one does.
+        if let Ok(settings) = std::fs::read_to_string(root.join("proofcell.json")) {
+            serde_json::from_str::<ProjectConfig>(&settings)?;
+        }
         Ok(text
             .lines()
             .map(|path| Endpoint {
@@ -524,8 +528,9 @@ async fn failures_are_never_reported_as_success() {
     let id = app.run(&project).await;
     let session = app.finish(&id).await;
     assert_eq!(session["status"], "failed");
+    assert!(session["error"].is_string());
     assert!(
-        session["error"]
+        session["warnings"][0]
             .as_str()
             .unwrap()
             .contains("could not be removed")
@@ -811,6 +816,96 @@ async fn a_cancelled_run_still_reports_what_was_left_behind() {
         .await;
     let session = app.finish(&id).await;
     assert_eq!(session["status"], "cancelled");
-    let error = session["error"].as_str().unwrap();
-    assert!(error.contains("could not be removed"), "{error}");
+    assert_eq!(session["error"], Value::Null, "cancelling is no error");
+    let warning = session["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("could not be removed"), "{warning}");
+    for format in ["md", "html"] {
+        let at = format!("/api/sessions/{id}/report?format={format}");
+        assert!(
+            app.call("GET", &at, None)
+                .await
+                .1
+                .contains("could not be removed")
+        );
+    }
+}
+
+#[tokio::test]
+async fn saved_settings_replace_the_projects_own_and_never_touch_the_original() {
+    let app = App::new().await;
+    let src = app.dir.path().join("src");
+    std::fs::write(src.join("proofcell.json"), r#"{"port":1}"#).unwrap();
+    let project = app.import().await;
+    let base = format!("/api/projects/{project}");
+    let at = format!("{base}/settings");
+    let now = async || app.json("GET", &at, None).await;
+    assert_eq!(
+        now().await,
+        json!({ "text": r#"{"port":1}"#, "saved": false })
+    );
+    let notes = app.json("GET", &base, None).await["notes"].clone();
+    assert!(notes[0].as_str().unwrap().contains(".env"));
+
+    // Saving does not pick up what else changed in the original.
+    std::fs::write(src.join("routes.txt"), "/x\n/y").unwrap();
+    let mine = json!({ "text": r#"{"port":2}"#, "saved": true });
+    let saved = app
+        .json("PUT", &at, Some(json!({ "text": r#"{"port":2}"# })))
+        .await;
+    assert_eq!(
+        (&saved["endpoint_count"], &saved["notes"]),
+        (&json!(1), &notes)
+    );
+    assert_eq!(now().await, mine);
+
+    // Refused settings change nothing and leave no copy behind.
+    for bad in ["{", r#"{"port":"high"}"#] {
+        let (status, _) = app.call("PUT", &at, Some(json!({ "text": bad }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let huge = format!("{{}}{}", " ".repeat(256 * 1024));
+    let (status, _) = app.call("PUT", &at, Some(json!({ "text": huge }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(now().await, mine);
+    let copies = || {
+        std::fs::read_dir(app.dir.path().join("data/workspaces"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(copies(), 1);
+
+    // They outlive a new copy, until they are given up.
+    let synced = app.json("POST", &format!("{base}/sync"), None).await;
+    assert_eq!(synced["endpoint_count"], 2);
+    assert_eq!(now().await, mine);
+    app.json("DELETE", &at, None).await;
+    assert_eq!(
+        now().await,
+        json!({ "text": r#"{"port":1}"#, "saved": false })
+    );
+    assert_eq!(copies(), 1);
+    let original = std::fs::read_to_string(src.join("proofcell.json")).unwrap();
+    assert_eq!(original, r#"{"port":1}"#);
+}
+
+#[tokio::test]
+async fn settings_wait_for_a_run_and_go_with_the_project() {
+    let app = App::new().await;
+    let project = app.import().await;
+    let at = format!("/api/projects/{project}/settings");
+    let body = || Some(json!({ "text": "{}" }));
+    app.fake.hang.store(true, SeqCst);
+    let run = app.run(&project).await;
+    app.wait_for(&run, "testing").await;
+    assert_eq!(app.call("PUT", &at, body()).await.0, StatusCode::CONFLICT);
+    app.json("POST", &format!("/api/sessions/{run}/cancel"), None)
+        .await;
+    app.finish(&run).await;
+
+    app.json("PUT", &at, body()).await;
+    let key = format!("project_settings:{project}");
+    assert!(app.state.store.get(&key).await.unwrap().is_some());
+    app.call("DELETE", &format!("/api/projects/{project}"), None)
+        .await;
+    assert!(app.state.store.get(&key).await.unwrap().is_none());
 }

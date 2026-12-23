@@ -96,6 +96,7 @@ impl Engine for RealEngine {
             project_id: run.project_id,
             session_id: run.session_id,
             endpoint: run.endpoint,
+            endpoints: run.endpoints,
             config: run.config,
             suites: run.suites,
             target: run.target,
