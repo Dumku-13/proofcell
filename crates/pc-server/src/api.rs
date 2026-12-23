@@ -66,6 +66,10 @@ pub fn router(state: Shared, ui: Option<PathBuf>) -> Router {
         .route("/projects/{id}/tree", get(tree))
         .route("/projects/{id}/file", get(file))
         .route("/projects/{id}/config", get(config))
+        .route(
+            "/projects/{id}/settings",
+            get(settings).put(save_settings).delete(drop_settings),
+        )
         .route("/projects/{id}/endpoints", get(endpoints))
         .route("/projects/{id}/graph", get(graph))
         .route("/projects/{id}/scan", post(scan))
@@ -284,15 +288,48 @@ struct NewProject {
     name: Option<String>,
 }
 
-/// Copies and analyzes `source` into a new workspace folder. Leaves nothing behind on failure.
-async fn load(s: &Shared, source: PathBuf, mut project: Project) -> ApiResult<Project> {
+const SETTINGS_FILE: &str = "proofcell.json";
+const MAX_SETTINGS: usize = 256 * 1024;
+
+/// Where the settings a user saved in Proofcell are kept. They take the place of the
+/// project's own `proofcell.json` in every copy, so the original needs no change.
+fn settings_key(project: Uuid) -> String {
+    format!("project_settings:{project}")
+}
+
+/// Copies `source` into a new workspace.
+async fn load(
+    s: &Shared,
+    source: PathBuf,
+    project: Project,
+    settings: Option<String>,
+) -> ApiResult<Project> {
+    let data = s.data_dir.clone();
+    let copy = move |to: &Path| import::copy(&source, to, &data);
+    load_with(s, project, settings, copy).await
+}
+
+/// Fills and analyzes a new workspace folder. Leaves nothing behind on failure.
+async fn load_with(
+    s: &Shared,
+    mut project: Project,
+    settings: Option<String>,
+    copy: impl FnOnce(&Path) -> anyhow::Result<Vec<String>> + Send + 'static,
+) -> ApiResult<Project> {
     let dest = s
         .data_dir
         .join("workspaces")
         .join(Uuid::new_v4().to_string());
     project.workspace_path = dest.to_string_lossy().into_owned();
-    let (data, to) = (s.data_dir.clone(), dest.clone());
-    let copied = tokio::task::spawn_blocking(move || import::copy(&source, &to, &data)).await;
+    let to = dest.clone();
+    let copied = tokio::task::spawn_blocking(move || {
+        let notes = copy(&to)?;
+        if let Some(text) = settings {
+            std::fs::write(to.join(SETTINGS_FILE), text)?;
+        }
+        anyhow::Ok(notes)
+    })
+    .await;
     let loaded = async {
         project.notes = copied.map_err(bad)?.map_err(bad)?;
         let found = s.endpoints(&project).await.map_err(bad)?;
@@ -327,25 +364,86 @@ async fn add_project(
         endpoint_count: 0,
         notes: vec![],
     };
-    Ok(Json(load(&s, source, project).await?))
+    Ok(Json(load(&s, source, project, None).await?))
 }
 
 async fn sync_project(
     State(s): State<Shared>,
     UrlPath(id): UrlPath<Uuid>,
 ) -> ApiResult<Json<Project>> {
+    copy_again(s, id, true).await
+}
+
+async fn copy_again(s: Shared, id: Uuid, keep_settings: bool) -> ApiResult<Json<Project>> {
     // A task of its own: a client that hangs up must not end this halfway.
     tokio::spawn(async move {
         let _change = s.change_project(id).ok_or_else(in_use)?;
         let project = find_project(&s, id).await?;
         let source = import::check_source(&project.source_path, &s.data_dir).map_err(bad)?;
         let old = project.workspace_path.clone();
-        let project = load(&s, source, project).await?;
+        let settings = match keep_settings {
+            true => s.store.get(&settings_key(id)).await?,
+            false => None,
+        };
+        let project = load(&s, source, project, settings).await?;
+        if !keep_settings {
+            s.store.unset(&settings_key(id)).await?;
+        }
         drop_workspace(&s, &old).await;
         Ok(Json(project))
     })
     .await
     .map_err(bad)?
+}
+
+async fn settings(State(s): State<Shared>, UrlPath(id): UrlPath<Uuid>) -> ApiResult<Json<Value>> {
+    let _hold = s.use_project(id).ok_or_else(in_use)?;
+    let project = find_project(&s, id).await?;
+    let saved = s.store.get(&settings_key(id)).await?;
+    let file = Path::new(&project.workspace_path).join(SETTINGS_FILE);
+    let text = match tokio::fs::read_to_string(&file).await {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(bad(format!("Cannot read {SETTINGS_FILE}: {e}"))),
+    };
+    Ok(Json(json!({ "text": text, "saved": saved.is_some() })))
+}
+
+#[derive(Deserialize)]
+struct NewSettings {
+    text: String,
+}
+
+async fn save_settings(
+    State(s): State<Shared>,
+    UrlPath(id): UrlPath<Uuid>,
+    Json(NewSettings { text }): Json<NewSettings>,
+) -> ApiResult<Json<Project>> {
+    if text.len() > MAX_SETTINGS {
+        return Err(bad("These settings are over 256 KB"));
+    }
+    tokio::spawn(async move {
+        let _change = s.change_project(id).ok_or_else(in_use)?;
+        let project = find_project(&s, id).await?;
+        let old = project.workspace_path.clone();
+        // From our own copy: saving settings must not pick up other changes to the project.
+        let (from, notes) = (PathBuf::from(&old), project.notes.clone());
+        let copy = move |to: &Path| import::copy_workspace(&from, to).map(|()| notes);
+        let project = load_with(&s, project, Some(text.clone()), copy).await?;
+        s.store.set(&settings_key(id), &text).await?;
+        drop_workspace(&s, &old).await;
+        Ok(Json(project))
+    })
+    .await
+    .map_err(bad)?
+}
+
+/// Back to the project's own file, which only the original folder still has.
+async fn drop_settings(
+    State(s): State<Shared>,
+    UrlPath(id): UrlPath<Uuid>,
+) -> ApiResult<Json<Project>> {
+    copy_again(s, id, false).await
 }
 
 fn in_use() -> ApiError {
@@ -372,6 +470,7 @@ async fn delete_project(
     let _change = s.change_project(id).ok_or_else(in_use)?;
     let project = find_project(&s, id).await?;
     s.store.delete_project(id).await?;
+    s.store.unset(&settings_key(id)).await?;
     drop_workspace(&s, &project.workspace_path).await;
     if s.engine.docker_version().await.is_some() {
         match s.engine.remove_images(id).await {

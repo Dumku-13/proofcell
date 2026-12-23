@@ -442,6 +442,14 @@ impl Store {
         Ok(())
     }
 
+    pub async fn unset(&self, key: &str) -> Result<()> {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn get(&self, key: &str) -> Result<Option<String>> {
         Ok(sqlx::query("SELECT value FROM settings WHERE key = ?")
             .bind(key)
