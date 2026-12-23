@@ -13,7 +13,7 @@ test("the plate shows every endpoint, what was found and what was never tested",
 
   // The key explains what is on screen, and nothing else.
   const key = page.getByRole("list", { name: "Key to the plate" }).getByRole("listitem");
-  await expect(key).toHaveText([/Never tested$/, /Worst finding critical$/]);
+  await expect(key).toHaveText(["Never tested", "Worst finding critical"]);
 
   // Arrows walk the wells, Enter opens the endpoint.
   await wells(page).first().focus();

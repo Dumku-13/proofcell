@@ -21,6 +21,18 @@ const FILL: Record<Severity, string> = {
   info: "var(--color-info)",
 };
 
+/**
+ * The severity's initial, drawn: as text it would count as words of the link that
+ * its name does not say.
+ */
+const INITIAL: Record<Severity, string> = {
+  critical: "M17 10.5a4.5 4.5 0 1 0 0 7",
+  high: "M10.75 9.5v9M17.25 9.5v9M10.75 14h6.5",
+  medium: "M9.75 18.5v-9l4.25 5 4.25-5v9",
+  low: "M11.5 9.5v9h6",
+  info: "M14 9.5v9M11.75 9.5h4.5M11.75 18.5h4.5",
+};
+
 type Mark = Pick<Well, "state" | "severity" | "later" | "stale">;
 
 /** The drawing of one well. Shape carries the state; colour only repeats it. */
@@ -54,9 +66,7 @@ export function WellGlyph({ well, className }: { well: Mark; className?: string 
       {state === "found" && severity && (
         <>
           <circle cx="14" cy="14" r="10.5" fill={FILL[severity]} />
-          <text x="14" y="18.2" textAnchor="middle" fontSize="12" fontWeight="750" fill="var(--color-bg)">
-            {SEVERITY_LABEL[severity].charAt(0)}
-          </text>
+          <path d={INITIAL[severity]} fill="none" stroke="var(--color-bg)" strokeWidth="2.25" />
         </>
       )}
       {/* A run since did not finish: a dashed ring around the older result. */}

@@ -24,6 +24,7 @@ export function Checks({ sessionId, checks, live }: { sessionId: string; checks:
   }
   return (
     <div>
+      <h2 className="sr-only">Checks by suite</h2>
       <div role="group" aria-label="Show checks by outcome" className="flex flex-wrap items-center gap-2 px-4 py-2">
         {OUTCOME_ORDER.map((outcome) => (
           <button
