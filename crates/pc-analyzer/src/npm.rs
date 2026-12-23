@@ -5,6 +5,10 @@
 //! Only versions, tags and `npm:` aliases are installed, and lockfiles are cleared of
 //! everything else. No refused address is repeated in a message: it may hold a password.
 
+mod inventory;
+
+pub use inventory::{Installed, Inventory, inventory};
+
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
