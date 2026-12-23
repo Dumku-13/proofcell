@@ -10,14 +10,16 @@ Tonight's sessions, checks and incidents are in `OVERNIGHT_STATUS.md`, the queue
 - Tried on a real project, OWASP Juice Shop v20.5.0, inside the sandbox: four endpoints. Results and limits are in
   `OVERNIGHT_STATUS.md`.
 
+- The UI is redesigned as a whole and merged: shell, dependency map for large apps, live run, results, settings.
+- Large projects are read once, in parallel. pnpm lockfiles, uploads as inputs, start-up errors that say what to do.
+- No check passes unless a request got through; findings name the input and the endpoint they belong to.
+
 ## Open branches
-- `claude/ui-51aae2`: redesign of the whole UI, in review.
-- `claude/engine-ac21cc`: reused installs, then the rest of the engine queue.
-- `claude/tester`: sample apps; merged up to `0e68646`.
+Workers continue on `claude/engine-ac21cc`, `claude/ui-51aae2` and `claude/tester`; see `OVERNIGHT_STATUS.md` for what is merged.
 
 ## Next
-1. Merge the redesign after its checks pass, then run every suite once more on the merged branch.
-2. The engine queue: lockfiles, start-up errors, file uploads as inputs.
+1. The final round of tonight: every suite on the merged branch, start from a clean copy, report.
+2. A login that is only found in the source: tests need a sample with a working password.
 3. FastAPI as a second stack.
 4. Semgrep next to our own source analysis, named in the brief and left out so far.
 
