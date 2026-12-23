@@ -270,6 +270,35 @@ pub struct Session {
     #[serde(default)]
     pub warnings: Vec<String>,
     pub counts: SeverityCounts,
+    /// How the checks ended, set when the run is over. Missing for a run that is still going,
+    /// was interrupted, or is from before this was kept: then nothing is known of them.
+    #[serde(default)]
+    pub checks: Option<CheckCounts>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct CheckCounts {
+    pub passed: u32,
+    pub failed: u32,
+    pub inconclusive: u32,
+    pub skipped: u32,
+}
+
+impl CheckCounts {
+    pub fn add(&mut self, outcome: CheckOutcome) {
+        match outcome {
+            CheckOutcome::Passed => self.passed += 1,
+            CheckOutcome::Failed => self.failed += 1,
+            CheckOutcome::Inconclusive => self.inconclusive += 1,
+            CheckOutcome::Skipped => self.skipped += 1,
+        }
+    }
+
+    /// Most of the checks that ran could not tell, so the run is no clean result.
+    pub fn mostly_unproven(&self) -> bool {
+        self.inconclusive > self.passed + self.failed
+    }
 }
 
 impl SessionStatus {
@@ -603,6 +632,19 @@ impl Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_is_unproven_when_most_checks_that_ran_could_not_tell() {
+        let of = |passed, failed, inconclusive| CheckCounts {
+            passed,
+            failed,
+            inconclusive,
+            skipped: 9,
+        };
+        assert!(of(2, 0, 13).mostly_unproven());
+        assert!(!of(2, 1, 3).mostly_unproven());
+        assert!(!of(0, 0, 0).mostly_unproven());
+    }
 
     #[test]
     fn fingerprint_is_stable_and_separates_parts() {

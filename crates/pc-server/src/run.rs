@@ -6,8 +6,9 @@ use crate::state::{ActiveRun, Shared};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use pc_core::{
-    CheckOutcome, CheckResult, EventKind, EventSink, Finding, HttpRequest, HttpResponse, Project,
-    SandboxState, Session, SessionEvent, SessionStatus, SeverityCounts, Suite,
+    CheckCounts, CheckOutcome, CheckResult, EventKind, EventSink, Finding, HttpRequest,
+    HttpResponse, Project, SandboxState, Session, SessionEvent, SessionStatus, SeverityCounts,
+    Suite,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ struct SessionSink {
 struct Queue {
     last_seq: u64,
     counts: SeverityCounts,
+    outcomes: CheckCounts,
     /// Suites that reported at least one check.
     checked: Vec<Suite>,
     /// Why part of the results is not in the database, if that happened.
@@ -61,6 +63,11 @@ impl SessionSink {
             && let Ok(suite) = serde_json::from_value(data["suite"].clone())
         {
             queue.checked.push(suite);
+        }
+        if kind == EventKind::Check
+            && let Ok(outcome) = serde_json::from_value(data["outcome"].clone())
+        {
+            queue.outcomes.add(outcome);
         }
         let event = SessionEvent {
             seq: queue.last_seq,
@@ -182,6 +189,7 @@ pub async fn start(
         inner: Mutex::new(Queue {
             last_seq: 0,
             counts: SeverityCounts::default(),
+            outcomes: CheckCounts::default(),
             checked: Vec::new(),
             lost: None,
             sender: Some(tx),
@@ -274,6 +282,7 @@ async fn supervise(
     });
     session.status = status;
     session.counts = sink.queue().counts;
+    session.checks = Some(sink.queue().outcomes);
     // Saved before the final event goes out: clients reload the session when they see it.
     if let Err(e) = state.store.save_session(&session).await {
         tracing::error!("could not store session {id}: {e:#}");

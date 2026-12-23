@@ -758,6 +758,18 @@ async fn untested_is_never_shown_as_clean() {
         .find(|c| c["suite"] == "validation")
         .expect("a suite without checks is reported");
     assert_eq!(silent["outcome"], "skipped");
+    // The list of runs says how the checks ended, without loading each result.
+    let count = |outcome: &str| {
+        let checks = result["checks"].as_array().unwrap().iter();
+        checks.filter(|c| c["outcome"] == outcome).count()
+    };
+    let runs = app.json("GET", "/api/sessions", None).await;
+    let listed = runs.as_array().unwrap().iter().find(|s| s["id"] == *id);
+    let checks = &listed.expect("the run is listed")["checks"];
+    assert!(count("skipped") > 0);
+    for outcome in ["passed", "failed", "inconclusive", "skipped"] {
+        assert_eq!(checks[outcome], count(outcome), "{outcome}");
+    }
     assert_eq!(open().await, json!([]), "this run did test it again");
 
     // A file that could not be read shows up in the scan's own results.

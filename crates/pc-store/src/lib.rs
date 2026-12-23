@@ -517,6 +517,7 @@ mod tests {
             error: None,
             warnings: vec![],
             counts: SeverityCounts::default(),
+            checks: None,
         }
     }
 

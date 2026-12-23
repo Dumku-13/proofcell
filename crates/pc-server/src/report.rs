@@ -105,6 +105,15 @@ fn summary(r: &SessionResult) -> String {
             " {unproven} further checks were skipped or inconclusive, so they prove nothing."
         );
     }
+    let mut outcomes = pc_core::CheckCounts::default();
+    r.checks.iter().for_each(|c| outcomes.add(c.outcome));
+    if outcomes.mostly_unproven() {
+        // First, or the figures would be read as a clean result.
+        text.insert_str(
+            0,
+            "Most checks could not tell whether the endpoint is safe, so this is not a clean result. ",
+        );
+    }
     if r.session.status != pc_core::SessionStatus::Completed {
         let _ = write!(
             text,

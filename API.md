@@ -39,7 +39,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | GET `/api/projects/{id}/sbom` | | CycloneDX 1.6 JSON file |
 | GET `/api/sessions?project=` | | `Session[]`, newest first |
 | POST `/api/sessions` | `{ project_id, endpoint_id, suites: Suite[] }` | `Session` |
-| GET `/api/sessions/{id}` | | `Session` |
+| GET `/api/sessions/{id}` | | `Session`. `checks` says how its checks ended once it is over; without it, or with mostly inconclusive ones, a run without findings is not a clean one |
 | GET `/api/sessions/{id}/result` | | `SessionResult` (works while running too) |
 | GET `/api/sessions/{id}/diff?before=` | | `SessionDiff`; without `before`, the previous completed run of the same endpoint (404 if none) |
 | POST `/api/sessions/{id}/cancel` | | `Session` |

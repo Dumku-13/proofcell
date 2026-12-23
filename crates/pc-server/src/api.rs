@@ -721,6 +721,7 @@ async fn add_session(
         error: None,
         warnings: vec![],
         counts: SeverityCounts::default(),
+        checks: None,
     };
     run::start(&s, session.clone(), project, hold).await?;
     Ok(Json(session))
