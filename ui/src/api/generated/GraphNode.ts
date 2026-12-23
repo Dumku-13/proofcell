@@ -12,4 +12,9 @@ note: string | null,
  * it. `false` means the app only loads it in order to start. Absent where that is
  * not told apart.
  */
-used_by_endpoint?: boolean, };
+used_by_endpoint?: boolean, 
+/**
+ * Counted as used only because it is loaded by a file the endpoint uses: no use of it by
+ * name was found. Such a use can be missed, so its findings are shown, marked as unsure.
+ */
+use_uncertain?: boolean, };

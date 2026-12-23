@@ -40,6 +40,6 @@ The lead edits this file. Workers take the first open task in their list and log
 - [x] `handler_file` / `handler_line` in `pc-core`; findings point at the handler once the engine fills them.
 - [x] `/api/projects/{id}/settings`: settings kept by Proofcell, so the user's folder need not change.
 - [x] `Session.warnings`; clearer reasons for inconclusive checks; fewer false "needs no credentials".
-- [ ] Source scan: a query passed on through a small helper function is missed (tester, area 3).
+- [x] Source scan: helpers declared inside a function such as `main()` are followed (tester, area 3).
 - [ ] An endpoint that only takes a file upload should say so instead of "no input".
 - [ ] Review, merge, full regression, report.

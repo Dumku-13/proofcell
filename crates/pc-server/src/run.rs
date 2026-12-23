@@ -450,6 +450,8 @@ async fn work(
     Ok(())
 }
 
+const UNSURE: &str = "This file is loaded by code the endpoint uses, but no use of it by the endpoint was found, so the problem may belong to other routes.";
+
 /// The white-box suite, limited to files this endpoint uses.
 async fn scan_files(
     state: &Shared,
@@ -468,10 +470,16 @@ async fn scan_files(
         .filter(|n| n.file.is_some())
         .partition(|n| n.used_by_endpoint == Some(false));
     let files: Vec<&str> = own.iter().filter_map(|n| n.file.as_deref()).collect();
+    // Shown all the same, since a use can be missed, but not as if it were certain.
+    let unsure: Vec<&str> = own
+        .iter()
+        .filter(|n| n.use_uncertain)
+        .filter_map(|n| n.file.as_deref())
+        .collect();
     let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);
     let scan = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
     // Informational notes are not failures.
-    let (mut found, mut problems) = (0, 0);
+    let (mut found, mut problems, mut maybe) = (0, 0, 0);
     // Files with a finding that is left out here, so this run cannot speak for them.
     let mut elsewhere = std::collections::HashSet::new();
     for mut finding in scan.findings {
@@ -486,9 +494,20 @@ async fn scan_files(
             finding
                 .endpoint_id
                 .get_or_insert_with(|| endpoint_id.to_owned());
+            let problem = u32::from(finding.severity > pc_core::Severity::Info);
+            if finding.file.as_deref().is_some_and(|f| unsure.contains(&f)) {
+                finding.confidence = pc_core::Confidence::Low;
+                let note = finding.evidence.note.get_or_insert_default();
+                if !note.is_empty() {
+                    note.push(' ');
+                }
+                note.push_str(UNSURE);
+                maybe += problem;
+            } else {
+                problems += problem;
+            }
             sink.emit(EventKind::Finding, serde_json::to_value(&finding)?);
             found += 1;
-            problems += u32::from(finding.severity > pc_core::Severity::Info);
         } else {
             elsewhere.extend(finding.file);
         }
@@ -531,20 +550,24 @@ async fn scan_files(
         note: Some(note),
         covered: vec![],
     };
+    let doubt = match maybe {
+        0 => String::new(),
+        n => format!(", {n} of them in files the endpoint may not use"),
+    };
     let mut checks = vec![check(
         "static",
         "Source analysis of the files this endpoint uses",
         if problems > 0 {
             CheckOutcome::Failed
-        } else if read == 0 {
+        } else if read == 0 || maybe > 0 {
             CheckOutcome::Inconclusive
         } else {
             CheckOutcome::Passed
         },
         match others.len() {
-            0 => format!("{read} files read, {found} findings"),
+            0 => format!("{read} files read, {found} findings{doubt}"),
             n => format!(
-                "{read} files read, {found} findings. The app loads {n} more {} that this \
+                "{read} files read, {found} findings{doubt}. The app loads {n} more {} that this \
                  endpoint does not use; the source scan of the project covers the whole app",
                 if n == 1 { "file" } else { "files" }
             ),

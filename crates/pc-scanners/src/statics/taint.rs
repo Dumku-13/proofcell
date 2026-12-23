@@ -222,11 +222,17 @@ impl<'t> Engine<'t> {
                 }
             });
             for node in entries {
-                if self.visited.contains(&(index, node.id())) {
-                    continue;
+                // The function around it comes first, such as `async function main()`: it
+                // reaches the handler with the names declared there.
+                let around = std::iter::successors(node.parent(), |n| n.parent())
+                    .filter(|n| is_function(*n))
+                    .last();
+                for function in around.into_iter().chain([node]) {
+                    if !self.visited.contains(&(index, function.id())) {
+                        let env = self.module(index).env.clone();
+                        self.run_function(index, function, env, &[], 0);
+                    }
                 }
-                let env = self.module(index).env.clone();
-                self.run_function(index, node, env, &[], 0);
             }
         }
     }
