@@ -151,6 +151,12 @@ pub(crate) fn build(
     }
 
     let env = fake_env(analysis, selection);
+    let requested: BTreeSet<&String> = selection
+        .sources
+        .iter()
+        .filter_map(|p| analysis.id_of(p))
+        .flat_map(|id| &analysis.facts[id].hosts.requested)
+        .collect();
     for path in &selection.sources {
         let Some(id) = analysis.id_of(path) else {
             continue;
@@ -213,7 +219,9 @@ pub(crate) fn build(
             );
             b.edge(&from, &to, "reads");
         }
-        for host in &facts.hosts {
+        let kept = facts.hosts.named.iter();
+        let kept = kept.filter(|(name, _)| requested.contains(name));
+        for host in facts.hosts.direct.iter().chain(kept.map(|(_, host)| host)) {
             let to = b.node(
                 NodeKind::Service,
                 "service",

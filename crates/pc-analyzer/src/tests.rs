@@ -759,6 +759,63 @@ fn typescript_path_aliases_are_followed() {
 }
 
 #[test]
+fn only_addresses_that_are_requested_are_services() {
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","axios":"1"}}"#,
+        ),
+        (
+            "server.js",
+            r#"
+            const express = require('express');
+            const axios = require('axios');
+            const http = require('node:http');
+            const config = require('./config');
+            const app = express();
+            const api = axios.create({ baseURL: 'https://created.example.com' });
+            const HELP = 'https://help.example.com';
+            const links = [{ url: 'https://twitter.example.com/x' }];
+            app.get('/', async (req, res) => {
+                await fetch('https://direct.example.com/a');
+                await axios.post(`https://templated.example.com/${req.query.id}`);
+                await api.get('/x');
+                await fetch(`${config.paymentsUrl}/pay`);
+                await downloadToFile('wss://helper.example.com/f');
+                res.send('<a href="https://html.example.com">' + HELP + 'https://text.example.com');
+                res.redirect('https://redirect.example.com');
+            });
+            http.createServer((req, res) => res.end('https://served.example.com')).listen(1);
+            app.listen(3000);
+            "#,
+        ),
+        (
+            "config.js",
+            "module.exports = { paymentsUrl: process.env.P || 'https://kept.example.com/v1' };",
+        ),
+    ]);
+    let endpoint = list_endpoints(dir.path()).unwrap().remove(0);
+    let graph = crate::trace(dir.path(), &endpoint).unwrap();
+    let mut services: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Service)
+        .map(|n| n.label.as_str())
+        .collect();
+    services.sort_unstable();
+    assert_eq!(
+        services,
+        [
+            "created.example.com",
+            "direct.example.com",
+            "helper.example.com",
+            "kept.example.com",
+            "templated.example.com",
+        ]
+    );
+}
+
+#[test]
 fn a_service_the_sandbox_cannot_provide_is_shown_as_missing() {
     let root = fixture("engine-missing-service");
     let endpoint = list_endpoints(&root)
