@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use bollard::Docker;
 use docker::{ContainerSpec, NODE_IMAGE, Owner};
 use gateway::{Gateway, lock};
+use image::ImageOwner;
 use pc_core::{
     BuildPlan, Callback, Canary, CanaryKind, EventKind, EventSink, Guard, HttpRequest,
     HttpResponse, ProjectConfig, SandboxContainer, SandboxInfo, SandboxState, Target, TargetError,
@@ -49,6 +50,8 @@ pub struct SandboxSpec {
     pub id: String,
     /// Which Proofcell this belongs to; `cleanup_orphans` removes only its own.
     pub instance: String,
+    /// The project the image belongs to, for `remove_images`.
+    pub project: String,
     pub root: PathBuf,
     pub config: ProjectConfig,
     pub plan: BuildPlan,
@@ -150,6 +153,11 @@ impl Sandbox {
             valid_id(&spec.instance),
             "invalid instance {:?}",
             spec.instance
+        );
+        ensure!(
+            valid_id(&spec.project),
+            "invalid project {:?}",
+            spec.project
         );
         let id = spec.id.clone();
         guard.open(&id)?;
@@ -308,9 +316,13 @@ async fn launch(
     let port = spec.config.port.unwrap_or(3000);
     let settings = json!({ "port": port, "entry": spec.plan.entry });
     let preload = PRELOAD.replace("__SETTINGS__", &settings.to_string());
-    let context = image::context(&spec.root, &spec.plan, &preload, sink.as_ref())?;
+    let images = ImageOwner {
+        instance: &spec.instance,
+        project: &spec.project,
+    };
+    let context = image::context(&spec.root, &spec.plan, &preload, images, sink.as_ref())?;
     let (tag, typescript) = (context.tag.clone(), context.typescript);
-    image::build(&docker, context, guard, sink.as_ref()).await?;
+    image::build(&docker, context, images, guard, sink.as_ref()).await?;
     for service in &spec.plan.services {
         let image = services::definition(service.kind).image;
         docker::ensure_image(&docker, image, sink.as_ref()).await?;
@@ -590,6 +602,15 @@ pub async fn docker_version() -> Option<String> {
         .ok()?
         .ok()?
         .version
+}
+
+/// Removes the images built for a project of this instance, when the project goes or its
+/// files are replaced. Returns how many; fails if one is still in use.
+pub async fn remove_images(instance: &str, project: &str) -> Result<usize> {
+    ensure!(valid_id(instance), "invalid instance {instance:?}");
+    ensure!(valid_id(project), "invalid project {project:?}");
+    let docker = docker::connect()?;
+    image::remove(&docker, ImageOwner { instance, project }, 0, None).await
 }
 
 /// Removes every sandbox this instance left behind, for example by a crash. Built images

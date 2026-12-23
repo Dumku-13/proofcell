@@ -9,15 +9,18 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
-    ListContainersOptionsBuilder, ListNetworksOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder, StartContainerOptions, WaitContainerOptions,
+    ListContainersOptionsBuilder, ListImagesOptionsBuilder, ListNetworksOptionsBuilder,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder,
+    StartContainerOptions, WaitContainerOptions,
 };
 use futures_util::StreamExt;
 use pc_core::{
     CanaryKind, EventKind, EventSink, Guard, GuardError, HttpRequest, HttpResponse, MemorySink,
     Target, TargetError,
 };
-use pc_sandbox::{Limits, Sandbox, SandboxSpec, cleanup_orphans, destroy, docker_version};
+use pc_sandbox::{
+    Limits, Sandbox, SandboxSpec, cleanup_orphans, destroy, docker_version, remove_images,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -62,6 +65,7 @@ fn spec(id: &str, root: &Path, endpoint: &str) -> SandboxSpec {
         id: id.to_owned(),
         // An instance of its own per sandbox, so tests can run side by side.
         instance: id.to_owned(),
+        project: id.to_owned(),
         root: root.to_owned(),
         config: pc_analyzer::load_config(root).unwrap(),
         plan: pc_analyzer::plan(root, endpoint).unwrap(),
@@ -90,7 +94,33 @@ impl Drop for Cleanup {
             if let Err(error) = destroy(&self.0).await {
                 eprintln!("could not remove sandbox {}: {error:#}", self.0);
             }
+            remove_test_images(&self.0).await;
         });
+    }
+}
+
+/// Removes the final image of a test instance. The layers under it stay as a cache, so
+/// that the next run does not install everything again.
+async fn remove_test_images(instance: &str) {
+    let filters = HashMap::from([(
+        "label".to_owned(),
+        vec![format!("proofcell.instance={instance}")],
+    )]);
+    let options = ListImagesOptionsBuilder::default()
+        .filters(&filters)
+        .build();
+    for image in docker()
+        .list_images(Some(options))
+        .await
+        .unwrap_or_default()
+    {
+        let keep_layers = RemoveImageOptionsBuilder::default()
+            .force(true)
+            .noprune(true)
+            .build();
+        let _ = docker()
+            .remove_image(&image.id, Some(keep_layers), None)
+            .await;
     }
 }
 
@@ -1020,10 +1050,18 @@ fn unseen_copy(name: &str) -> tempfile::TempDir {
     dir
 }
 
-async fn timed_start(label: &str, root: &Path, endpoint: &str) -> (Duration, Vec<String>) {
+async fn timed_start(
+    label: &str,
+    root: &Path,
+    endpoint: &str,
+    owner: &str,
+) -> (Duration, Vec<String>) {
     let id = new_id();
     let _cleanup = Cleanup(id.clone());
-    let spec = spec(&id, root, endpoint);
+    let mut spec = spec(&id, root, endpoint);
+    // Two runs of one project of one instance.
+    spec.instance = owner.to_owned();
+    spec.project = owner.to_owned();
     let sink = Arc::new(Timeline::default());
     let began = std::time::Instant::now();
     let _sandbox = Sandbox::start(spec, guard(), sink.clone()).await.unwrap();
@@ -1046,8 +1084,15 @@ async fn a_second_run_skips_the_build() {
         ("engine-ts-postgres", "GET /api/users/:id"),
     ] {
         let project = unseen_copy(name);
-        let (cold, first) = timed_start(&format!("{name} cold"), project.path(), endpoint).await;
-        let (warm, second) = timed_start(&format!("{name} warm"), project.path(), endpoint).await;
+        let owner = new_id();
+        let cold = format!("{name} cold");
+        let (cold, first) = timed_start(&cold, project.path(), endpoint, &owner).await;
+        let warm = format!("{name} warm");
+        let (warm, second) = timed_start(&warm, project.path(), endpoint, &owner).await;
+        // What the server does when the project is deleted. The cold run's image is the
+        // one the warm run used, so there is exactly one.
+        assert_eq!(remove_images(&owner, &owner).await.unwrap(), 1);
+        assert_eq!(remove_images(&owner, &owner).await.unwrap(), 0);
         assert!(first.iter().any(|l| l.starts_with("Step 1/")), "{first:?}");
         assert!(!second.iter().any(|l| l.starts_with("Step ")), "{second:?}");
         assert!(

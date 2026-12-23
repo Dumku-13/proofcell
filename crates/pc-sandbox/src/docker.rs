@@ -23,6 +23,7 @@ use tokio::io::AsyncWriteExt;
 pub(crate) const LABEL: &str = "proofcell";
 pub(crate) const SANDBOX_LABEL: &str = "proofcell.sandbox";
 /// Which Proofcell created it, so that two on one machine leave each other alone.
+pub(crate) const PROJECT_LABEL: &str = "proofcell.project";
 pub(crate) const INSTANCE_LABEL: &str = "proofcell.instance";
 pub(crate) const NODE_IMAGE: &str = "node:24-slim";
 
