@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Endpoint, Session, SessionStatus, SeverityCounts, Suite } from "../api/types";
-import { buildPlate, coverage, wellName } from "./plate";
+import { buildPlate, coverage, wellName, wellResult } from "./plate";
 
 const endpoint = (id: string): Endpoint => {
   const [method = "GET", path = "/"] = id.split(" ");
@@ -85,6 +85,12 @@ describe("plate", () => {
     const stale = only(sessions, "2026-01-05T00:00:00Z");
     expect(stale.stale).toBe(true);
     expect(wellName(stale)).toContain("copied again since");
+  });
+
+  it("says the last result in words", () => {
+    expect(wellResult(only([]))).toBe("Never tested");
+    expect(wellResult(only([run("GET /a", "cancelled")]))).toBe("Run cancelled");
+    expect(wellResult(only([run("GET /a", "completed", { counts: { high: 1, low: 1 } })]))).toBe("High, 2 findings");
   });
 
   it("counts what was never looked at first", () => {

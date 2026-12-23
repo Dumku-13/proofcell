@@ -1,13 +1,17 @@
 /**
  * The plate: a project's endpoints as wells, so what was never tested is as plain
- * as what was found. Every well is a link; hovering or focusing one reads it out.
+ * as what was found. Every well is a link. A small project names each well; a
+ * large one is bare wells, read out on hover and focus.
  */
 import { Link } from "@tanstack/react-router";
-import { useState, type KeyboardEvent } from "react";
-import type { Endpoint, Session, Severity } from "../api/types";
-import { buildPlate, coverage, wellName, type Well, type WellState } from "../lib/plate";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
+import type { Severity } from "../api/types";
+import { coverage, wellName, type Plate as PlateData, type Well, type WellState } from "../lib/plate";
 import { SEVERITY_LABEL } from "../lib/severity";
 import { cx } from "./ui";
+
+/** Above this many endpoints the wells are too many to name. */
+const NAMED = 30;
 
 const FILL: Record<Severity, string> = {
   critical: "var(--color-critical)",
@@ -34,7 +38,7 @@ export function WellGlyph({ well, className }: { well: Mark; className?: string 
       {state === "read" && (
         <>
           <circle cx="14" cy="14" r="9.5" fill="none" stroke="var(--color-ink-3)" strokeWidth="1.5" />
-          <rect x="10" y="13" width="8" height="2" fill="var(--color-ink-3)" />
+          <rect x="9.5" y="12.75" width="9" height="2.5" fill="var(--color-ink-3)" />
         </>
       )}
       {state === "unfinished" && (
@@ -55,20 +59,19 @@ export function WellGlyph({ well, className }: { well: Mark; className?: string 
           </text>
         </>
       )}
-      {/* Around the result: what has happened since. */}
+      {/* A run since did not finish: a dashed ring around the older result. */}
       {well.later && (
         <circle cx="14" cy="14" r="13" fill="none" stroke="var(--color-ink-2)" strokeWidth="1.25" strokeDasharray="4 4" />
       )}
-      {well.stale && !well.later && (
-        <circle cx="14" cy="14" r="13" fill="none" stroke="var(--color-ink-3)" strokeWidth="1.5" strokeDasharray="0.1 4" strokeLinecap="round" />
-      )}
+      {/* The code was copied since: a flag on the corner. */}
+      {well.stale && <path d="M22 0l6 6-6 6-6-6z" fill="var(--color-bone)" stroke="var(--color-bg)" strokeWidth="1.5" />}
     </svg>
   );
 }
 
 const WELL = "a[data-well]";
 
-/** Arrows walk the wells; up and down go to the neighbouring rows. */
+/** Arrows walk the wells; up and down go to the neighbouring groups. */
 function move(event: KeyboardEvent<HTMLElement>) {
   const root = event.currentTarget;
   const wells = [...root.querySelectorAll<HTMLAnchorElement>(WELL)];
@@ -97,38 +100,67 @@ function move(event: KeyboardEvent<HTMLElement>) {
   next?.focus();
 }
 
-export function Plate({
-  projectId,
-  projectName,
-  endpoints,
-  sessions,
-  copiedAt,
-  legend = true,
-}: {
-  projectId: string;
-  projectName: string;
-  endpoints: Endpoint[];
-  sessions: Session[];
-  /** When the project's code was last copied. */
-  copiedAt: string;
-  legend?: boolean;
-}) {
-  const plate = buildPlate(endpoints, sessions.filter((s) => s.project_id === projectId), copiedAt);
-  const [read, setRead] = useState<Well | null>(null);
-  // A few wells can be large; many are set small, in columns.
-  const columns = plate.total > 24;
-  // The row labels share one column, as wide as the longest segment.
-  const label = `${Math.min(16, Math.max(...plate.rows.map((row) => row.segment.length)) + 1)}ch`;
+export function Plate({ projectId, projectName, plate }: { projectId: string; projectName: string; plate: PlateData }) {
   if (!plate.total) return <p className="text-sm text-ink-3">No Express routes were found, so there is nothing to test.</p>;
   return (
     <div className="space-y-2">
       <p className="text-sm text-ink-2">{coverage(plate)}</p>
+      {plate.total > NAMED ? (
+        <BarePlate projectId={projectId} projectName={projectName} plate={plate} />
+      ) : (
+        <NamedPlate projectId={projectId} projectName={projectName} plate={plate} />
+      )}
+    </div>
+  );
+}
+
+type Props = { projectId: string; projectName: string; plate: PlateData };
+
+/** A column per path group, each well with its method and path. */
+function NamedPlate({ projectId, projectName, plate }: Props) {
+  return (
+    <div
+      role="group"
+      aria-label={`Plate of ${projectName}`}
+      data-plate="named"
+      onKeyDown={move}
+      className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-x-4 gap-y-3"
+    >
+      {plate.rows.map((row) => (
+        <div key={row.segment} data-row className="min-w-0">
+          <p className="border-b border-line pb-0.5 font-mono text-xs text-ink-3">{row.segment}</p>
+          <ul aria-label={row.segment} className="pt-1">
+            {row.wells.map((well) => (
+              <li key={well.endpoint.id}>
+                <WellLink projectId={projectId} well={well} className="flex min-h-8 items-center gap-2 rounded-sm pr-1 hover:bg-raised">
+                  <WellGlyph well={well} />
+                  <span className="dense min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
+                    <span className="text-ink-3">{well.endpoint.method}</span> {well.endpoint.path}
+                  </span>
+                </WellLink>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Rows of wells in columns, with one readout for whatever is pointed at. */
+function BarePlate({ projectId, projectName, plate }: Props) {
+  const [read, setRead] = useState<Well | null>(null);
+  // The row labels share one column, as wide as the longest segment.
+  const label = `${Math.min(16, Math.max(...plate.rows.map((row) => row.segment.length)) + 1)}ch`;
+  return (
+    <>
       <div
         role="group"
         aria-label={`Plate of ${projectName}`}
+        data-plate="bare"
         onKeyDown={move}
         onMouseLeave={() => setRead(null)}
-        className={cx(columns && "columns-[19rem] gap-x-10")}
+        className="columns-[19rem] gap-x-8"
       >
         {plate.rows.map((row) => (
           <div
@@ -137,13 +169,15 @@ export function Plate({
             className="grid break-inside-avoid gap-x-3 py-0.5 font-mono text-xs"
             style={{ gridTemplateColumns: `${label} minmax(0,1fr)` }}
           >
-            <span className={cx("truncate text-ink-2", columns ? "pt-1.5" : "pt-2.5")} title={row.segment}>
+            <span className="truncate pt-1.5 text-ink-2" title={row.segment}>
               {row.segment}
             </span>
             <ul aria-label={row.segment} className="flex flex-wrap gap-1">
               {row.wells.map((well) => (
                 <li key={well.endpoint.id}>
-                  <WellLink projectId={projectId} well={well} onRead={setRead} size={columns ? "size-7" : "size-9"} />
+                  <WellLink projectId={projectId} well={well} onRead={setRead} className="grid size-7 place-items-center rounded-full hover:bg-raised">
+                    <WellGlyph well={well} />
+                  </WellLink>
                 </li>
               ))}
             </ul>
@@ -153,8 +187,7 @@ export function Plate({
       <p aria-hidden className="min-h-5 truncate font-mono text-xs text-ink-2">
         {read ? wellName(read) : <span className="font-sans text-ink-3">Point at a well to read it; select it to open the endpoint.</span>}
       </p>
-      {legend && <PlateLegend />}
-    </div>
+    </>
   );
 }
 
@@ -162,56 +195,63 @@ function WellLink({
   projectId,
   well,
   onRead,
-  size,
+  className,
+  children,
 }: {
   projectId: string;
   well: Well;
-  onRead: (well: Well) => void;
-  size: string;
+  onRead?: (well: Well) => void;
+  className: string;
+  children: ReactNode;
 }) {
   const props = {
     "data-well": true,
     "data-state": well.state,
     "aria-label": wellName(well),
     title: wellName(well),
-    onFocus: () => onRead(well),
-    onMouseEnter: () => onRead(well),
-    className: cx("grid place-items-center rounded-full hover:bg-raised", size),
+    onFocus: () => onRead?.(well),
+    onMouseEnter: () => onRead?.(well),
+    className,
   };
   const running = well.state === "running" && well.latest;
   return running ? (
     <Link {...props} to="/runs/$sessionId" params={{ sessionId: running.id }}>
-      <WellGlyph well={well} className={size} />
+      {children}
     </Link>
   ) : (
     <Link {...props} to="/projects/$projectId/endpoint" params={{ projectId }} search={{ id: well.endpoint.id }}>
-      <WellGlyph well={well} className={size} />
+      {children}
     </Link>
   );
 }
 
 const blank = { later: null, stale: false, severity: null } as const;
+const found = (severity: Severity): Mark => ({ ...blank, state: "found", severity });
 const state = (name: WellState): Mark => ({ ...blank, state: name });
 
-const LEGEND: [Mark, string][] = [
-  [state("untested"), "Never tested"],
-  [{ ...blank, state: "found", severity: "critical" }, "Worst finding: critical"],
-  [{ ...blank, state: "found", severity: "high" }, "High"],
-  [{ ...blank, state: "found", severity: "medium" }, "Medium"],
-  [{ ...blank, state: "found", severity: "low" }, "Low"],
-  [{ ...blank, state: "found", severity: "info" }, "Info"],
-  [state("clear"), "Tested, nothing found"],
-  [state("read"), "Source read, never run"],
-  [state("unfinished"), "No run completed"],
-  [state("running"), "Running"],
-  [{ ...state("clear"), later: "failed" }, "A later run did not finish"],
-  [{ ...state("clear"), stale: true }, "Code copied since"],
+const KEY: { label: string; mark: Mark; shown: (well: Well) => boolean }[] = [
+  { label: "Never tested", mark: state("untested"), shown: (w) => w.state === "untested" },
+  ...(["critical", "high", "medium", "low", "info"] as const).map((severity) => ({
+    label: `Worst finding ${SEVERITY_LABEL[severity].toLowerCase()}`,
+    mark: found(severity),
+    shown: (w: Well) => w.state === "found" && w.severity === severity,
+  })),
+  { label: "Tested, nothing found", mark: state("clear"), shown: (w) => w.state === "clear" },
+  { label: "Source read, never run", mark: state("read"), shown: (w) => w.state === "read" },
+  { label: "No run completed", mark: state("unfinished"), shown: (w) => w.state === "unfinished" },
+  { label: "Running", mark: state("running"), shown: (w) => w.state === "running" },
+  { label: "A later run did not finish", mark: { ...state("clear"), later: "failed" }, shown: (w) => w.later !== null },
+  { label: "Code copied since the test", mark: { ...state("clear"), stale: true }, shown: (w) => w.stale },
 ];
 
-export function PlateLegend() {
+/** Explains only what the wells on screen actually show. */
+export function PlateLegend({ plates }: { plates: PlateData[] }) {
+  const wells = plates.flatMap((p) => p.rows.flatMap((r) => r.wells));
+  const present = KEY.filter((entry) => wells.some(entry.shown));
+  if (!present.length) return null;
   return (
     <ul aria-label="Key to the plate" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-3">
-      {LEGEND.map(([mark, label]) => (
+      {present.map(({ label, mark }) => (
         <li key={label} className="flex items-center gap-1.5">
           <WellGlyph well={mark} className="size-4" />
           {label}

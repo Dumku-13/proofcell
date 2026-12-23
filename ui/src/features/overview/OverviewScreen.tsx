@@ -1,14 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Fragment } from "react";
-import { endpointsQuery, healthQuery, projectsQuery, sessionsQuery, statsQuery } from "../../api/queries";
-import type { Health, Project, Session, Stats } from "../../api/types";
-import { Plate, PlateLegend } from "../../components/Plate";
+import { Fragment, type ReactNode } from "react";
+import { endpointsQuery, findingsQuery, healthQuery, projectsQuery, sessionsQuery, statsQuery } from "../../api/queries";
+import type { Finding, Health, Project, Session, Stats } from "../../api/types";
+import { Plate, PlateLegend, WellGlyph } from "../../components/Plate";
 import { SessionLink } from "../../components/SessionTable";
-import { cx, ErrorNote, Loading, Page, Screen, SeveritySummary, StatusTag } from "../../components/ui";
+import { cx, ErrorNote, Loading, Page, Prose, Screen, SeveritySummary, SeverityTag, StatusTag } from "../../components/ui";
 import { formatAgo, formatDateTime, plural } from "../../lib/format";
-import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../../lib/severity";
+import { buildPlate, type Plate as PlateData, type Well } from "../../lib/plate";
+import { bySeverity, SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../../lib/severity";
 import { useTitle } from "../../lib/useTitle";
+
+/** Entries shown in each "what next" list before it points to the full one. */
+const NEXT = 8;
 
 export function OverviewScreen() {
   useTitle("Overview");
@@ -16,6 +20,7 @@ export function OverviewScreen() {
   const projects = useQuery(projectsQuery);
   const sessions = useQuery({ ...sessionsQuery(), refetchInterval: 4000 });
   const health = useQuery(healthQuery);
+  const endpoints = useQueries({ queries: (projects.data ?? []).map((p) => endpointsQuery(p.id)) });
 
   if (stats.isPending || projects.isPending || sessions.isPending) {
     return (
@@ -36,6 +41,13 @@ export function OverviewScreen() {
   }
   if (!projects.data.length) return <FirstRun health={health.data} />;
 
+  const plates = projects.data.map((project, i) => {
+    const query = endpoints[i];
+    const own = sessions.data.filter((s) => s.project_id === project.id);
+    return { project, query, plate: query?.data ? buildPlate(query.data, own, project.created_at) : null };
+  });
+  const loaded = plates.flatMap((p) => (p.plate ? [p.plate] : []));
+
   return (
     <Screen
       title="Overview"
@@ -50,15 +62,34 @@ export function OverviewScreen() {
           Import a project
         </Link>
       }
-      bodyClass="lg:grid lg:grid-cols-[minmax(0,1fr)_21rem] lg:overflow-hidden"
+      bodyClass="lg:grid lg:grid-cols-[minmax(0,1fr)_21rem] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
     >
       <div className="min-w-0 lg:overflow-auto" role="region" aria-label="Plates" tabIndex={0}>
-        {projects.data.map((project) => (
-          <ProjectPlate key={project.id} project={project} sessions={sessions.data} />
+        {plates.map(({ project, query, plate }) => (
+          <section key={project.id} aria-labelledby={`plate-${project.id}`} className="border-b border-line px-4 py-3">
+            <div className="mb-1 flex flex-wrap items-baseline gap-x-3">
+              <h2 id={`plate-${project.id}`} className="text-lg">
+                <Link to="/projects/$projectId" params={{ projectId: project.id }} className="link link-target">
+                  {project.name}
+                </Link>
+              </h2>
+              <span className="min-w-0 truncate font-mono text-xs text-ink-3" title={project.source_path}>
+                {project.source_path}
+              </span>
+            </div>
+            {plate ? (
+              <Plate projectId={project.id} projectName={project.name} plate={plate} />
+            ) : query?.isError ? (
+              <ErrorNote error={query.error} onRetry={() => void query.refetch()} />
+            ) : (
+              <Loading rows={3} label={`Loading the endpoints of ${project.name}`} />
+            )}
+          </section>
         ))}
-        <div className="px-4 py-3">
-          <PlateLegend />
+        <div className="border-b border-line px-4 py-2">
+          <PlateLegend plates={loaded} />
         </div>
+        <Next projects={projects.data} plates={plates} />
       </div>
       <RecentRuns sessions={stats.data.recent_sessions} projects={projects.data} />
     </Screen>
@@ -84,42 +115,116 @@ function OpenProblems({ stats }: { stats: Stats }) {
   );
 }
 
-function ProjectPlate({ project, sessions }: { project: Project; sessions: Session[] }) {
-  const endpoints = useQuery(endpointsQuery(project.id));
+/** What to do next: the worst that is open, and what nobody has tested. */
+function Next({ projects, plates }: { projects: Project[]; plates: { project: Project; plate: PlateData | null }[] }) {
+  const findings = useQuery(findingsQuery());
+  const names = new Map(projects.map((p) => [p.id, p.name]));
+  const worst = [...(findings.data ?? [])].sort(bySeverity);
+  const untested = plates.flatMap(({ project, plate }) =>
+    (plate?.rows ?? [])
+      .flatMap((row) => row.wells)
+      .filter((well) => well.state === "untested")
+      .map((well) => ({ project, well })),
+  );
   return (
-    <section aria-labelledby={`plate-${project.id}`} className="border-b border-line px-4 py-3">
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-3">
-        <h2 id={`plate-${project.id}`} className="text-lg">
-          <Link to="/projects/$projectId" params={{ projectId: project.id }} className="link link-target">
-            {project.name}
-          </Link>
-        </h2>
-        <span className="min-w-0 truncate font-mono text-xs text-ink-3" title={project.source_path}>
-          {project.source_path}
-        </span>
+    <div className="grid xl:grid-cols-2">
+      <List
+        title="Worst open problems"
+        more={
+          worst.length > NEXT && (
+            <Link to="/findings" className="link link-target text-sm">
+              All {plural(worst.length, "problem")}
+            </Link>
+          )
+        }
+      >
+        {findings.isPending ? (
+          <Loading rows={4} />
+        ) : findings.isError ? (
+          <ErrorNote className="m-3" error={findings.error} onRetry={() => void findings.refetch()} />
+        ) : !worst.length ? (
+          <p className="px-4 py-3 text-sm text-ink-3">
+            None are open. That covers only what was tested or scanned, and what those checks can find.
+          </p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {worst.slice(0, NEXT).map((finding) => (
+              <Problem key={finding.id} finding={finding} project={names.get(finding.project_id)} />
+            ))}
+          </ul>
+        )}
+      </List>
+      <List
+        title="Never tested"
+        className="border-line max-xl:border-t xl:border-l"
+        more={untested.length > NEXT && <span className="text-sm text-ink-3">{plural(untested.length, "endpoint")}</span>}
+      >
+        {!untested.length ? (
+          <p className="px-4 py-3 text-sm text-ink-3">Every endpoint has had at least one run started.</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {untested.slice(0, NEXT).map(({ project, well }) => (
+              <Untested key={`${project.id} ${well.endpoint.id}`} project={project} well={well} />
+            ))}
+          </ul>
+        )}
+      </List>
+    </div>
+  );
+}
+
+function List({ title, more, className, children }: { title: string; more?: ReactNode; className?: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className={cx("min-w-0", className)}>
+      <div className="panel-head">
+        <h2>{title}</h2>
+        {more}
       </div>
-      {endpoints.isPending ? (
-        <Loading rows={3} label={`Loading the endpoints of ${project.name}`} />
-      ) : endpoints.isError ? (
-        <ErrorNote error={endpoints.error} onRetry={() => void endpoints.refetch()} />
-      ) : (
-        <Plate
-          projectId={project.id}
-          projectName={project.name}
-          endpoints={endpoints.data}
-          sessions={sessions}
-          copiedAt={project.created_at}
-          legend={false}
-        />
-      )}
+      {children}
     </section>
+  );
+}
+
+function Problem({ finding, project }: { finding: Finding; project: string | undefined }) {
+  return (
+    <li>
+      <Link to="/findings" search={{ finding: finding.id }} className="row-link px-4 py-1.5">
+        <span className="flex flex-wrap items-center gap-x-2">
+          <SeverityTag severity={finding.severity} className="text-xs" />
+          <span className="min-w-0 text-sm [overflow-wrap:anywhere]">
+            <Prose text={finding.title} />
+          </span>
+        </span>
+        <span className="block font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">
+          {finding.endpoint_id ?? (finding.file ? `${finding.file}:${finding.line ?? 1}` : finding.rule_id)}
+          {project && <span className="font-sans">{` in ${project}`}</span>}
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+function Untested({ project, well }: { project: Project; well: Well }) {
+  return (
+    <li>
+      <Link
+        to="/projects/$projectId/endpoint"
+        params={{ projectId: project.id }}
+        search={{ id: well.endpoint.id }}
+        className="row-link flex items-center gap-2 px-4 py-1.5"
+      >
+        <WellGlyph well={well} className="size-5" />
+        <span className="min-w-0 font-mono text-sm [overflow-wrap:anywhere]">{well.endpoint.id}</span>
+        <span className="ml-auto shrink-0 text-xs text-ink-3">{project.name}</span>
+      </Link>
+    </li>
   );
 }
 
 function RecentRuns({ sessions, projects }: { sessions: Session[]; projects: Project[] }) {
   const names = new Map(projects.map((p) => [p.id, p.name]));
   return (
-    <section aria-labelledby="recent" className="flex min-h-0 flex-col max-lg:border-t lg:border-l border-line">
+    <section aria-labelledby="recent" className="flex min-h-0 flex-col border-line max-lg:border-t lg:border-l">
       <div className="panel-head">
         <h2 id="recent">Recent runs</h2>
         <Link to="/history" className="link link-target text-sm">

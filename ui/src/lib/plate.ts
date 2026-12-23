@@ -10,7 +10,7 @@
 import type { Endpoint, Session, Severity, SeverityCounts, Suite } from "../api/types";
 import { segmentOf } from "./endpoint";
 import { isFinal, plural, SUITES } from "./format";
-import { SEVERITIES, total } from "./severity";
+import { SEVERITIES, SEVERITY_LABEL, total } from "./severity";
 
 export type WellState =
   /** No run at all. */
@@ -151,6 +151,26 @@ export function wellName(well: Well): string {
   if (well.later) text += `; a later run ${well.later === "failed" ? "failed" : "was cancelled"}`;
   if (well.stale) text += "; the code was copied again since";
   return `${well.endpoint.id}: ${text}`;
+}
+
+/** The last result in a few words, for a list that already names the endpoint. */
+export function wellResult(well: Well): string {
+  switch (well.state) {
+    case "untested":
+      return "Never tested";
+    case "running":
+      return "Running now";
+    case "unfinished":
+      return well.latest?.status === "cancelled" ? "Run cancelled" : "Run failed";
+    case "read":
+      return "Source read, never run";
+    case "clear":
+      return "Nothing found";
+    case "found": {
+      const counts = well.completed?.counts;
+      return counts && well.severity ? `${SEVERITY_LABEL[well.severity]}, ${plural(total(counts), "finding")}` : "Findings";
+    }
+  }
 }
 
 /** The plate in one sentence, naming first what has not been looked at. */

@@ -2,8 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { TrashIcon } from "@phosphor-icons/react";
 import { useState } from "react";
-import { endpointsQuery, projectQuery, sessionsQuery, useDeleteProject } from "../../api/queries";
-import { Plate } from "../../components/Plate";
+import { endpointsQuery, projectQuery, useDeleteProject } from "../../api/queries";
 import { Dialog, ErrorNote, Loading, Page, Screen, TabPanel, Tabs, Prose } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
@@ -21,7 +20,6 @@ export function ProjectScreen() {
   const navigate = useNavigate({ from: "/projects/$projectId" });
   const project = useQuery(projectQuery(projectId));
   const endpoints = useQuery(endpointsQuery(projectId));
-  const sessions = useQuery({ ...sessionsQuery(), refetchInterval: 4000 });
   useTitle(project.data?.name);
 
   if (project.isPending) {
@@ -64,24 +62,6 @@ export function ProjectScreen() {
           ))}
         </ul>
       )}
-      <section aria-label="Plate" className="border-b border-line px-4 py-3">
-        {endpoints.isPending || sessions.isPending ? (
-          <Loading rows={3} label="Loading the plate" />
-        ) : endpoints.isError || sessions.isError ? (
-          <ErrorNote
-            error={endpoints.error ?? sessions.error}
-            onRetry={() => void Promise.all([endpoints.refetch(), sessions.refetch()])}
-          />
-        ) : (
-          <Plate
-            projectId={projectId}
-            projectName={project.data.name}
-            endpoints={endpoints.data}
-            sessions={sessions.data}
-            copiedAt={project.data.created_at}
-          />
-        )}
-      </section>
       <div className="px-4 pt-1">
         <Tabs<Tab>
           id="project"
