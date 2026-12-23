@@ -41,57 +41,95 @@ pub const PLACEHOLDER: &str = "an empty file: the project does not have the real
 use analysis::Analysis;
 use anyhow::Result;
 use pc_core::{BuildPlan, DependencyGraph, Endpoint};
-use select::{Selection, fake_env};
-use std::path::Path;
+use select::{KeyCheck, Selection, fake_env};
+use std::path::{Path, PathBuf};
+
+/// A project read once, to ask several things about. Reading and parsing it is most of the
+/// time a map takes. It shows the sources as they were when it was opened: open it again
+/// when they change.
+pub struct Workspace {
+    root: PathBuf,
+    analysis: Analysis,
+    keys: KeyCheck,
+}
+
+/// A server keeps one and asks it from any thread.
+const _: fn() = || {
+    fn shared<T: Send + Sync>() {}
+    shared::<Workspace>();
+};
+
+impl Workspace {
+    pub fn open(root: &Path) -> Result<Self> {
+        Ok(Self {
+            root: root.to_owned(),
+            analysis: Analysis::load(root)?,
+            keys: KeyCheck::default(),
+        })
+    }
+
+    /// Every route that can be resolved statically, with its full mounted path.
+    pub fn endpoints(&self) -> Vec<Endpoint> {
+        let routes = self.analysis.routes.iter();
+        routes.map(|r| r.endpoint.clone()).collect()
+    }
+
+    pub fn trace(&self, endpoint: &Endpoint) -> Result<DependencyGraph> {
+        let (root, analysis) = (self.root.as_path(), &self.analysis);
+        let route = analysis.route(&endpoint.id)?;
+        let selection = Selection::new(root, analysis, route, &self.keys)?;
+        let coarse = usage::whole_files(root, analysis, route);
+        let mut graph = graph::build(analysis, &selection, &route.endpoint, &coarse);
+        let named = usage::usage(root, analysis, route);
+        // Gave up, or nothing to tell apart: then the whole files are all that is known.
+        if coarse.unknown.is_some() || named.unknown.is_some() {
+            return Ok(graph);
+        }
+        let exact = graph::build(analysis, &selection, &route.endpoint, &named);
+        // Same project and selection, so the same nodes in the same order.
+        for (node, exact) in graph.nodes.iter_mut().zip(exact.nodes) {
+            node.use_uncertain =
+                node.used_by_endpoint == Some(true) && exact.used_by_endpoint != Some(true);
+            if exact.used_by_endpoint == Some(true) {
+                node.used_by_endpoint = Some(true);
+            }
+        }
+        Ok(graph)
+    }
+
+    pub fn plan(&self, endpoint: &Endpoint) -> Result<BuildPlan> {
+        let analysis = &self.analysis;
+        let route = analysis.route(&endpoint.id)?;
+        let selection = Selection::new(&self.root, analysis, route, &self.keys)?;
+        let env = fake_env(analysis, &selection);
+        let files: Vec<String> = selection
+            .sources
+            .union(&selection.assets)
+            .cloned()
+            .collect();
+        let excluded = selection.total_files.saturating_sub(files.len()) as u32;
+        Ok(BuildPlan {
+            entry: selection.entry,
+            files,
+            excluded,
+            stub_modules: selection.stubbed.into_iter().collect(),
+            placeholders: selection.placeholders,
+            packages: selection.packages.into_iter().collect(),
+            env,
+            services: selection.services,
+        })
+    }
+}
 
 /// Every route that can be resolved statically, with its full mounted path.
 pub fn list_endpoints(root: &Path) -> Result<Vec<Endpoint>> {
-    let analysis = Analysis::load(root)?;
-    Ok(analysis.routes.into_iter().map(|r| r.endpoint).collect())
+    Ok(Workspace::open(root)?.endpoints())
 }
 
 pub fn trace(root: &Path, endpoint: &Endpoint) -> Result<DependencyGraph> {
-    let analysis = Analysis::load(root)?;
-    let route = analysis.route(&endpoint.id)?;
-    let selection = Selection::new(root, &analysis, route)?;
-    let coarse = usage::whole_files(root, &analysis, route);
-    let mut graph = graph::build(&analysis, &selection, &route.endpoint, &coarse);
-    let named = usage::usage(root, &analysis, route);
-    // Gave up, or nothing to tell apart: then the whole files are all that is known.
-    if coarse.unknown.is_some() || named.unknown.is_some() {
-        return Ok(graph);
-    }
-    let exact = graph::build(&analysis, &selection, &route.endpoint, &named);
-    // Same project and selection, so the same nodes in the same order.
-    for (node, exact) in graph.nodes.iter_mut().zip(exact.nodes) {
-        node.use_uncertain =
-            node.used_by_endpoint == Some(true) && exact.used_by_endpoint != Some(true);
-        if exact.used_by_endpoint == Some(true) {
-            node.used_by_endpoint = Some(true);
-        }
-    }
-    Ok(graph)
+    Workspace::open(root)?.trace(endpoint)
 }
 
 pub fn plan(root: &Path, endpoint: &Endpoint) -> Result<BuildPlan> {
-    let analysis = Analysis::load(root)?;
-    let route = analysis.route(&endpoint.id)?;
-    let selection = Selection::new(root, &analysis, route)?;
-    let env = fake_env(&analysis, &selection);
-    let files: Vec<String> = selection
-        .sources
-        .union(&selection.assets)
-        .cloned()
-        .collect();
-    let excluded = selection.total_files.saturating_sub(files.len()) as u32;
-    Ok(BuildPlan {
-        entry: selection.entry,
-        files,
-        excluded,
-        stub_modules: selection.stubbed.into_iter().collect(),
-        placeholders: selection.placeholders,
-        packages: selection.packages.into_iter().collect(),
-        env,
-        services: selection.services,
-    })
+    Workspace::open(root)?.plan(endpoint)
 }

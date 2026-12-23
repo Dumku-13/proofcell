@@ -5,8 +5,10 @@ use crate::npm;
 use crate::routes::Route;
 use anyhow::{Context, Result};
 use pc_core::{ServiceKind, ServiceSpec};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 /// Libraries that load a database driver by name, so nothing imports it.
 pub(crate) const LOADS_DRIVERS: [&str; 5] = [
@@ -110,6 +112,44 @@ pub(crate) fn holds_a_private_key(root: &Path, path: &str) -> bool {
     })
 }
 
+/// Which files were found to hold a private key, so that choosing the files of the next
+/// endpoint does not read them all again. A file whose size or time changed is read again.
+#[derive(Default)]
+pub(crate) struct KeyCheck(Mutex<HashMap<String, (Stamp, bool)>>);
+
+type Stamp = (u64, SystemTime);
+
+impl KeyCheck {
+    fn holds(&self, root: &Path, path: &str) -> bool {
+        let found = std::fs::metadata(root.join(path));
+        let stamp: Option<Stamp> = found.ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(stamp) = stamp
+            && let Some(&(seen, holds)) = known.get(path)
+            && seen == stamp
+        {
+            return holds;
+        }
+        let holds = holds_a_private_key(root, path);
+        if let Some(stamp) = stamp {
+            known.insert(path.to_owned(), (stamp, holds));
+        }
+        holds
+    }
+}
+
+/// Every folder, or run of folders, in `dirs`: `a`, `b` and `a/b` of `a/b`.
+fn runs(dirs: &str) -> impl Iterator<Item = &str> {
+    let breaks = || dirs.match_indices('/').map(|(at, _)| at);
+    std::iter::once(0)
+        .chain(breaks().map(|at| at + 1))
+        .flat_map(move |from| {
+            let ends = breaks().chain(std::iter::once(dirs.len()));
+            ends.filter(move |to| *to > from)
+                .map(move |to| &dirs[from..to])
+        })
+}
+
 fn all_files(root: &Path) -> Vec<(String, u64)> {
     let mut walker = pc_js::SKIP_DIRS.to_vec();
     // `vendor`, `build` and friends may hold views; only these are never wanted.
@@ -146,7 +186,7 @@ fn all_files(root: &Path) -> Vec<(String, u64)> {
 }
 
 impl Selection {
-    pub fn new(root: &Path, analysis: &Analysis, route: &Route) -> Result<Self> {
+    pub fn new(root: &Path, analysis: &Analysis, route: &Route, keys: &KeyCheck) -> Result<Self> {
         let entry = analysis
             .config
             .entry
@@ -253,7 +293,7 @@ impl Selection {
                 placeholders.push(path.clone());
             }
         }
-        assets.retain(|path| !holds_a_private_key(root, path));
+        assets.retain(|path| !keys.holds(root, path));
 
         let (mut packages, undeclared) =
             packages(analysis, &reached, &strings, !stubbed.is_empty(), opaque);
@@ -365,13 +405,15 @@ fn add_assets(
             continue;
         }
         let inside = |dir: &str| format!("/{dirs}/").contains(&format!("/{dir}/"));
-        let in_named_dir = !dirs.is_empty() && names.iter().any(|n| inside(n));
+        // Looked up from the file's side: there are far more names than parts of a path.
+        let in_named_dir = runs(dirs).any(|run| names.contains(run));
         // `new URL('../config/x.json', ...)` names a file by the end of its path.
         let named = names.contains(name)
             || names.contains(path.as_str())
-            || names
-                .iter()
-                .any(|n| n.contains('/') && path.ends_with(&format!("/{n}")));
+            || path.match_indices('/').any(|(at, _)| {
+                let end = &path[at + 1..];
+                end.contains('/') && names.contains(end)
+            });
         if !(in_named_dir || named) {
             continue;
         }
@@ -664,5 +706,19 @@ fn fake_value(name: &str, port: u16, services: &[ServiceSpec]) -> String {
         "10".to_owned()
     } else {
         "pc-fake-value".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runs;
+
+    #[test]
+    fn a_folder_name_matches_any_run_of_folders_and_nothing_else() {
+        let found: Vec<&str> = runs("a/bb/c").collect();
+        assert_eq!(found, ["a", "a/bb", "a/bb/c", "bb", "bb/c", "c"]);
+        assert_eq!(runs("views").collect::<Vec<_>>(), ["views"]);
+        // A file at the top of the project is in no folder.
+        assert_eq!(runs("").count(), 0);
     }
 }
