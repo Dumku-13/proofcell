@@ -29,26 +29,39 @@ static SQL_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 static HTML_ESCAPER: LazyLock<Regex> =
     LazyLock::new(|| rx(r"(?i)(escape_?html|html_?escape|encode_?html|sanitize_?html|^escape$)"));
 
-/// `import ... from '<pkg>'` or `require('<pkg>')` for a SQL-only ORM.
-/// These give their models the same method names MongoDB-style drivers use
-/// (`find`, `findOne`, ...), but on a relational table, where a value's own
-/// operator-like shape (`$ne`, `$gt`, ...) means nothing: Sequelize, TypeORM
-/// and Knex ignore it; it is simply compared as a string or rejected by the
-/// column's type. Prisma is deliberately not in this list: unlike the
-/// other three it can target MongoDB itself, where that shape can matter.
+/// `import ... from '<pkg>'` or `require('<pkg>')` for a SQL-only query
+/// builder: no official MongoDB connector, unlike Sequelize's and
+/// TypeORM's own (`mongodb: true`/`type: "mongodb"` data sources), so
+/// neither is in this list even though their relational use shares
+/// `find`/`findOne`'s names with MongoDB-style drivers, where a value's
+/// own operator-like shape (`$ne`, `$gt`, ...) means nothing: it is simply
+/// compared as a string or rejected by the column's type.
 static SQL_ORM_IMPORT: LazyLock<Regex> =
-    LazyLock::new(|| rx(r#"(?:from|require\()\s*['"](sequelize|typeorm|knex)['"]"#));
+    LazyLock::new(|| rx(r#"(?:from|require\()\s*['"]knex['"]"#));
 
 /// `import ... from '<pkg>'` or `require('<pkg>')` for a MongoDB-style
-/// driver. A file importing one of these, even alongside a SQL ORM import,
-/// keeps `static.nosqli` live: the two models in it are not necessarily
-/// the same one, and this scanner cannot yet trace a call's receiver back
-/// to which import defined it.
+/// driver. A file importing one of these, even alongside a SQL-only query
+/// builder's own import, keeps `static.nosqli` live: the two models in it
+/// are not necessarily the same one, and this scanner cannot yet trace a
+/// call's receiver back to which import defined it.
 static NOSQL_DRIVER_IMPORT: LazyLock<Regex> =
     LazyLock::new(|| rx(r#"(?:from|require\()\s*['"](mongodb|mongoose)['"]"#));
 
+/// `import ... from '<pkg>'` or `require('<pkg>')` for Prisma, which --
+/// unlike Sequelize and TypeORM's own relational-only `where` convention
+/// this scanner trusts by shape alone below -- can itself target MongoDB,
+/// where `where`'s value can matter.
+static PRISMA_IMPORT: LazyLock<Regex> =
+    LazyLock::new(|| rx(r#"(?:from|require\()\s*['"](@prisma/client|prisma)['"]"#));
+
 pub(crate) fn is_sql_orm_file(source: &str) -> bool {
-    SQL_ORM_IMPORT.is_match(source) && !NOSQL_DRIVER_IMPORT.is_match(source)
+    SQL_ORM_IMPORT.is_match(source)
+        && !NOSQL_DRIVER_IMPORT.is_match(source)
+        && !PRISMA_IMPORT.is_match(source)
+}
+
+pub(crate) fn is_prisma_file(source: &str) -> bool {
+    PRISMA_IMPORT.is_match(source)
 }
 
 /// `{ where: {...} }` with no `$`-prefixed sibling key, Sequelize's and
@@ -58,7 +71,9 @@ pub(crate) fn is_sql_orm_file(source: &str) -> bool {
 /// still only a name-based heuristic, not a trace of the receiver back to
 /// an actual ORM model: a `$`-prefixed key sitting next to `where` is not
 /// a shape either ORM's own options object ever has, so it is treated as
-/// a sign this might not be their call after all, and kept flagged.
+/// a sign this might not be their call after all, and kept flagged. Never
+/// trusted in a file that imports Prisma, which also uses this convention
+/// but, unlike Sequelize and TypeORM, can itself target MongoDB.
 fn has_where_key(val: &Val) -> bool {
     matches!(&val.kind, Kind::Object(map) if map.contains_key("where")
         && !map.keys().any(|k| k.starts_with('$')))
@@ -489,10 +504,11 @@ impl<'t> Engine<'t> {
         if sql && !matches!(first.kind, Kind::Object(_) | Kind::Func(..) | Kind::Array) {
             self.sink(class::SQL, "a SQL statement", &first, node, frame);
         }
+        let where_exempt = has_where_key(&first) && !self.prisma_files.contains(&frame.file);
         if NOSQL_METHODS.contains(&method)
             && !matches!(receiver.kind, Kind::Array | Kind::Literal(_))
             && !matches!(first.kind, Kind::Func(..) | Kind::Literal(_) | Kind::Array)
-            && !has_where_key(&first)
+            && !where_exempt
             && !self.sql_orm_files.contains(&frame.file)
         {
             self.sink(class::NOSQL, "a database query object", &first, node, frame);

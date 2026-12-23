@@ -214,24 +214,57 @@ fn nosql() {
 }
 
 #[test]
-fn nosql_is_quiet_in_a_file_that_imports_a_sql_orm() {
+fn nosql_is_quiet_in_a_file_that_imports_a_sql_only_query_builder() {
     // Even without a `where` key (e.g. a primary-key lookup), find/findOne
-    // on a model from one of these packages is that ORM's own API.
+    // on a model from a SQL-only query builder (no official MongoDB
+    // connector, unlike Sequelize's and TypeORM's own) is that builder's
+    // own API.
     quiet(
-        r#"const { Model } = require("sequelize");
-await Model.findOne(req.body);"#,
-    );
-    quiet(
-        r#"const { getRepository } = require("typeorm");
-await Model.find(req.query);"#,
+        r#"const knex = require("knex")({ client: "pg" });
+await knex("users").find(req.query);"#,
     );
     // Not exempt when the file also imports a MongoDB-style driver: the
     // two models are not necessarily the same one, and this scanner
     // cannot yet trace a call's receiver back to which import defined it.
     found(
-        r#"const { Model } = require("sequelize");
+        r#"const knex = require("knex")({ client: "pg" });
 const mongoose = require("mongoose");
 await Other.find(req.body);"#,
+        "static.nosqli",
+    );
+}
+
+#[test]
+fn nosql_without_a_where_key_still_flags_sequelize_and_typeorm_files() {
+    // Sequelize and TypeORM both have their own MongoDB connector, so
+    // unlike knex they are not exempt file-wide: only their own `where`
+    // convention (checked in `nosql`) is trusted, and only a call that
+    // actually uses it. `AddressModel` stands in for a local class
+    // extending `Model` the same way an app's own model file would --
+    // calling `.findOne` directly on the package's own import, as these
+    // two otherwise would, takes a different path entirely in `calls.rs`,
+    // one this check does not run on either.
+    found(
+        r#"const { Model } = require("sequelize");
+const AddressModel = {};
+await AddressModel.findOne(req.body);"#,
+        "static.nosqli",
+    );
+    found(
+        r#"const { getRepository } = require("typeorm");
+const AddressModel = {};
+await AddressModel.find(req.query);"#,
+        "static.nosqli",
+    );
+}
+
+#[test]
+fn nosql_where_key_is_not_trusted_in_a_prisma_file() {
+    // Prisma uses the same `where: {...}` convention as Sequelize and
+    // TypeORM, but can itself target MongoDB, where it can matter.
+    found(
+        r#"const { PrismaClient } = require("@prisma/client");
+await prisma.user.findMany({ where: { token: req.body.token } });"#,
         "static.nosqli",
     );
 }
@@ -557,4 +590,74 @@ fn config_scan_on_a_large_file_stays_fast() {
         elapsed.as_secs() < 5,
         "config::scan should stay roughly linear in file size, took {elapsed:?}"
     );
+}
+
+#[test]
+fn a_finding_in_a_test_file_is_kept_at_info_with_the_reason_noted() {
+    let findings = scan(&[(
+        "test/api/login.test.ts",
+        r#"app.post("/x", (req, res) => db.query("SELECT * FROM u WHERE y=" + req.query.q));"#,
+    )]);
+    let found = findings
+        .iter()
+        .find(|f| f.rule_id == "static.sqli")
+        .expect("expected a static.sqli finding in the test file");
+    assert_eq!(found.severity, Severity::Info);
+    assert!(
+        found.description.contains("test file"),
+        "description should name the reason: {:?}",
+        found.description
+    );
+}
+
+#[test]
+fn repeats_of_one_rule_in_a_non_code_file_collapse_to_one() {
+    let findings = scan(&[
+        ("app.js", r#"require("express")().listen(3000);"#),
+        (
+            "config.yml",
+            "password: \"aB3!xZ9pLk\"\ntoken: \"qR7#mN2wTy\"\nsecret: \"zX5@vC8uHb\"\n",
+        ),
+    ]);
+    let matches: Vec<_> = findings
+        .iter()
+        .filter(|f| {
+            f.rule_id == "static.secret.assignment" && f.file.as_deref() == Some("config.yml")
+        })
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "three matches in one non-code file should collapse to one: {matches:?}"
+    );
+    let merged = matches[0];
+    assert!(
+        merged.description.contains('3')
+            && merged.description.to_ascii_lowercase().contains("found"),
+        "description should name the count: {:?}",
+        merged.description
+    );
+    assert_eq!(
+        merged.evidence.trace.len(),
+        3,
+        "nothing dropped: all three originals should still be in the trace"
+    );
+}
+
+#[test]
+fn is_test_file_matches_every_named_pattern() {
+    for path in [
+        "test/api/foo.js",
+        "tests/foo.js",
+        "__tests__/foo.js",
+        "src/foo.spec.ts",
+        "src/foo.test.ts",
+        "test/cypress/e2e/foo.spec.ts",
+        "cypress/support/foo.ts",
+    ] {
+        assert!(is_test_file(path), "{path} should be a test file");
+    }
+    for path in ["routes/login.ts", "lib/insecurity.ts", "server.ts"] {
+        assert!(!is_test_file(path), "{path} should not be a test file");
+    }
 }
