@@ -14,6 +14,10 @@ pub struct Project {
     /// Our private copy that analysis and sandboxes use.
     pub workspace_path: String,
     pub created_at: DateTime<Utc>,
+    /// When the code was last copied from the original folder. Older results are about older
+    /// code. `None` if that was before Proofcell recorded it.
+    #[serde(default)]
+    pub copied_at: Option<DateTime<Utc>>,
     pub endpoint_count: u32,
     /// What the import left out or could not do, in plain words for the user.
     #[serde(default)]
