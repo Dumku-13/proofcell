@@ -80,12 +80,16 @@ pub(crate) struct Engine<'t> {
     /// as "this count did not move while it was computed": checking
     /// `overflowed.len()` instead would miss a second cut in the same file.
     pub(super) truncations: u64,
-    /// Files that import a SQL ORM (sequelize, typeorm, prisma, knex).
-    /// `find`/`findOne`/etc. there is that ORM's own API, not a NoSQL
-    /// query object -- computed once up front, not per call site, so
-    /// checking it never repeats the per-call-site cost a large file would
-    /// otherwise pay again and again.
+    /// Files that import a SQL-only query builder (knex). `find`/`findOne`/
+    /// etc. there is that builder's own API, not a NoSQL query object --
+    /// computed once up front, not per call site, so checking it never
+    /// repeats the per-call-site cost a large file would otherwise pay
+    /// again and again.
     pub(super) sql_orm_files: HashSet<usize>,
+    /// Files that import Prisma, which can itself target MongoDB: the
+    /// `where`-key heuristic `database_sinks` otherwise trusts is not
+    /// trusted here.
+    pub(super) prisma_files: HashSet<usize>,
 }
 
 const REQUEST_NAMES: [&str; 2] = ["req", "request"];
@@ -153,6 +157,12 @@ impl<'t> Engine<'t> {
             .filter(|(_, f)| super::calls::is_sql_orm_file(&f.source))
             .map(|(index, _)| index)
             .collect();
+        let prisma_files = files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| super::calls::is_prisma_file(&f.source))
+            .map(|(index, _)| index)
+            .collect();
         Self {
             files,
             root,
@@ -169,6 +179,7 @@ impl<'t> Engine<'t> {
             overflowed: HashSet::new(),
             truncations: 0,
             sql_orm_files,
+            prisma_files,
         }
     }
 
