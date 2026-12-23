@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode, useCallba
 import { ApiError } from "../api/client";
 import type { CheckOutcome, NodeStatus, SessionStatus, Severity, SeverityCounts } from "../api/types";
 import { isFinal, STATUS_LABEL } from "../lib/format";
-import { describeWarning } from "../lib/failure";
+import { describeWarning, startAdvice } from "../lib/failure";
 import { errorHeadline, inlineCode, reveal, stripAnsi } from "../lib/text";
 import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../lib/severity";
 
@@ -150,6 +150,7 @@ export function Empty({
 export function FailureNote({ message, className }: { message: string; className?: string }) {
   const full = stripAnsi(message).trim();
   const headline = errorHeadline(full, 240);
+  const advice = startAdvice(full);
   return (
     <div role="alert" className={cx("rounded-md border border-danger/60 bg-danger/10 px-3 py-2 text-sm", className)}>
       <p className="flex items-start gap-2 [overflow-wrap:anywhere]">
@@ -158,6 +159,11 @@ export function FailureNote({ message, className }: { message: string; className
           <Prose text={headline} />
         </span>
       </p>
+      {advice && (
+        <p className="mt-1 pl-6 text-ink-2 [overflow-wrap:anywhere]">
+          <Prose text={advice} />
+        </p>
+      )}
       {headline !== full && (
         <details className="mt-1 pl-6">
           <summary className="min-h-6 w-fit cursor-pointer py-0.5 pr-2 text-ink-2">Details</summary>

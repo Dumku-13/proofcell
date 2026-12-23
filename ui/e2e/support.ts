@@ -23,7 +23,7 @@ export const test = base.extend<{ guard: undefined }>({
   ],
 });
 
-export async function reset(page: Page, options: { empty?: boolean; docker?: boolean; flood?: number; deps?: string; map?: string; crash?: boolean; standins?: boolean; leftBehind?: boolean; endpoints?: number } = {}) {
+export async function reset(page: Page, options: { empty?: boolean; docker?: boolean; flood?: number; deps?: string; map?: string; crash?: boolean; standins?: boolean; refused?: boolean; strict?: boolean; leftBehind?: boolean; endpoints?: number } = {}) {
   const response = await page.request.post("/api/__mock/reset", { data: options });
   expect(response.ok()).toBe(true);
 }

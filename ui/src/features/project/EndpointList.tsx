@@ -7,7 +7,7 @@ import { Plate, PlateLegend, WellGlyph } from "../../components/Plate";
 import { cx, Empty, ErrorNote, Loading, Method, Panel } from "../../components/ui";
 import { filterEndpoints } from "../../lib/filters";
 import { handlerPlace } from "../../lib/endpoint";
-import { plural } from "../../lib/format";
+import { plural, paramPlace } from "../../lib/format";
 import { buildPlate, coverage, wellResult, type Well } from "../../lib/plate";
 
 const ROW = "a[data-endpoint]";
@@ -199,7 +199,7 @@ function EndpointRow({ projectId, endpoint, well }: { projectId: string; endpoin
             endpoint.params.map((p, i) => (
               <span key={`${p.location}-${p.name}`}>
                 {i > 0 && ", "}
-                <span className="font-mono">{p.name}</span> <span className="text-ink-3">{p.location}</span>
+                <span className="font-mono">{p.name}</span> <span className="text-ink-3">{paramPlace(p.location)}</span>
               </span>
             ))
           ) : (

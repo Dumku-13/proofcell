@@ -19,6 +19,8 @@ import { DependencyView } from "../endpoint/DependencyMap";
 import { Changes } from "./Changes";
 import { Checks } from "./Checks";
 import { Matrix } from "./Matrix";
+import { VerdictNote } from "../../components/VerdictNote";
+import { splitStandIns, verdict } from "../../lib/verdict";
 
 export function ResultScreen() {
   const { sessionId } = useParams({ from: "/runs/$sessionId/result" });
@@ -61,7 +63,8 @@ function Result({ result }: { result: SessionResult }) {
   const counts = { findings: findings.length, checks: checks.length, matrix: violations, changes: undefined, environment: undefined };
   const labels = { findings: "Findings", checks: "Checks", matrix: "Access", changes: "Changes", environment: "Sandbox" };
 
-  const standIns = result.sandbox?.mocked ?? [];
+  const standIns = splitStandIns(result.sandbox?.mocked);
+  const doubt = done ? verdict(checks, result.request_count) : null;
   const copiedAt = project.data?.copied_at;
   const older = !!copiedAt && Date.parse(session.created_at) < Date.parse(copiedAt);
 
@@ -107,6 +110,8 @@ function Result({ result }: { result: SessionResult }) {
       )}
 
       <section aria-label="Summary" className="flex shrink-0 flex-wrap items-center gap-x-8 gap-y-1 border-b border-line bg-surface px-4 py-2 text-sm">
+        {/* Before the figures: they must not be read as a clean result. */}
+        {doubt && <VerdictNote verdict={doubt} projectId={session.project_id} className="basis-full" />}
         {done && !checks.length && !findings.length ? (
           <p className="font-medium">No check ran</p>
         ) : (
@@ -120,7 +125,8 @@ function Result({ result }: { result: SessionResult }) {
           {(["failed", "passed", "inconclusive", "skipped"] as const).map((outcome, i) => (
             <Fragment key={outcome}>
               {i > 0 && ", "}
-              <span className={outcomes[outcome] ? OUTCOME_TONE[outcome] : "text-ink-3"}>
+              {/* No green where the run as a whole shows nothing. */}
+              <span className={outcomes[outcome] && !(doubt && outcome === "passed") ? OUTCOME_TONE[outcome] : "text-ink-3"}>
                 {outcomes[outcome]} {outcome}
               </span>
             </Fragment>
@@ -130,12 +136,18 @@ function Result({ result }: { result: SessionResult }) {
         )}
         {/* What the figures above say nothing about. */}
         {notRun.length > 0 && <p className="font-medium text-medium">Not run: {notRun.map(suiteLabel).join(", ")}</p>}
-        {standIns.length > 0 && (
-          <p>
-            <Link to="/runs/$sessionId/result" params={{ sessionId: session.id }} search={{ tab: "environment" }} className="link link-target text-mocked">
-              {plural(standIns.length, "stand-in")} ran in place of the original
-            </Link>
-          </p>
+        {[
+          standIns.parts.length > 0 && `${plural(standIns.parts.length, "stand-in")} ran in place of the original`,
+          standIns.values.length > 0 && "Made-up environment values were used",
+        ].map(
+          (text) =>
+            text && (
+              <p key={text}>
+                <Link to="/runs/$sessionId/result" params={{ sessionId: session.id }} search={{ tab: "environment" }} className="link link-target text-mocked">
+                  {text}
+                </Link>
+              </p>
+            ),
         )}
       </section>
 

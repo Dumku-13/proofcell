@@ -1,4 +1,4 @@
-import type { SessionStatus, Suite } from "../api/types";
+import type { SessionStatus, Suite, ParamLocation } from "../api/types";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "-";
@@ -77,3 +77,6 @@ export const STATUS_LABEL: Record<SessionStatus, string> = {
 
 export const isFinal = (status: SessionStatus) =>
   status === "completed" || status === "failed" || status === "cancelled";
+
+/** Where an input comes from, in the user's words: "file" beside an input would read as a source file. */
+export const paramPlace = (location: ParamLocation) => (location === "file" ? "upload" : location);

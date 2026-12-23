@@ -25,9 +25,9 @@ const count = (findings) =>
   findings.reduce((c, f) => ((c[f.severity] += 1), c), zero());
 
 let db;
-function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, leftBehind = false, endpoints = 0 } = {}) {
+function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, refused = false, strict = false, leftBehind = false, endpoints = 0 } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
-  db = { docker, flood, deps, map, crash, standins, leftBehind, endpoints, checked: new Map(), settings: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  db = { docker, flood, deps, map, crash, standins, refused, strict, leftBehind, endpoints, checked: new Map(), settings: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
 }
 
@@ -317,6 +317,18 @@ function largeGraph(endpoint) {
 }
 
 /** What a tested app prints when it cannot start. */
+const MADE_UP = 'environment: made-up values for PAYMENT_KEY, REPORT_REGION. Set real-looking ones under "env" in proofcell.json if the app checks their form';
+const REFUSED_BASELINE = "The ordinary request was not accepted (status 406). Add a request that works under `samples` in the project settings";
+const REFUSED = "No test request got further than the ordinary one (status 406), so nothing was proven";
+const STRICT = [
+  "app stopped while starting (exit code 1):",
+  "/app/server.js:3",
+  "Error: PAYMENT_KEY has the wrong form",
+  "    at Object.<anonymous> (/app/server.js:3:55)",
+  "",
+  'The app was given made-up values for PAYMENT_KEY. If it checks their form, set them under "env" in proofcell.json.',
+].join("\n");
+
 const CRASH = [
   "app stopped while starting (exit code 1):",
   "node:internal/modules/cjs/loader:1228",
@@ -619,7 +631,7 @@ async function simulate(run, project, endpoint) {
     files_included: endpoint.file === "server.js" ? 4 : 5,
     files_excluded: endpoint.file === "server.js" ? 5 : 4,
     stubbed: ["routes/users.js", "routes/tools.js"].filter((f) => f !== endpoint.file),
-    mocked: db.standins ? ["sqlite3: replaced by a stand-in on `node:sqlite`, because its native part is never built", "public/app.js: an empty file in place of one that was never built"] : [],
+    mocked: db.standins ? ["sqlite3: replaced by a stand-in on `node:sqlite`, because its native part is never built", "public/app.js: an empty file in place of one that was never built", MADE_UP] : db.strict ? [MADE_UP] : [],
   };
   const update = (changes) => {
     Object.assign(sandbox, changes);
@@ -638,6 +650,10 @@ async function simulate(run, project, endpoint) {
     else if (n % 5 === 1) log("app", `${request.method} ${request.path} -> ${response.status}`);
   };
   const check = (rule_id, title, suite, outcome, requests, note = null) => {
+    // An app that refuses the ordinary request: nothing sent to it says anything.
+    if (db.refused && suite !== "static" && outcome !== "skipped" && rule_id !== "access.probe") {
+      [outcome, note] = ["inconclusive", rule_id === "baseline" ? REFUSED_BASELINE : REFUSED];
+    }
     const result = { rule_id, title, suite, outcome, requests, note };
     run.checks.push(result);
     emit(run, "check", result);
@@ -668,6 +684,11 @@ async function simulate(run, project, endpoint) {
     }
     update({ state: "starting" });
     setStatus(run, "running");
+    if (db.strict) {
+      // As the real server: the source is still read, and the error ends with what was made up.
+      check("static", "Source analysis of the files this endpoint uses", "static", "passed", 0, "1 file read, 0 findings");
+      throw new Error(STRICT);
+    }
     await pause(run, 500);
     update({
       state: "ready",
@@ -691,7 +712,7 @@ async function simulate(run, project, endpoint) {
     const repeat = [...db.sessions.values()].some(
       (o) => o !== run && o.session.endpoint_id === endpoint.id && o.session.project_id === project.id && o.session.status === "completed",
     );
-    const found = problems.filter((p) => suites.includes(p.suite) && !(repeat && p.severity === "medium") && !project.name.includes("fixed"));
+    const found = db.refused ? [] : problems.filter((p) => suites.includes(p.suite) && !(repeat && p.severity === "medium") && !project.name.includes("fixed"));
     const path = endpoint.path.replace(":id", "1");
     const payloads = ["' OR 1=1 --", "<svg onload=alert(1)>", "../../etc/passwd", "$(id)", "{{7*7}}", "%00", "A".repeat(64)];
     const param = endpoint.params[0];
@@ -800,7 +821,7 @@ async function simulate(run, project, endpoint) {
       // A check is named after what it tries, not after what it found.
       for (const p of failed) check(p.rule, CHECK_TITLES[p.rule], suite, "failed", sent[p.rule]);
     }
-    if (suites.includes("static")) {
+    if (suites.includes("static") && !db.refused) {
       const before = run.findings.length;
       for (const p of problems.filter((x) => x.trace.length && !project.name.includes("fixed"))) {
         const f = finding(project.id, run.session.id, endpoint, p, "static");

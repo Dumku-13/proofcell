@@ -5,6 +5,8 @@ import { projectQuery, sessionQuery, useCancelSession } from "../../api/queries"
 import type { Session } from "../../api/types";
 import { Lanes } from "../../components/Lanes";
 import { SandboxCell } from "../../components/SandboxCell";
+import { VerdictNote } from "../../components/VerdictNote";
+import { verdict } from "../../lib/verdict";
 import { cx, ErrorNote, Loading, Page, Panel, RunError, Screen, SeverityTag, StatusTag, Prose, FoundBy } from "../../components/ui";
 import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { formatDuration, isFinal, plural } from "../../lib/format";
@@ -69,6 +71,8 @@ function Run({ session }: { session: Session }) {
         ? "None before the run stopped. The checks it did not reach say nothing about the endpoint."
         : "No check ran, so nothing is known about this endpoint.";
   const groups = useMemo(() => buildLanes(state.exchanges, state.checks), [state.exchanges, state.checks]);
+  // Only once the stream itself has ended: before, the requests may still be arriving.
+  const doubt = state.status && isFinal(state.status) ? verdict(state.checks, state.exchanges.length) : null;
   // The check being sent now: the one of the newest request, until it reports.
   const last = state.exchanges[state.exchanges.length - 1]?.rule_id;
   const current = status === "testing" && !state.checks.some((c) => c.rule_id === last) ? last : undefined;
@@ -112,6 +116,7 @@ function Run({ session }: { session: Session }) {
     >
       {cancel.isError && <ErrorNote error={cancel.error} className="mx-4 my-2" />}
       <RunError error={failure} warnings={session.warnings} failed={status === "failed"} className="mx-4 my-2 shrink-0 lg:max-h-[40%] lg:overflow-auto" />
+      {doubt && <VerdictNote verdict={doubt} projectId={session.project_id} className="mx-4 my-2 shrink-0" />}
       <PhaseTrack
         phases={phases(state.phases, now, sandboxLeft(session.warnings) ? { onlyCleanup: failedOnlyAtTheEnd(session.error) } : undefined)}
       />
