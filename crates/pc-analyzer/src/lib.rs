@@ -6,6 +6,7 @@ mod analysis;
 mod config;
 mod deps;
 mod graph;
+mod hosts;
 mod interp;
 pub mod npm;
 mod params;

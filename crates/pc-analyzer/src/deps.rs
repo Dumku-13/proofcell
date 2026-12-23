@@ -1,6 +1,7 @@
-//! What each source file needs: imports, environment variables, literals, outbound URLs.
+//! What each source file needs: imports, environment variables, literals, outside servers.
 
 use crate::aliases::Aliases;
+use crate::hosts::{Hosts, hosts};
 use pc_js::{Import, SourceFile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -20,8 +21,8 @@ pub(crate) struct Facts {
     pub env: BTreeMap<String, u32>,
     /// Every short string literal, for view engines, static folders and the like.
     pub strings: BTreeSet<String>,
-    /// Hosts of literal `http(s)://` URLs.
-    pub hosts: BTreeSet<String>,
+    /// Outside servers the file may send requests to.
+    pub hosts: Hosts,
     /// `require(variable)`: anything might be loaded.
     pub dynamic_require: bool,
     /// An import that looks like a path alias, which we cannot resolve.
@@ -66,6 +67,8 @@ pub(crate) fn facts(root: &Path, file: &SourceFile, aliases: &Aliases) -> Facts 
             _ => {}
         }
     }
+
+    facts.hosts = hosts(file, &nodes);
 
     for node in nodes {
         match node.kind() {
@@ -117,15 +120,6 @@ pub(crate) fn facts(root: &Path, file: &SourceFile, aliases: &Aliases) -> Facts 
                 let inner = text
                     .get(1..text.len().saturating_sub(1))
                     .unwrap_or_default();
-                if let Some(rest) = inner
-                    .strip_prefix("http://")
-                    .or_else(|| inner.strip_prefix("https://"))
-                {
-                    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
-                    if host.contains('.') && !host.contains('$') && !is_local_host(host) {
-                        facts.hosts.insert(host.to_owned());
-                    }
-                }
                 // Import paths name modules, not files to read.
                 if !inner.is_empty() && inner.len() <= 200 && !is_specifier(file, node) {
                     facts.strings.insert(inner.to_owned());
@@ -149,13 +143,6 @@ fn is_specifier(file: &SourceFile, node: Node<'_>) -> bool {
             .is_some_and(|f| f.kind() == "import" || file.text(f) == "require"),
         _ => false,
     }
-}
-
-fn is_local_host(host: &str) -> bool {
-    host == "127.0.0.1"
-        || host == "0.0.0.0"
-        || host.ends_with(".local")
-        || host.starts_with("www.w3")
 }
 
 fn is_process_env(file: &SourceFile, node: Node<'_>) -> bool {

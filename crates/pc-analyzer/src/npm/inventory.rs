@@ -3,8 +3,8 @@
 //! of a private package must not leave the machine.
 
 use super::{
-    BAD_SOURCE, BAD_SPEC, LOCKFILES, entry_problem, name_and_spec, read, refused_spec,
-    registry_path, shown, valid_name,
+    BAD_SOURCE, BAD_SPEC, ELSEWHERE, LOCKFILES, Registries, entry_problem, name_and_spec, read,
+    refused_spec, registry_path, shown, valid_name,
 };
 use pc_core::Dependency;
 use serde_json::{Map, Value};
@@ -95,6 +95,17 @@ impl<'a> Declared<'a> {
 /// The installed packages of the project at `root`. Fails only on a `package.json` that
 /// cannot be used; a lockfile that cannot is reported in the result.
 pub fn inventory(root: &Path) -> Result<Inventory, String> {
+    listing(root, None)
+}
+
+/// Like `inventory`, for a copy of the project in `original`. There, `.npmrc` says which
+/// registries the project uses, and only knowing that can a lockfile entry without an
+/// address be taken to be from the public one.
+pub fn inventory_from(root: &Path, original: &Path) -> Result<Inventory, String> {
+    listing(root, original.is_dir().then_some(original))
+}
+
+fn listing(root: &Path, original: Option<&Path>) -> Result<Inventory, String> {
     let manifest = match read(&root.join("package.json"), "package.json")? {
         Some(bytes) => {
             let text = String::from_utf8_lossy(&bytes);
@@ -104,13 +115,16 @@ pub fn inventory(root: &Path) -> Result<Inventory, String> {
         None => Value::Null,
     };
     let declared = Declared::of(&manifest);
+    let registries = original.map(|original| Registries::read(original, &manifest));
     for name in LOCKFILES {
         let listed = match read(&root.join(name), name) {
             Ok(None) => continue,
             Ok(Some(bytes)) if name == "yarn.lock" => {
                 yarn(&String::from_utf8_lossy(&bytes), &declared).map_err(str::to_owned)
             }
-            Ok(Some(bytes)) => package_lock(&bytes, &declared).map_err(str::to_owned),
+            Ok(Some(bytes)) => {
+                package_lock(&bytes, &declared, registries.as_ref()).map_err(str::to_owned)
+            }
             Err(why) => Err(why),
         };
         return Ok(match listed {
@@ -182,9 +196,28 @@ fn is_exact(version: &str) -> bool {
 
 /// Why a lockfile entry may not be looked up. `bundled` is one that came inside a public
 /// package's own archive, and so has no address of its own.
-fn source_problem(entry: &Value, bundled: bool) -> Option<&'static str> {
-    entry_problem(entry)
-        .or_else(|| (entry.get("resolved").is_none() && !bundled).then_some(NOT_SAID))
+fn source_problem(
+    entry: &Value,
+    name: &str,
+    bundled: bool,
+    registries: Option<&Registries>,
+) -> Option<&'static str> {
+    entry_problem(entry).or_else(|| {
+        if entry.get("resolved").is_some() || bundled {
+            return None;
+        }
+        match registries {
+            Some(known) if known.elsewhere(name) => Some(ELSEWHERE),
+            // What was installed is checked against this, so it names one published file.
+            Some(_) if has_integrity(entry) => None,
+            _ => Some(NOT_SAID),
+        }
+    })
+}
+
+fn has_integrity(entry: &Value) -> bool {
+    let value = entry.get("integrity").and_then(Value::as_str);
+    value.is_some_and(|v| v.starts_with("sha512-") || v.starts_with("sha1-"))
 }
 
 /// Whether a registry address downloads `name` at `version`. What is installed is what the
@@ -251,14 +284,18 @@ fn package(
     }
 }
 
-fn package_lock(bytes: &[u8], declared: &Declared<'_>) -> Result<Listed, &'static str> {
+fn package_lock(
+    bytes: &[u8],
+    declared: &Declared<'_>,
+    registries: Option<&Registries>,
+) -> Result<Listed, &'static str> {
     let lock: Value = serde_json::from_slice(bytes).map_err(|_| UNREADABLE)?;
     let mut found = Vec::new();
     let missing = if let Some(packages) = lock.get("packages").and_then(Value::as_object) {
-        from_packages(packages, declared, &mut found);
+        from_packages(packages, declared, registries, &mut found);
         declared.missing(|name, _| packages.contains_key(&format!("node_modules/{name}")))
     } else if let Some(tree) = lock.get("dependencies").and_then(Value::as_object) {
-        from_tree(tree, declared, true, false, &mut found);
+        from_tree(tree, declared, registries, true, false, &mut found);
         declared.missing(|name, _| tree.contains_key(name))
     } else if lock.get("lockfileVersion").is_some() {
         declared.missing(|_, _| false)
@@ -273,7 +310,11 @@ fn package_lock(bytes: &[u8], declared: &Declared<'_>) -> Result<Listed, &'stati
 }
 
 /// Whether the nearest package around `path` that has an archive of its own is public.
-fn inside_a_public_archive(packages: &Map<String, Value>, mut path: &str) -> bool {
+fn inside_a_public_archive(
+    packages: &Map<String, Value>,
+    mut path: &str,
+    registries: Option<&Registries>,
+) -> bool {
     for _ in 0..MAX_BUNDLE_DEPTH {
         let Some((parent, _)) = path.rsplit_once("/node_modules/") else {
             break;
@@ -282,7 +323,9 @@ fn inside_a_public_archive(packages: &Map<String, Value>, mut path: &str) -> boo
             return false;
         };
         if !flag(entry, "inBundle") {
-            return source_problem(entry, false).is_none();
+            let key = parent.rsplit_once("node_modules/").map_or("", |(_, n)| n);
+            let name = entry.get("name").and_then(Value::as_str).unwrap_or(key);
+            return source_problem(entry, name, false, registries).is_none();
         }
         path = parent;
     }
@@ -293,6 +336,7 @@ fn inside_a_public_archive(packages: &Map<String, Value>, mut path: &str) -> boo
 fn from_packages(
     packages: &Map<String, Value>,
     declared: &Declared<'_>,
+    registries: Option<&Registries>,
     found: &mut Vec<Installed>,
 ) {
     for (path, entry) in packages {
@@ -302,7 +346,8 @@ fn from_packages(
         };
         let alias = entry.get("name").and_then(Value::as_str);
         let name = alias.filter(|n| valid_name(n)).unwrap_or(key);
-        let bundled = flag(entry, "inBundle") && inside_a_public_archive(packages, path);
+        let bundled =
+            flag(entry, "inBundle") && inside_a_public_archive(packages, path, registries);
         let named = path
             .split("node_modules/")
             .skip(1)
@@ -312,7 +357,7 @@ fn from_packages(
         } else if !named {
             Some(BAD_SOURCE)
         } else {
-            source_problem(entry, bundled)
+            source_problem(entry, name, bundled, registries)
         };
         let version = entry.get("version").and_then(Value::as_str).unwrap_or("");
         found.push(package(
@@ -330,6 +375,7 @@ fn from_packages(
 fn from_tree(
     tree: &Map<String, Value>,
     declared: &Declared<'_>,
+    registries: Option<&Registries>,
     top: bool,
     around_is_public: bool,
     found: &mut Vec<Installed>,
@@ -346,7 +392,7 @@ fn from_tree(
         };
         let bundled = flag(entry, "bundled") && around_is_public;
         let problem = if valid_name(key) {
-            source_problem(entry, bundled)
+            source_problem(entry, name, bundled, registries)
         } else {
             Some(BAD_SOURCE)
         };
@@ -359,7 +405,14 @@ fn from_tree(
             None,
         ));
         if let Some(nested) = entry.get("dependencies").and_then(Value::as_object) {
-            from_tree(nested, declared, false, problem.is_none(), found);
+            from_tree(
+                nested,
+                declared,
+                registries,
+                false,
+                problem.is_none(),
+                found,
+            );
         }
     }
 }
@@ -517,7 +570,9 @@ mod tests {
     fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in files {
-            std::fs::write(dir.path().join(name), text).unwrap();
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
         dir
     }
@@ -609,6 +664,137 @@ mod tests {
         let express = &found.packages[2];
         assert_eq!(express.dependency.license.as_deref(), Some("MIT"));
         assert!(!format!("{found:?}").contains("hunter2"));
+    }
+
+    /// As `omit-lockfile-registry-resolved` writes an entry.
+    fn unaddressed(version: &str) -> Value {
+        json!({ "version": version, "integrity": "sha512-AAAA" })
+    }
+
+    #[test]
+    fn an_entry_without_an_address_is_public_only_if_no_other_registry_is_set_up() {
+        let lock = json!({ "lockfileVersion": 3, "packages": {
+            "node_modules/express": unaddressed("5.1.0"),
+            "node_modules/@corp/ui": unaddressed("1.0.0"),
+            "node_modules/@open/kit": unaddressed("2.0.0"),
+            "node_modules/bare": { "version": "1.0.0" }
+        }});
+        let files = [("package-lock.json", lock.to_string())];
+        let copy = project(&[(files[0].0, &files[0].1)]);
+        let original = |npmrc: &str| project(&[(".npmrc", npmrc)]);
+
+        // Without the original nothing says which registry the project uses.
+        assert_eq!(
+            listed(&inventory(copy.path()).unwrap()),
+            [
+                "@corp/ui@1.0.0 unknown",
+                "@open/kit@2.0.0 unknown",
+                "bare@1.0.0 unknown",
+                "express@5.1.0 unknown",
+            ]
+        );
+        let scoped = original(
+            "; a comment\n@corp:registry = https://npm.corp.invalid/\n\
+             //npm.corp.invalid/:_authToken=hunter2\n",
+        );
+        let found = inventory_from(copy.path(), scoped.path()).unwrap();
+        assert_eq!(
+            listed(&found),
+            [
+                "@corp/ui@1.0.0 unknown",
+                "@open/kit@2.0.0",
+                "bare@1.0.0 unknown",
+                "express@5.1.0",
+            ]
+        );
+        assert_eq!(found.packages[0].unknown_source, Some(ELSEWHERE));
+        assert!(!format!("{found:?}").contains("hunter2"));
+
+        // Another default registry, with one scope that stays public.
+        let proxied = original(
+            "registry=https://proxy.corp.invalid/npm/\n\
+             @open:registry=https://registry.npmjs.org\n",
+        );
+        assert_eq!(
+            listed(&inventory_from(copy.path(), proxied.path()).unwrap()),
+            [
+                "@corp/ui@1.0.0 unknown",
+                "@open/kit@2.0.0",
+                "bare@1.0.0 unknown",
+                "express@5.1.0 unknown",
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_or_name_a_private_scope_keep_names_out() {
+        let manifest = json!({ "dependencies": {
+            "@corp/ui": "^1", "@corp/locked": "^1", "express": "^5", "alias": "npm:@corp/x@^1"
+        }});
+        let lock = json!({ "lockfileVersion": 3, "packages": {
+            "node_modules/@corp/locked": registry("@corp/locked", "1.0.0"),
+            "node_modules/express": unaddressed("5.1.0")
+        }});
+        let dir = project(&[
+            ("package.json", &manifest.to_string()),
+            ("package-lock.json", &lock.to_string()),
+            (".npmrc", "@corp:registry=https://npm.corp.invalid/\n"),
+        ]);
+        let names: Vec<String> = ["@corp/ui", "@corp/locked", "express", "alias"]
+            .map(str::to_owned)
+            .to_vec();
+        let refused = super::super::refused_packages(dir.path(), &names).unwrap();
+        assert_eq!(
+            refused.into_keys().collect::<Vec<_>>(),
+            ["@corp/ui", "alias"]
+        );
+        // A yarn block without an address, in a private scope.
+        let yarn = "\"@corp/ui@^1\":\n  version \"1.0.0\"\n";
+        let cleaned =
+            super::super::clean_project_lockfile(dir.path(), "yarn.lock", yarn.as_bytes());
+        assert_eq!(cleaned.refused[0].reason, ELSEWHERE);
+
+        // A folder where the settings should be: they are there and cannot be read.
+        let broken = project(&[(".npmrc/keep", "")]);
+        let found = inventory_from(dir.path(), broken.path()).unwrap();
+        assert_eq!(
+            listed(&found),
+            ["@corp/locked@1.0.0 direct", "express@5.1.0 direct unknown"]
+        );
+
+        assert_eq!(
+            super::super::registry_settings(
+                "//npm.corp.invalid/:_authToken=hunter2\n\
+                 @corp:registry=\"https://me:hunter2@npm.corp.invalid/a?token=hunter2\"\n\
+                 registry = https://registry.npmjs.org/\n\
+                 @bad scope:registry=https://x.invalid/\n"
+            ),
+            "@corp:registry=https://npm.corp.invalid/a\nregistry=https://registry.npmjs.org/\n"
+        );
+    }
+
+    #[test]
+    fn publish_config_and_a_missing_original_keep_names_in() {
+        let manifest = json!({ "name": "@corp/app", "publishConfig": {
+            "registry": "https://npm.corp.invalid/"
+        }});
+        let lock = json!({ "lockfileVersion": 1, "dependencies": {
+            "@corp/ui": unaddressed("1.0.0"),
+            "express": unaddressed("5.1.0")
+        }});
+        let dir = project(&[
+            ("package.json", &manifest.to_string()),
+            ("package-lock.json", &lock.to_string()),
+        ]);
+        assert_eq!(
+            listed(&inventory_from(dir.path(), dir.path()).unwrap()),
+            ["@corp/ui@1.0.0 unknown", "express@5.1.0"]
+        );
+        let gone = dir.path().join("no-such-folder");
+        assert_eq!(
+            listed(&inventory_from(dir.path(), &gone).unwrap()),
+            ["@corp/ui@1.0.0 unknown", "express@5.1.0 unknown"]
+        );
     }
 
     #[test]

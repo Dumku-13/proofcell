@@ -71,6 +71,42 @@ fn routes_on_app_router_and_route_chains() {
 }
 
 #[test]
+fn a_wrapped_handler_is_named_after_the_inner_function() {
+    let found = endpoints_of(&[
+        (
+            "app.js",
+            r#"
+            const express = require('express');
+            const utils = require('./utils');
+            const { search } = require('./search');
+            const app = express();
+            app.get('/a', utils.asyncHandler(search()));
+            app.get('/b', utils.asyncHandler(utils.catchErrors(search())));
+            app.get('/c', requireRole(search()));
+            app.get('/d', authWrapper(loadPolicy()), search());
+            app.listen(3000);
+            "#,
+        ),
+        (
+            "utils.js",
+            "exports.asyncHandler = (fn) => (req, res, next) => fn(req, res).catch(next);
+             exports.catchErrors = exports.asyncHandler;",
+        ),
+        (
+            "search.js",
+            "exports.search = () => (req, res) => res.send(req.query.q);",
+        ),
+    ]);
+    let handler = |id| get(&found, id).handler.as_deref();
+    assert_eq!(handler("GET /a"), Some("search"));
+    assert_eq!(handler("GET /b"), Some("search"));
+    // Anything else keeps its own name: it may decide who gets through.
+    assert_eq!(handler("GET /c"), Some("requireRole"));
+    assert_eq!(get(&found, "GET /d").middlewares, ["authWrapper"]);
+    assert_eq!(params(get(&found, "GET /a")), [(ParamLocation::Query, "q")]);
+}
+
+#[test]
 fn middleware_applies_in_registration_order_and_by_path() {
     let found = endpoints_of(&[(
         "server.js",
@@ -722,6 +758,63 @@ fn typescript_path_aliases_are_followed() {
     assert_eq!(plan.entry, "src/server.ts");
     assert_eq!(plan.packages, ["express", "ioredis", "zod"]);
     assert_eq!(plan.env["REDIS_URL"], "redis://redis:6379");
+}
+
+#[test]
+fn only_addresses_that_are_requested_are_services() {
+    let dir = project(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","axios":"1"}}"#,
+        ),
+        (
+            "server.js",
+            r#"
+            const express = require('express');
+            const axios = require('axios');
+            const http = require('node:http');
+            const config = require('./config');
+            const app = express();
+            const api = axios.create({ baseURL: 'https://created.example.com' });
+            const HELP = 'https://help.example.com';
+            const links = [{ url: 'https://twitter.example.com/x' }];
+            app.get('/', async (req, res) => {
+                await fetch('https://direct.example.com/a');
+                await axios.post(`https://templated.example.com/${req.query.id}`);
+                await api.get('/x');
+                await fetch(`${config.paymentsUrl}/pay`);
+                await downloadToFile('wss://helper.example.com/f');
+                res.send('<a href="https://html.example.com">' + HELP + 'https://text.example.com');
+                res.redirect('https://redirect.example.com');
+            });
+            http.createServer((req, res) => res.end('https://served.example.com')).listen(1);
+            app.listen(3000);
+            "#,
+        ),
+        (
+            "config.js",
+            "module.exports = { paymentsUrl: process.env.P || 'https://kept.example.com/v1' };",
+        ),
+    ]);
+    let endpoint = list_endpoints(dir.path()).unwrap().remove(0);
+    let graph = crate::trace(dir.path(), &endpoint).unwrap();
+    let mut services: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Service)
+        .map(|n| n.label.as_str())
+        .collect();
+    services.sort_unstable();
+    assert_eq!(
+        services,
+        [
+            "created.example.com",
+            "direct.example.com",
+            "helper.example.com",
+            "kept.example.com",
+            "templated.example.com",
+        ]
+    );
 }
 
 #[test]

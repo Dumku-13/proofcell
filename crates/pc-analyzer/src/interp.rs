@@ -831,10 +831,14 @@ impl<'a> Interp<'a> {
                 if let Some(bound) = name.strip_suffix(".bind") {
                     return Some(bound.to_owned());
                 }
-                // A wrapper around one named function is known by the function.
+                // A wrapper around one named function is known by the function, also
+                // when a factory makes it: `asyncHandler(searchProducts())`.
                 if let [only] = args.as_slice()
-                    && matches!(only.kind(), "identifier" | "member_expression")
-                    && name.to_lowercase().contains("async")
+                    && matches!(
+                        only.kind(),
+                        "identifier" | "member_expression" | "call_expression"
+                    )
+                    && is_wrapper(&name)
                 {
                     return self.name_within(file, *only, depth);
                 }
@@ -1536,6 +1540,31 @@ fn upper(method: &str) -> &'static str {
         "head" => "HEAD",
         _ => "OPTIONS",
     }
+}
+
+/// Helpers that add error handling around a handler and do nothing a reader would
+/// name a route after. Named one by one: a wrapper that decides who gets through, such as
+/// `authWrapper`, must keep its name.
+const ERROR_WRAPPERS: [&str; 14] = [
+    "asynchandler",
+    "expressasynchandler",
+    "asyncwrapper",
+    "asyncwrap",
+    "asyncmiddleware",
+    "asyncroute",
+    "wrapasync",
+    "handleasync",
+    "catchasync",
+    "catcherrors",
+    "catcherror",
+    "catchall",
+    "trycatch",
+    "wrap",
+];
+
+fn is_wrapper(name: &str) -> bool {
+    let last = name.rsplit('.').next().unwrap_or(name).to_lowercase();
+    ERROR_WRAPPERS.contains(&last.as_str())
 }
 
 fn is_router_factory(package: &str) -> bool {

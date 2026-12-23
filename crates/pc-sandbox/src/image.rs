@@ -281,7 +281,7 @@ pub(crate) fn context(
     if let Some(name) = npm::LOCKFILES.iter().find(|n| root.join(n).is_file()) {
         // Refuses a lockfile that is a link to somewhere else.
         let lock = read_inside(root, &canonical_root, name)?;
-        let cleaned = npm::clean_lockfile(name, &lock);
+        let cleaned = npm::clean_project_lockfile(root, name, &lock);
         for r in cleaned.refused.iter().take(MAX_REFUSALS_LOGGED) {
             sink.log(
                 "build",
