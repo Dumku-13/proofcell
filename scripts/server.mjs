@@ -32,12 +32,15 @@ export async function startServer() {
     }, 100);
     server.on("exit", () => { clearInterval(timer); fail(new Error(`server stopped:\n${output}`)); });
   });
+  let ended = "";
+  server.removeAllListeners("exit");
+  server.on("exit", (code, signal) => { ended = `the server ended by itself or was stopped by someone else (exit code ${code}, signal ${signal})\n${output.replace(/token=\w+/, "token=…").slice(-1500)}`; });
   const api = async (method, path, body) => {
     const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
       method,
       headers: { authorization: `Bearer ${token}`, ...(body && { "content-type": "application/json" }) },
       body: body && JSON.stringify(body),
-    });
+    }).catch((e) => { throw new Error(`${method} ${path}: ${ended || e.cause?.message || e.message}`); });
     const text = await response.text();
     if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
     return text ? JSON.parse(text) : null;
