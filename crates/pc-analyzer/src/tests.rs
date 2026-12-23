@@ -967,7 +967,10 @@ fn the_config_folder_is_copied_for_the_config_package() {
              app.get('/x', (req, res) => res.json(config.get('a'))); app.listen(3000);",
         ),
         ("config/default.yml", "a: 1"),
-        ("config/test.json", "{}"),
+        ("config/development.json", "{}"),
+        ("config/custom-environment-variables.yml", "a: A"),
+        ("config/production.json", "{}"),
+        ("config/staging.yml", "a: 1"),
         ("config/local.yml", "password: hunter2"),
         ("config/local-production.json", "{}"),
         ("config/secrets.yml", "a: 1"),
@@ -981,7 +984,22 @@ fn the_config_folder_is_copied_for_the_config_package() {
         .map(String::as_str)
         .filter(|f| f.starts_with("config/"))
         .collect();
-    assert_eq!(copied, ["config/default.yml", "config/test.json"]);
+    let expected = [
+        "config/custom-environment-variables.yml",
+        "config/default.yml",
+        "config/development.json",
+    ];
+    assert_eq!(copied, expected);
+
+    // A project that names its environment gets that one's file.
+    std::fs::write(
+        dir.path().join("proofcell.json"),
+        r#"{"env":{"NODE_ENV":"staging"}}"#,
+    )
+    .unwrap();
+    let plan = crate::plan(dir.path(), get(&endpoints, "GET /x")).unwrap();
+    assert!(plan.files.iter().any(|f| f == "config/staging.yml"));
+    assert!(!plan.files.iter().any(|f| f == "config/development.json"));
 }
 
 #[test]
@@ -994,6 +1012,17 @@ fn an_app_that_reads_its_manifest_gets_all_it_lists() {
     let endpoints = list_endpoints(dir.path()).unwrap();
     let plan = crate::plan(dir.path(), get(&endpoints, "GET /v")).unwrap();
     assert_eq!(plan.packages, ["express", "mongoose", "unused"]);
+    // Naming the settings file does not get it copied, with or without its sign-in data.
+    std::fs::write(dir.path().join(".npmrc"), "registry=https://npm.corp.test/").unwrap();
+    std::fs::write(
+        dir.path().join("server.js"),
+        "require('fs').readFileSync('.npmrc'); const app = require('express')();
+         app.get('/v', (req, res) => res.send('1')); app.listen(3000);",
+    )
+    .unwrap();
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    let named = crate::plan(dir.path(), get(&endpoints, "GET /v")).unwrap();
+    assert!(!named.files.iter().any(|f| f.contains("npmrc")));
     // Listed but never used: no database is started for it.
     assert!(plan.services.is_empty(), "{:?}", plan.services);
 }

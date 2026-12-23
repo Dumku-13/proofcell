@@ -183,32 +183,49 @@ fn reduced_manifest(
     manifest.into()
 }
 
-/// The project's own `package.json`, for code that reads it, without what runs something,
-/// downloads something or may hold a login.
+/// The project's own `package.json`, for code that reads it: only what describes the
+/// program. Anything else may run something, download something or hold a login.
 fn own_manifest(
     original: &serde_json::Value,
     refused: &BTreeMap<String, &'static str>,
 ) -> serde_json::Value {
-    let mut manifest = original.clone();
-    if let Some(object) = manifest.as_object_mut() {
-        for key in [
-            "scripts",
-            "publishConfig",
-            "repository",
-            "overrides",
-            "resolutions",
-            "peerDependencies",
-            "workspaces",
-        ] {
-            object.remove(key);
-        }
-        for table in ["dependencies", "devDependencies", "optionalDependencies"] {
-            if let Some(listed) = object.get_mut(table).and_then(|t| t.as_object_mut()) {
-                listed.retain(|name, _| !refused.contains_key(name));
-            }
+    const DESCRIBES: [&str; 14] = [
+        "name",
+        "version",
+        "description",
+        "keywords",
+        "private",
+        "license",
+        "author",
+        "type",
+        "main",
+        "exports",
+        "imports",
+        "engines",
+        "os",
+        "cpu",
+    ];
+    let mut manifest = serde_json::Map::new();
+    for key in DESCRIBES {
+        if let Some(value) = original.get(key) {
+            manifest.insert(key.to_owned(), value.clone());
         }
     }
-    manifest
+    for table in ["dependencies", "devDependencies", "optionalDependencies"] {
+        let Some(listed) = original.get(table).and_then(|t| t.as_object()) else {
+            continue;
+        };
+        // A spec can be an address with a password in it, installed or not.
+        let kept = listed.iter().filter(|(name, spec)| {
+            !refused.contains_key(*name)
+                && spec
+                    .as_str()
+                    .is_some_and(|s| npm::refused_spec(s).is_none())
+        });
+        let kept = kept.map(|(name, spec)| (name.clone(), spec.clone()));
+        manifest.insert(table.to_owned(), serde_json::Value::Object(kept.collect()));
+    }
+    serde_json::Value::Object(manifest)
 }
 
 /// The packages a lockfile installs for running the app, with whether each has an install
@@ -692,6 +709,30 @@ mod tests {
             std::fs::write(dir.path().join(path), text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn an_apps_own_manifest_keeps_no_way_to_sign_in() {
+        let original = serde_json::json!({
+            "version": "1.0.0",
+            "engines": { "node": ">=22" },
+            "config": { "token": "s3cret" },
+            "pnpm": { "overrides": {} },
+            "scripts": { "start": "node ." },
+            "repository": "https://me:s3cret@git.corp.test/a.git",
+            "dependencies": { "express": "^5", "mine": "git+https://me:s3cret@git.corp.test/m.git" },
+            "devDependencies": { "jest": "https://me:s3cret@files.corp.test/j.tgz" }
+        });
+        let own = own_manifest(&original, &BTreeMap::new());
+        assert_eq!(
+            own,
+            serde_json::json!({
+                "version": "1.0.0",
+                "engines": { "node": ">=22" },
+                "dependencies": { "express": "^5" },
+                "devDependencies": {}
+            })
+        );
     }
 
     #[test]
