@@ -71,6 +71,40 @@ fn routes_on_app_router_and_route_chains() {
 }
 
 #[test]
+fn a_wrapped_handler_is_named_after_the_inner_function() {
+    let found = endpoints_of(&[
+        (
+            "app.js",
+            r#"
+            const express = require('express');
+            const utils = require('./utils');
+            const { search } = require('./search');
+            const app = express();
+            app.get('/a', utils.asyncHandler(search()));
+            app.get('/b', utils.asyncHandler(utils.catchErrors(search())));
+            app.get('/c', requireRole(search()));
+            app.listen(3000);
+            "#,
+        ),
+        (
+            "utils.js",
+            "exports.asyncHandler = (fn) => (req, res, next) => fn(req, res).catch(next);
+             exports.catchErrors = exports.asyncHandler;",
+        ),
+        (
+            "search.js",
+            "exports.search = () => (req, res) => res.send(req.query.q);",
+        ),
+    ]);
+    let handler = |id| get(&found, id).handler.as_deref();
+    assert_eq!(handler("GET /a"), Some("search"));
+    assert_eq!(handler("GET /b"), Some("search"));
+    // Anything else keeps its own name: it may decide who gets through.
+    assert_eq!(handler("GET /c"), Some("requireRole"));
+    assert_eq!(params(get(&found, "GET /a")), [(ParamLocation::Query, "q")]);
+}
+
+#[test]
 fn middleware_applies_in_registration_order_and_by_path() {
     let found = endpoints_of(&[(
         "server.js",
