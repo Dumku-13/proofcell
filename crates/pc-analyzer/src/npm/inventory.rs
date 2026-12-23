@@ -18,6 +18,8 @@ const OLD_YARN: &str = "this yarn.lock format is not supported";
 const UNREADABLE: &str = "it cannot be read as a lockfile";
 const OTHER_PACKAGE: &str = "the address in the lockfile is not that of this name and version";
 const MAX_LICENSE: usize = 200;
+/// Real trees are far shallower. A made-up one must not cost its whole depth per entry.
+const MAX_BUNDLE_DEPTH: usize = 32;
 
 /// One package as installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +226,10 @@ fn package_lock(bytes: &[u8], declared: &Declared<'_>) -> Result<Vec<Installed>,
 
 /// Whether the nearest package around `path` that has an archive of its own is public.
 fn inside_a_public_archive(packages: &Map<String, Value>, mut path: &str) -> bool {
-    while let Some((parent, _)) = path.rsplit_once("/node_modules/") {
+    for _ in 0..MAX_BUNDLE_DEPTH {
+        let Some((parent, _)) = path.rsplit_once("/node_modules/") else {
+            break;
+        };
         let Some(entry) = packages.get(parent) else {
             return false;
         };
