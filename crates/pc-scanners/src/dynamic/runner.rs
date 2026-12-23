@@ -121,6 +121,8 @@ struct Current {
     found: bool,
     inconclusive: Option<String>,
     note: Option<String>,
+    /// What the check left out, which matters where it found nothing.
+    left_out: Option<String>,
     /// Keys of the inputs that got a payload, and of those where one went unanswered.
     probed: BTreeSet<String>,
     unanswered: BTreeSet<String>,
@@ -216,6 +218,7 @@ impl<'a> Runner<'a> {
             found: false,
             inconclusive: None,
             note: None,
+            left_out: None,
             probed: BTreeSet::new(),
             unanswered: BTreeSet::new(),
         });
@@ -225,6 +228,12 @@ impl<'a> Runner<'a> {
     pub fn inconclusive(&mut self, reason: impl Into<String>) {
         if let Some(c) = &mut self.current {
             c.inconclusive.get_or_insert_with(|| reason.into());
+        }
+    }
+
+    pub fn left_out(&mut self, note: String) {
+        if let Some(c) = &mut self.current {
+            c.left_out = Some(note);
         }
     }
 
@@ -314,10 +323,9 @@ impl<'a> Runner<'a> {
             } else {
                 (CheckOutcome::Passed, None)
             };
-            let note = match (reason, c.note) {
-                (Some(a), Some(b)) => Some(format!("{a}; {b}")),
-                (a, b) => a.or(b),
-            };
+            let left_out = c.left_out.filter(|_| outcome != CheckOutcome::Failed);
+            let notes: Vec<String> = [reason, c.note, left_out].into_iter().flatten().collect();
+            let note = (!notes.is_empty()).then(|| notes.join("; "));
             let covered = if outcome == CheckOutcome::Passed {
                 examined
             } else {

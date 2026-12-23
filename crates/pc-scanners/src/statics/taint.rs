@@ -131,7 +131,7 @@ pub(crate) fn is_function(node: Node<'_>) -> bool {
 }
 
 /// The parameter patterns of a function, without TypeScript annotations.
-fn parameters(node: Node<'_>) -> Vec<Node<'_>> {
+pub(super) fn parameters(node: Node<'_>) -> Vec<Node<'_>> {
     if let Some(single) = node.child_by_field_name("parameter") {
         return vec![single];
     }
@@ -142,6 +142,19 @@ fn parameters(node: Node<'_>) -> Vec<Node<'_>> {
         .filter(|p| p.kind() != "comment")
         .map(|p| p.child_by_field_name("pattern").unwrap_or(p))
         .collect()
+}
+
+/// Whether these are the parameters of a handler: the first is called like a request, or takes
+/// one apart in front of a response, as in `({ query }, res) => ...`.
+fn takes_request(file: &SourceFile, parameters: &[Node<'_>]) -> bool {
+    let Some(first) = parameters.first() else {
+        return false;
+    };
+    REQUEST_NAMES.contains(&file.text(*first))
+        || (first.kind() == "object_pattern"
+            && parameters
+                .get(1)
+                .is_some_and(|p| RESPONSE_NAMES.contains(&file.text(*p))))
 }
 
 fn named<'t>(node: Node<'t>) -> Vec<Node<'t>> {
@@ -218,11 +231,7 @@ impl<'t> Engine<'t> {
         for index in 0..self.files.len() {
             let mut entries = Vec::new();
             walk(self.files[index].root(), &mut |n| {
-                if is_function(n)
-                    && parameters(n)
-                        .first()
-                        .is_some_and(|p| REQUEST_NAMES.contains(&self.files[index].text(*p)))
-                {
+                if is_function(n) && takes_request(&self.files[index], &parameters(n)) {
                     entries.push(n);
                 }
             });
@@ -344,11 +353,13 @@ impl<'t> Engine<'t> {
             exports: Val::default(),
             depth,
         };
-        for (position, pattern) in parameters(node).into_iter().enumerate() {
+        let patterns = parameters(node);
+        let handler = takes_request(self.file(file), &patterns);
+        for (position, pattern) in patterns.into_iter().enumerate() {
             let name = self.file(file).text(pattern);
             let given = args.get(position).cloned().unwrap_or_default();
             let value = if given.taint.is_none() && matches!(given.kind, Kind::Other) {
-                if REQUEST_NAMES.contains(&name) {
+                if REQUEST_NAMES.contains(&name) || (handler && position == 0) {
                     Val::of(Kind::Request)
                 } else if RESPONSE_NAMES.contains(&name) {
                     Val::of(Kind::Response { safe_type: false })

@@ -503,6 +503,23 @@ impl Routes {
                 spans.push((endpoint.file.clone(), endpoint.id.clone(), *span));
             }
         }
+        // A handler written elsewhere is part of its endpoint too.
+        for endpoint in endpoints {
+            let (Some(path), Some(line)) = (&endpoint.handler_file, endpoint.handler_line) else {
+                continue;
+            };
+            let Some(file) = files.iter().find(|f| f.path == *path) else {
+                continue;
+            };
+            let mut span: Option<(u32, u32)> = None;
+            pc_js::walk(file.root(), &mut |node| {
+                if taint::is_function(node) && file.line(node) == line {
+                    let last = node.end_position().row as u32 + 1;
+                    span = Some((line, span.map_or(last, |(_, end)| end.max(last))));
+                }
+            });
+            spans.extend(span.map(|span| (path.clone(), endpoint.id.clone(), span)));
+        }
         Self { spans }
     }
 
@@ -511,10 +528,8 @@ impl Routes {
             .spans
             .iter()
             .filter(|(f, _, (start, end))| f == file && *start <= line && line <= *end);
-        match (matches.next(), matches.next()) {
-            (Some((_, id, _)), None) => Some(id),
-            _ => None,
-        }
+        let (_, id, _) = matches.next()?;
+        matches.all(|(_, other, _)| other == id).then_some(id)
     }
 }
 

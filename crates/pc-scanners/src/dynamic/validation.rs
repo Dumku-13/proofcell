@@ -5,7 +5,7 @@
 //! polluted prototype.
 
 use super::injection::probe;
-use super::request::Baseline;
+use super::request::{Baseline, Input};
 use super::response::stack_trace;
 use super::runner::{Draft, Meta, Reply, Runner, Stop};
 use pc_core::{Confidence, Severity, Suite};
@@ -44,6 +44,13 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
             continue;
         }
         r.begin(meta);
+        if crashed(&base.reply) && meta.rule_id != STACK_TRACE.rule_id {
+            r.inconclusive(
+                "the ordinary request already ends in a server error, so another one says nothing about this",
+            );
+            r.finish(Ok(()))?;
+            continue;
+        }
         let result = match meta.rule_id {
             "validation.stack-trace" => stack_trace_leak(r, base).await,
             "validation.missing-field" => missing_field(r, base).await,
@@ -66,6 +73,20 @@ fn crashed(reply: &Reply) -> bool {
 }
 
 async fn stack_trace_leak(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
+    if crashed(&base.reply) {
+        // No value is to blame: the ordinary request does it.
+        let reply = r.send(base.identity, base.spec.build()).await?;
+        if crashed(&reply) {
+            let description = format!(
+                "The ordinary request fails with status {}, and the response includes the stack trace, repeated.",
+                reply.status()
+            );
+            r.report(stack_trace_draft(&reply, None, description));
+        } else {
+            r.inconclusive("the ordinary request showed a stack trace once and not again");
+        }
+        return Ok(());
+    }
     for input in &base.inputs {
         let value = base.spec.value(input);
         for broken in [
@@ -86,30 +107,36 @@ async fn stack_trace_leak(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Sto
                 ));
                 continue;
             }
-            let trace = stack_trace(reply.body()).unwrap_or_default();
-            r.report(Draft {
-                rule_id: STACK_TRACE.rule_id,
-                title: "Internal error details are returned to the caller".into(),
-                severity: Severity::Medium,
-                confidence: Confidence::High,
-                cwe: "CWE-209",
-                param: Some(input.name.clone()),
-                key: vec!["validation.stack-trace".into(), input.key()],
-                description: format!(
-                    "A value in the `{}` input that the handler did not expect produced an unhandled exception, and the response (status {}) included its stack trace, repeated.",
-                    input.name,
-                    reply.status()
-                ),
-                recommendation: "Catch the exception, log it server-side, and answer with a generic error message and no stack trace.".into(),
-                request: reply.request.clone(),
-                response: reply.response.clone(),
-                note: Some("Stack trace in the response body, repeated".into()),
-                highlights: vec![trace],
-            });
+            let description = format!(
+                "A value in the `{}` input that the handler did not expect produced an unhandled exception, and the response (status {}) included its stack trace, repeated.",
+                input.name,
+                reply.status()
+            );
+            r.report(stack_trace_draft(&reply, Some(input), description));
             return Ok(());
         }
     }
     Ok(())
+}
+
+fn stack_trace_draft(reply: &Reply, input: Option<&Input>, description: String) -> Draft {
+    let mut key = vec!["validation.stack-trace".into()];
+    key.extend(input.map(Input::key));
+    Draft {
+        rule_id: STACK_TRACE.rule_id,
+        title: "Internal error details are returned to the caller".into(),
+        severity: Severity::Medium,
+        confidence: Confidence::High,
+        cwe: "CWE-209",
+        param: input.map(|i| i.name.clone()),
+        key,
+        description,
+        recommendation: "Catch the exception, log it server-side, and answer with a generic error message and no stack trace.".into(),
+        request: reply.request.clone(),
+        response: reply.response.clone(),
+        note: Some("Stack trace in the response body, repeated".into()),
+        highlights: stack_trace(reply.body()).into_iter().collect(),
+    }
 }
 
 async fn missing_field(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {

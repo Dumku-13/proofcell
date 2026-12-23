@@ -90,30 +90,32 @@ require("express")().use(router).listen(3000);
 }
 
 #[test]
-fn a_named_handler_defined_above_the_routes_is_not_attributed() {
-    let dir = tempfile::tempdir().unwrap();
-    write(
-        dir.path(),
-        &[(
-            "server.js",
+fn a_named_handler_belongs_to_its_endpoint_unless_two_share_it() {
+    let attributed = |second: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let source = format!(
             r#"const express = require("express");
 const db = require("./db");
 const router = express.Router();
-function handler(req, res) {
+function handler(req, res) {{
   res.json(db.query("SELECT * FROM x WHERE y=" + req.query.q));
-}
+}}
 router.get("/a", handler);
-router.get("/b", (req, res) => res.send("ok"));
+router.get("/b", {second});
 module.exports = router;
 require("express")().use(router).listen(3000);
-"#,
-        )],
-    );
-    let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+"#
+        );
+        write(dir.path(), &[("server.js", &source)]);
+        let scan = run_static(dir.path(), Uuid::nil()).unwrap();
+        sqli_endpoint_id(&scan.findings)
+    };
+    let alone = attributed(r#"(req, res) => res.send("ok")"#);
+    assert_eq!(alone.as_deref(), Some("GET /a"));
     assert_eq!(
-        sqli_endpoint_id(&scan.findings),
+        attributed("handler"),
         None,
-        "a named handler defined above the routes, referenced by name, must not be attributed to either"
+        "naming one would clear the other"
     );
 }
 
