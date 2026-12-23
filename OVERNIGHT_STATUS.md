@@ -29,6 +29,11 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
 - Installed packages are kept between projects (engine, `088e655`): importing again no longer installs again.
 - The source scan follows checks kept in a constant, and both redirect checks try `/\host` (`ab68b66`). Our own fixed sample
   app had that hole; it is closed.
+- The redesigned UI (`f8acc59` and later), and maps that stay readable on Juice Shop: 170 boxes down to 67, the rest counted.
+- A project is read once, in parallel (`c7db117`): the first Juice Shop map is there 1.7 s after the import (was 7 to 8 s).
+- pnpm lockfiles; start-up failures that say why, with 90 s to start; upload fields as inputs, sent as a real form.
+- After the tester's round on Juice Shop: no check passes when no request got through, a failing endpoint no longer blames
+  its inputs, handler findings stay with their endpoint, `({ query }, res)` handlers are followed (`01eaa73` and before).
 - Sample apps for 13 areas, from sign-in and uploads to crashes and slow starts (tester).
 
 ## Verified
@@ -36,7 +41,8 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
 - `e2e.mjs` and `controls.mjs` (32 of 32) passed on the release build of 23:53. Commits after that are covered by fast tests
   only until the next full run.
 - `controls.mjs` failed once earlier tonight under heavy load and has passed every time since; the cause was not found.
-- Fast tests on the merged code `080e69d`: 260 passed. After `dce8e7e` only `pc-scanners` was run again: 66 passed.
+- Fast tests on `04f6e58`: 285 passed.
+- `e2e.mjs`, `controls.mjs` and the 12 live detectors passed on `01eaa73`; the sandbox suite, 27 of 27, by the engine on `15bb58f`.
 - Dependency maps, old rule against new, all 145 endpoints of six projects: no file dropped, 1,286 marked as unsure.
 - Full regression on `c00cd8b` by the tester: sandbox 21 of 21, detectors 12 of 12, `e2e.mjs` and `controls.mjs` passed.
 - Tester: 16 of 16 checks of the settings API; template, outgoing-request, redirect and environment-leak flaws found live
@@ -47,13 +53,16 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
 |---|---|---|---|
 | `GET /rest/products/search` | completed, 73 s | SQL injection in `q` (earlier run); internal error details returned | |
 | `POST /rest/user/login` | completed, 150 s | internal error details returned; malformed body handled badly | SQL injection in `email` is found in the source only |
-| `GET /redirect` | completed, 55 s | missing input handled badly (low) | most checks inconclusive: 406 |
+| `GET /redirect` | completed, 49 s | missing input handled badly (low) | open redirect, found in the source only; most checks inconclusive: 406 |
+| `GET /rest/languages` | completed, 67 s | internal error details returned | the rest: a file only a build makes is missing |
 | `POST /profile/image/url` | completed, 44 s | no live finding | SSRF, not confirmed |
 
 ## Running now
 
-- Engine: opening an endpoint of a large project is slow (7 to 8 s per map on Juice Shop, on a loaded machine).
-- UI redesign: 21 of 64 screenshots reviewed, not merged. Ten points went back, six of them needed before the merge.
+- Engine: system variables never get made-up values; then a lockfile that no longer matches `package.json`.
+- UI: a pass over real results on the current backend.
+- A security review of tonight's sandbox and server changes. Then the final round.
+
 ## Incidents
 
 - About 00:05: a release build was stopped because the machine ran out of memory. Repeated with two jobs: fine.
