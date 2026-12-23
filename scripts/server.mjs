@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 
 export const root = resolve(import.meta.dirname, "..");
-const exe = join(root, "target", process.env.PROFILE ?? "debug", process.platform === "win32" ? "pc-server.exe" : "pc-server");
+// PC_SERVER tests a binary built elsewhere.
+const exe = process.env.PC_SERVER ?? join(root, "target", process.env.PROFILE ?? "debug", process.platform === "win32" ? "pc-server.exe" : "pc-server");
 export const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 // Only this run's sandbox: other Proofcell instances may be running on this machine.
 export const leftovers = (id) => ["ps -aq", "network ls -q"].map((c) => docker(...c.split(" "), "--filter", `label=proofcell.sandbox=${id}`)).join("").trim();

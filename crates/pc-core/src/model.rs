@@ -34,6 +34,12 @@ pub struct Endpoint {
     pub line: u32,
     /// Handler name if it has one.
     pub handler: Option<String>,
+    /// Where the handler is written, when that is known. `file` and `line` are where
+    /// the route is registered, often another file.
+    #[serde(default)]
+    pub handler_file: Option<String>,
+    #[serde(default)]
+    pub handler_line: Option<u32>,
     /// Middleware names applied to this route, outermost first.
     pub middlewares: Vec<String>,
     /// Inputs the handler reads, as far as analysis can tell.

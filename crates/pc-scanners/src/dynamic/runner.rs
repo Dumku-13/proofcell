@@ -549,6 +549,11 @@ impl<'a> Runner<'a> {
             r.body.truncate(end);
             r.truncated = true;
         }
+        // The code to fix is in the handler, not where its route is registered.
+        let (file, line) = match (&endpoint.handler_file, endpoint.handler_line) {
+            (Some(file), Some(line)) => (file, line),
+            _ => (&endpoint.file, endpoint.line),
+        };
         let finding = Finding {
             id: Uuid::new_v4(),
             project_id: self.ctx.project_id,
@@ -559,8 +564,8 @@ impl<'a> Runner<'a> {
             severity: draft.severity,
             confidence: draft.confidence,
             cwe: draft.cwe.into(),
-            file: Some(endpoint.file.clone()),
-            line: Some(endpoint.line),
+            file: Some(file.clone()),
+            line: Some(line),
             endpoint_id: Some(endpoint.id.clone()),
             param: draft.param,
             fingerprint,

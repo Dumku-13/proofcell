@@ -102,6 +102,8 @@ impl Engine for Fake {
                 file: "server.js".into(),
                 line: 1,
                 handler: None,
+                handler_file: None,
+                handler_line: None,
                 middlewares: vec![],
                 params: vec![],
             })
