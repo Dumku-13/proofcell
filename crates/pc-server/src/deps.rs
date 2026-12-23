@@ -88,6 +88,7 @@ async fn last_check(s: &Shared, project: &Project) -> Reply<Option<Checked>> {
 
 fn report(listed: Inventory, checked: Option<Checked>) -> DependencyReport {
     let mut not_checked: Vec<(String, String)> = listed.unreadable.into_iter().collect();
+    not_checked.extend(listed.unlisted);
     for package in &listed.packages {
         if let Some(reason) = package.unknown_source {
             let d = &package.dependency;
@@ -161,7 +162,8 @@ async fn check(
         })
         .collect();
     // With nothing to send, only a list that really is empty counts as checked.
-    let nothing_installed = listed.lockfile.is_some() && listed.packages.is_empty();
+    let nothing_installed =
+        listed.lockfile.is_some() && listed.packages.is_empty() && listed.unlisted.is_empty();
     if public.is_empty() && !nothing_installed {
         let checked = last_check(&s, &project).await?;
         return Ok(Json(report(listed, checked)));
@@ -203,6 +205,13 @@ async fn check(
 async fn bill_of_materials(State(s): State<Shared>, UrlPath(id): UrlPath<Uuid>) -> Reply<Response> {
     let (project, listed) = read(&s, id).await?;
     // An empty list would read as a project without dependencies.
+    if listed.packages.is_empty() && !listed.unlisted.is_empty() {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "The lockfile lists none of what package.json asks for, so the installed versions \
+             are unknown",
+        ));
+    }
     if listed.lockfile.is_none() {
         let why = listed
             .unreadable
@@ -420,6 +429,24 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(report["lockfile"], Value::Null);
         assert_eq!(report["checked_at"], Value::Null);
+        assert!(f.sent.lock().unwrap().is_empty());
+        let (status, body) = f.call("sbom", None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_lockfile_behind_package_json_does_not_count_as_checked() {
+        let empty = r#"{"lockfileVersion":3,"packages":{}}"#;
+        let f = fixture(Some(empty), StatusCode::OK).await;
+        std::fs::write(
+            std::path::Path::new(&f.project.workspace_path).join("package.json"),
+            r#"{"dependencies":{"lodash":"4.17.4"}}"#,
+        )
+        .unwrap();
+        let (status, report) = f.check().await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["checked_at"], Value::Null);
+        assert_eq!(report["not_checked"][0][0], "lodash");
         assert!(f.sent.lock().unwrap().is_empty());
         let (status, body) = f.call("sbom", None).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");

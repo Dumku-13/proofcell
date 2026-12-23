@@ -17,6 +17,7 @@ const FOLDER: &str = "it is a folder of the project, not a published package";
 const OLD_YARN: &str = "this yarn.lock format is not supported";
 const UNREADABLE: &str = "it cannot be read as a lockfile";
 const OTHER_PACKAGE: &str = "the address in the lockfile is not that of this name and version";
+const NOT_LOCKED: &str = "package.json asks for it and the lockfile does not have it";
 const MAX_LICENSE: usize = 200;
 /// Real trees are far shallower. A made-up one must not cost its whole depth per entry.
 const MAX_BUNDLE_DEPTH: usize = 32;
@@ -37,12 +38,26 @@ pub struct Inventory {
     pub packages: Vec<Installed>,
     /// A lockfile that is there but gave no list, and why.
     pub unreadable: Option<(String, String)>,
+    /// What belongs in the list and is not there, and why. While there is any, the list
+    /// is not complete, however short it is.
+    pub unlisted: Vec<(String, String)>,
+}
+
+/// What a lockfile gave.
+struct Listed {
+    packages: Vec<Installed>,
+    /// Asked for by `package.json` and not in the lockfile.
+    missing: Vec<String>,
+    /// Entries of the lockfile that could not be read.
+    dropped: usize,
 }
 
 /// What `package.json` asks for, by name, with the spec as written.
 struct Declared<'a> {
     needed: BTreeMap<&'a str, &'a str>,
     development: BTreeMap<&'a str, &'a str>,
+    /// What has to be installed: the spec that counts for each name.
+    wanted: BTreeMap<&'a str, &'a str>,
 }
 
 impl<'a> Declared<'a> {
@@ -58,11 +73,22 @@ impl<'a> Declared<'a> {
         Self {
             needed: tables(&["dependencies", "optionalDependencies", "peerDependencies"]),
             development: tables(&["devDependencies"]),
+            // A later table wins, as it does for npm.
+            wanted: tables(&["devDependencies", "dependencies", "optionalDependencies"]),
         }
     }
 
     fn names(&self, name: &str) -> bool {
         self.needed.contains_key(name) || self.development.contains_key(name)
+    }
+
+    /// The names asked for that `locked` does not find, given each with its spec.
+    fn missing(&self, locked: impl Fn(&str, &str) -> bool) -> Vec<String> {
+        self.wanted
+            .iter()
+            .filter(|(name, spec)| !locked(name, spec))
+            .map(|(name, _)| shown(name))
+            .collect()
     }
 }
 
@@ -88,11 +114,23 @@ pub fn inventory(root: &Path) -> Result<Inventory, String> {
             Err(why) => Err(why),
         };
         return Ok(match listed {
-            Ok(packages) => Inventory {
-                lockfile: Some(name.to_owned()),
-                packages: merged(packages),
-                unreadable: None,
-            },
+            Ok(listed) => {
+                let mut unlisted: Vec<(String, String)> = listed
+                    .missing
+                    .into_iter()
+                    .map(|missing| (missing, NOT_LOCKED.to_owned()))
+                    .collect();
+                if listed.dropped > 0 {
+                    let why = format!("{} of its entries cannot be read", listed.dropped);
+                    unlisted.push((name.to_owned(), why));
+                }
+                Inventory {
+                    lockfile: Some(name.to_owned()),
+                    packages: merged(listed.packages),
+                    unreadable: None,
+                    unlisted,
+                }
+            }
             Err(why) => Inventory {
                 unreadable: Some((name.to_owned(), why)),
                 ..Default::default()
@@ -211,17 +249,25 @@ fn package(
     }
 }
 
-fn package_lock(bytes: &[u8], declared: &Declared<'_>) -> Result<Vec<Installed>, &'static str> {
+fn package_lock(bytes: &[u8], declared: &Declared<'_>) -> Result<Listed, &'static str> {
     let lock: Value = serde_json::from_slice(bytes).map_err(|_| UNREADABLE)?;
     let mut found = Vec::new();
-    if let Some(packages) = lock.get("packages").and_then(Value::as_object) {
+    let missing = if let Some(packages) = lock.get("packages").and_then(Value::as_object) {
         from_packages(packages, declared, &mut found);
+        declared.missing(|name, _| packages.contains_key(&format!("node_modules/{name}")))
     } else if let Some(tree) = lock.get("dependencies").and_then(Value::as_object) {
         from_tree(tree, declared, true, false, &mut found);
-    } else if lock.get("lockfileVersion").is_none() {
+        declared.missing(|name, _| tree.contains_key(name))
+    } else if lock.get("lockfileVersion").is_some() {
+        declared.missing(|_, _| false)
+    } else {
         return Err(UNREADABLE);
-    }
-    Ok(found)
+    };
+    Ok(Listed {
+        packages: found,
+        missing,
+        dropped: 0,
+    })
 }
 
 /// Whether the nearest package around `path` that has an archive of its own is public.
@@ -329,7 +375,8 @@ fn unquote(text: &str) -> String {
     text.trim().trim_matches(['"', '\'']).to_owned()
 }
 
-fn blocks(text: &str) -> Vec<Block> {
+/// The entries of a `yarn.lock`, and how many could not be read.
+fn blocks(text: &str) -> (Vec<Block>, usize) {
     let mut blocks: Vec<Block> = Vec::new();
     let mut in_needs = false;
     for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
@@ -366,8 +413,10 @@ fn blocks(text: &str) -> Vec<Block> {
             _ => {}
         }
     }
+    let all = blocks.len();
     blocks.retain(|b| !b.keys.is_empty());
-    blocks
+    let dropped = all - blocks.len();
+    (blocks, dropped)
 }
 
 /// The blocks reached from what `roots` asks for.
@@ -395,12 +444,12 @@ fn reached(
 }
 
 /// `yarn.lock` of yarn 1.
-fn yarn(text: &str, declared: &Declared<'_>) -> Result<Vec<Installed>, &'static str> {
+fn yarn(text: &str, declared: &Declared<'_>) -> Result<Listed, &'static str> {
     if text.contains("__metadata:") {
         return Err(OLD_YARN);
     }
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let blocks = blocks(&text);
+    let (blocks, dropped) = blocks(&text);
     let has_content = text
         .lines()
         .any(|l| !l.trim().is_empty() && !l.starts_with('#'));
@@ -422,7 +471,9 @@ fn yarn(text: &str, declared: &Declared<'_>) -> Result<Vec<Installed>, &'static 
         let same = |table: &BTreeMap<&str, &str>| table.get(name.as_str()) == Some(&spec.as_str());
         same(&declared.needed) || same(&declared.development)
     };
-    Ok(blocks
+    // A block is filed under what was asked for, so a changed spec is found too.
+    let missing = declared.missing(|name, spec| index.contains_key(&(name, spec)));
+    let packages = blocks
         .iter()
         .enumerate()
         .map(|(at, block)| {
@@ -448,7 +499,12 @@ fn yarn(text: &str, declared: &Declared<'_>) -> Result<Vec<Installed>, &'static 
                 None,
             )
         })
-        .collect())
+        .collect();
+    Ok(Listed {
+        packages,
+        missing,
+        dropped,
+    })
 }
 
 #[cfg(test)]
@@ -649,6 +705,57 @@ mod tests {
         );
     }
 
+    fn unlisted(files: &[(&str, &str)]) -> Vec<String> {
+        let dir = project(files);
+        let found = inventory(dir.path()).unwrap();
+        found.unlisted.into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn what_package_json_asks_for_and_the_lockfile_lacks_is_said() {
+        let manifest = r#"{"dependencies":{"lodash":"4.17.4","old-ms":"npm:ms@^1"},
+            "devDependencies":{"jest":"^29"},"optionalDependencies":{"fsevents":"^2"},
+            "peerDependencies":{"react":"*"}}"#;
+        let all = ["fsevents", "jest", "lodash", "old-ms"];
+        for lock in [
+            r#"{"lockfileVersion":3,"packages":{}}"#,
+            r#"{"lockfileVersion":1,"dependencies":{}}"#,
+            r#"{"lockfileVersion":3}"#,
+            // A copy further down does not satisfy the project.
+            r#"{"lockfileVersion":3,"packages":{"node_modules/a/node_modules/lodash":{},
+                "node_modules/ms":{}}}"#,
+        ] {
+            let files = [("package.json", manifest), ("package-lock.json", lock)];
+            assert_eq!(unlisted(&files), all, "{lock}");
+        }
+        // An alias is found under the name `package.json` gives it.
+        let lock = r#"{"lockfileVersion":3,"packages":{"node_modules/old-ms":{},
+            "node_modules/jest":{},"node_modules/fsevents":{},"node_modules/lodash":{}}}"#;
+        let files = [("package.json", manifest), ("package-lock.json", lock)];
+        assert!(unlisted(&files).is_empty());
+        // yarn.lock files an entry under the spec, so one that has since changed is found.
+        let lock = "lodash@^3:\n  version \"3.0.0\"\n\n\"old-ms@npm:ms@^1\":\n  \
+                    version \"1.0.0\"\n\njest@^29:\n  version \"29.0.0\"\n\n\
+                    fsevents@^2:\n  version \"2.0.0\"\n";
+        let files = [("package.json", manifest), ("yarn.lock", lock)];
+        assert_eq!(unlisted(&files), ["lodash"]);
+    }
+
+    #[test]
+    fn a_yarn_entry_that_cannot_be_read_is_counted() {
+        let lock = "ms@^2:\n  version \"2.1.3\"\n\nnot an entry:\n  version \"1.0.0\"\n";
+        let dir = project(&[("yarn.lock", lock)]);
+        let found = inventory(dir.path()).unwrap();
+        assert_eq!(found.packages.len(), 1);
+        assert_eq!(
+            found.unlisted,
+            [(
+                "yarn.lock".to_owned(),
+                "1 of its entries cannot be read".to_owned()
+            )]
+        );
+    }
+
     #[test]
     fn no_lockfile_and_an_unreadable_one_are_said_apart_from_an_empty_list() {
         let none = project(&[("package.json", "{}")]);
@@ -677,6 +784,7 @@ mod tests {
         let found = inventory(&root).unwrap();
         assert!(found.packages.len() > 50, "{}", found.packages.len());
         assert!(found.packages.iter().all(|p| p.unknown_source.is_none()));
+        assert!(found.unlisted.is_empty(), "{:?}", found.unlisted);
         assert!(
             found
                 .packages
