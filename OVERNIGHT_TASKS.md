@@ -18,13 +18,15 @@ The lead edits this file. Workers take the first open task in their list and log
    failures and make each say what happened and what to do.
 7. **Start-up under load:** `controls.mjs` failed once while a release build ran (runs not completed, cause not
    recorded). See whether a slow start is told apart from a hanging app.
+8. **File uploads.** Endpoints that take a multipart file are reported as having no input. Recognise the usual upload
+   middleware and list its fields as inputs. Needs a new input location: ask the lead when you start.
 
 ## UI
 
 1. **Redesign** by the plan in `overnight/roles/ui.md`: shell and tokens, plate, lanes, then every screen.
 2. **Stand-ins are invisible:** show `SandboxInfo.mocked` in the sandbox panel and in the result.
 3. **Clean-up errors** must be visible outside the folded crash trace.
-4. **Project settings screen** once the lead has merged `PUT /api/projects/{id}/config`.
+4. **Project settings screen** on `/api/projects/{id}/settings` (merged).
 5. Check it on the real server, not only on the mock.
 
 ## Tester
@@ -35,7 +37,9 @@ The lead edits this file. Workers take the first open task in their list and log
 
 ## Lead
 
-1. `handler_file` / `handler_line` in `pc-core`; findings point at the handler.
-2. `PUT /api/projects/{id}/config`: settings kept by Proofcell, so the user's folder need not change.
-3. Juice Shop: endpoints whose sample request is refused (login 401, redirect 406) are mostly inconclusive.
-4. Review, merge, full regression, report.
+- [x] `handler_file` / `handler_line` in `pc-core`; findings point at the handler once the engine fills them.
+- [x] `/api/projects/{id}/settings`: settings kept by Proofcell, so the user's folder need not change.
+- [x] `Session.warnings`; clearer reasons for inconclusive checks; fewer false "needs no credentials".
+- [ ] Source scan: a query passed on through a small helper function is missed (tester, area 3).
+- [ ] An endpoint that only takes a file upload should say so instead of "no input".
+- [ ] Review, merge, full regression, report.

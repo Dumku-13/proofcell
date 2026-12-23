@@ -1,4 +1,5 @@
-// Runs one heavy command at a time on this machine, whichever session asks:
+// Runs at most one build (cargo) and one other heavy command at a time on this machine,
+// whichever session asks:
 //   node "C:/Projects/cybersec project/overnight/heavy.mjs" cargo test --workspace -j6
 // Waits for its turn, passes output and exit code through. For builds, Docker suites and Playwright runs.
 import { spawn } from "node:child_process";
@@ -6,10 +7,10 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-const lock = resolve(import.meta.dirname, "../.proofcell/heavy.lock");
-mkdirSync(resolve(lock, ".."), { recursive: true });
 const [command, ...args] = process.argv.slice(2);
 if (!command) throw new Error("usage: heavy.mjs <command> [arguments]");
+const lock = resolve(import.meta.dirname, `../.proofcell/heavy-${command === "cargo" ? "build" : "run"}.lock`);
+mkdirSync(resolve(lock, ".."), { recursive: true });
 const holder = () => { try { return JSON.parse(readFileSync(lock, "utf8")); } catch { return null; } };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
 
