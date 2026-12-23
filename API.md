@@ -32,7 +32,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | GET `/api/projects/{id}/graph?endpoint=` | | `DependencyGraph` |
 | POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan). A file that could not be fully read is an `info` finding `static.coverage` |
 | GET `/api/projects/{id}/dependencies` | | `DependencyReport` from the lockfile, plus the result of the last check of this same copy. Never uses the network |
-| POST `/api/projects/{id}/dependencies/check` | `{ allow_network: true }` | `DependencyReport`. Sends package names and versions, nothing else, to `api.osv.dev`. Written to the audit log first. 400 unless `allow_network` is true; 409 while the kill switch is engaged; 502 if the service cannot be reached |
+| POST `/api/projects/{id}/dependencies/check` | `{ allow_network: true }` | `DependencyReport`. Sends package names and versions, nothing else, to `api.osv.dev`. Written to the audit log first. A restricted (private) package published on registry.npmjs.org looks like a public one in a lockfile, so its name is sent too. 400 unless `allow_network` is true; 409 while the kill switch is engaged or with more than 20,000 packages; 502 if the service cannot be reached or answers with more than can be reported |
 | GET `/api/projects/{id}/sbom` | | CycloneDX 1.6 JSON file |
 | GET `/api/sessions?project=` | | `Session[]`, newest first |
 | POST `/api/sessions` | `{ project_id, endpoint_id, suites: Suite[] }` | `Session` |
