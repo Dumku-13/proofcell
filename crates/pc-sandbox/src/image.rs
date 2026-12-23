@@ -8,10 +8,11 @@ use bollard::query_parameters::{BuildImageOptionsBuilder, InspectImageOptions};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use pc_analyzer::npm;
-use pc_core::{BuildPlan, EventSink};
+use pc_core::{BuildPlan, EventSink, Guard, GuardError};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 const TSX_VERSION: &str = "4.23.16";
 /// Flags rather than `ENV`, so that nothing of the build is left in the app's environment.
@@ -319,8 +320,18 @@ pub(crate) fn context(
     })
 }
 
-/// Builds the image unless one with the same content already exists.
-pub(crate) async fn build(docker: &Docker, context: Context_, sink: &dyn EventSink) -> Result<()> {
+/// How soon a build notices the kill switch.
+const KILL_POLL: Duration = Duration::from_millis(200);
+
+/// Builds the image unless one with the same content already exists. Dropping this future,
+/// or the kill switch, closes the connection, on which Docker stops the step that is
+/// running and removes its container.
+pub(crate) async fn build(
+    docker: &Docker,
+    context: Context_,
+    guard: &Guard,
+    sink: &dyn EventSink,
+) -> Result<()> {
     if docker
         .inspect_image(&context.tag, None::<InspectImageOptions>)
         .await
@@ -342,7 +353,20 @@ pub(crate) async fn build(docker: &Docker, context: Context_, sink: &dyn EventSi
     let body = bollard::body_full(Bytes::from(context.tar));
     let mut stream = docker.build_image(options, None, Some(body));
     let mut recent: Vec<String> = Vec::new();
-    while let Some(step) = stream.next().await {
+    let mut kill = tokio::time::interval(KILL_POLL);
+    loop {
+        let step = tokio::select! {
+            step = stream.next() => step,
+            _ = kill.tick() => {
+                if guard.is_killed() {
+                    return Err(GuardError::Killed.into());
+                }
+                continue;
+            }
+        };
+        let Some(step) = step else {
+            break;
+        };
         let step =
             step.map_err(|e| anyhow::anyhow!("image build failed: {e}\n{}", recent.join("\n")))?;
         if let Some(error) = step.error_detail.and_then(|e| e.message) {
@@ -445,6 +469,124 @@ mod tests {
         // Same input, same image.
         let again = context(dir.path(), &wanted, "// preload", &sink).unwrap();
         assert_eq!(built.tag, again.tag);
+    }
+
+    /// A build whose one step takes long, standing in for a slow `npm install`.
+    fn slow_build(mark: &str) -> Context_ {
+        let dockerfile = format!(
+            "FROM {NODE_IMAGE}\nLABEL {LABEL}=1\nLABEL proofcell-test={mark}\nRUN sleep 90\n"
+        );
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(dockerfile.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, "Dockerfile", dockerfile.as_bytes())
+            .unwrap();
+        Context_ {
+            tar: tar.into_inner().unwrap(),
+            tag: format!("proofcell-test-slow:{mark}"),
+            typescript: false,
+        }
+    }
+
+    /// The states of the containers of the slow build.
+    async fn build_containers(docker: &Docker, mark: &str) -> Vec<String> {
+        let filters = std::collections::HashMap::from([(
+            "label".to_owned(),
+            vec![format!("proofcell-test={mark}")],
+        )]);
+        let options = bollard::query_parameters::ListContainersOptionsBuilder::default()
+            .all(true)
+            .filters(&filters)
+            .build();
+        docker
+            .list_containers(Some(options))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.state.map(|s| s.to_string()).unwrap_or_default())
+            .collect()
+    }
+
+    fn guard() -> Guard {
+        let name = format!("pc-sandbox-build-{}.jsonl", uuid::Uuid::new_v4());
+        Guard::new(std::env::temp_dir().join(name))
+    }
+
+    type Build = tokio::task::JoinHandle<Result<()>>;
+
+    /// Starts a slow build and waits until its step is running.
+    async fn running_build(docker: &Docker, mark: &str, guard: &Guard) -> Build {
+        let task = tokio::spawn({
+            let (docker, context, guard) = (docker.clone(), slow_build(mark), guard.clone());
+            async move { build(&docker, context, &guard, &pc_core::NullSink).await }
+        });
+        let started = std::time::Instant::now();
+        while !build_containers(docker, mark)
+            .await
+            .iter()
+            .any(|s| s == "running")
+        {
+            assert!(started.elapsed().as_secs() < 60, "the build never ran");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        task
+    }
+
+    async fn gone(docker: &Docker, mark: &str) {
+        let stopped = std::time::Instant::now();
+        loop {
+            let left = build_containers(docker, mark).await;
+            if left.is_empty() {
+                break;
+            }
+            assert!(stopped.elapsed().as_secs() < 20, "still there: {left:?}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        println!("build container gone after {:?}", stopped.elapsed());
+        // The steps before the slow one stay as cached layers.
+        let filters = std::collections::HashMap::from([(
+            "label".to_owned(),
+            vec![format!("proofcell-test={mark}")],
+        )]);
+        let options = bollard::query_parameters::ListImagesOptionsBuilder::default()
+            .all(true)
+            .filters(&filters)
+            .build();
+        for image in docker.list_images(Some(options)).await.unwrap() {
+            // A parent cannot go before its child, which takes it along.
+            let options = None::<bollard::query_parameters::RemoveImageOptions>;
+            let _ = docker.remove_image(&image.id, options, None).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn a_cancelled_build_stops_its_container() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let task = running_build(&docker, &mark, &guard()).await;
+        // What the server does on cancel.
+        task.abort();
+        let _ = task.await;
+        gone(&docker, &mark).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn the_kill_switch_stops_a_build() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let guard = guard();
+        let task = running_build(&docker, &mark, &guard).await;
+        guard.engage_kill_switch();
+        let result = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the build went on despite the kill switch")
+            .unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("kill switch"), "{error}");
+        gone(&docker, &mark).await;
     }
 
     #[test]

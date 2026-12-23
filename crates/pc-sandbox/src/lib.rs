@@ -310,7 +310,7 @@ async fn launch(
     let preload = PRELOAD.replace("__SETTINGS__", &settings.to_string());
     let context = image::context(&spec.root, &spec.plan, &preload, sink.as_ref())?;
     let (tag, typescript) = (context.tag.clone(), context.typescript);
-    image::build(&docker, context, sink.as_ref()).await?;
+    image::build(&docker, context, guard, sink.as_ref()).await?;
     for service in &spec.plan.services {
         let image = services::definition(service.kind).image;
         docker::ensure_image(&docker, image, sink.as_ref()).await?;
@@ -374,7 +374,7 @@ async fn launch(
         guard.check(id, "sandbox.start")?;
         let definition = services::definition(service.kind);
         sink.log("system", &format!("starting {}", definition.role));
-        let name = services::create(
+        let (name, seed) = services::create(
             &docker,
             owner,
             &network,
@@ -384,6 +384,9 @@ async fn launch(
         )
         .await?;
         docker::start(&docker, &name).await?;
+        if let Some(seed) = seed {
+            services::plant(&docker, &name, &seed).await?;
+        }
         wait_for(
             &docker,
             &gateway,

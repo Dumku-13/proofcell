@@ -833,6 +833,7 @@ async fn typescript_app_on_postgres_end_to_end() {
         .map(|c| c["role"].as_str().unwrap())
         .collect();
     assert_eq!(roles, ["gateway", "postgres", "app"]);
+    assert_services_cannot_fill_the_disk(&run.id, &["postgres"]).await;
     assert_eq!(
         info["stubbed"],
         serde_json::json!(["src/routes/admin.ts", "src/routes/products.ts"])
@@ -882,6 +883,7 @@ app.listen(process.env.PORT);
     let run = start(dir.path(), "GET /items").await;
     let items = get(&run.sandbox, "/items").await;
     assert_eq!(items.body, r#"[{"name":"seeded-item"}]"#, "{}", items.body);
+    assert_services_cannot_fill_the_disk(&run.id, &["mongo"]).await;
     destroy(&run.id).await.unwrap();
     assert_eq!(labelled(&run.id).await, Vec::<String>::new());
 }
@@ -933,6 +935,7 @@ app.listen(process.env.PORT);
         "{}",
         both.body
     );
+    assert_services_cannot_fill_the_disk(&run.id, &["mysql", "redis"]).await;
     destroy(&run.id).await.unwrap();
     assert_eq!(labelled(&run.id).await, Vec::<String>::new());
 }
@@ -1364,5 +1367,37 @@ async fn refused_dependencies_do_not_stop_the_build() {
             log.contains(&format!("refused {name}, which is not installed")),
             "{log}"
         );
+    }
+}
+
+/// Every database container of a running sandbox is read-only outside its tmpfs mounts.
+async fn assert_services_cannot_fill_the_disk(run: &str, roles: &[&str]) {
+    for role in roles {
+        let name = format!("proofcell-{run}-{role}");
+        let inspected = docker()
+            .inspect_container(&name, None::<InspectContainerOptions>)
+            .await
+            .unwrap();
+        let host = inspected.host_config.unwrap();
+        assert_eq!(host.readonly_rootfs, Some(true), "{role}");
+        let tmpfs = host.tmpfs.unwrap();
+        assert!(
+            tmpfs.values().all(|o| o.contains("size=")),
+            "{role}: {tmpfs:?}"
+        );
+        // A volume would be a folder on the disk with no limit.
+        let volumes = inspected.mounts.unwrap_or_default();
+        assert!(
+            volumes.iter().all(|m| m.typ.as_deref() != Some("volume")),
+            "{role}: {volumes:?}"
+        );
+        for path in ["/x", "/usr/local/x", "/etc/x", "/var/x"] {
+            let out = exec(
+                &name,
+                &["sh", "-c", &format!("touch {path} 2>/dev/null; echo $?")],
+            )
+            .await;
+            assert_eq!(out.trim(), "1", "{role} can write {path}");
+        }
     }
 }
