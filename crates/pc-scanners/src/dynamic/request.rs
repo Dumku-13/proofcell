@@ -610,3 +610,73 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         stable,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pc_core::HttpRequest;
+
+    fn baseline(inputs: Vec<Input>, excluded_credential_headers: Vec<String>) -> Baseline {
+        Baseline {
+            spec: Spec::default(),
+            identity: None,
+            reply: Reply {
+                request: HttpRequest::default(),
+                response: None,
+                callbacks: Vec::new(),
+                logs: Vec::new(),
+            },
+            inputs,
+            excluded_credential_headers,
+            ok: true,
+            stable: true,
+        }
+    }
+
+    #[test]
+    fn no_input_reason_names_the_sign_in_header_only_when_that_is_the_whole_cause() {
+        let generic = baseline(Vec::new(), Vec::new());
+        assert_eq!(
+            generic.no_input_reason(),
+            "the endpoint has no input that analysis could find"
+        );
+
+        let credential_only = baseline(Vec::new(), vec!["authorization".into()]);
+        assert_eq!(
+            credential_only.no_input_reason(),
+            "the only input is the sign-in header"
+        );
+    }
+
+    #[test]
+    fn credential_note_is_silent_with_no_exclusion_or_no_input_left() {
+        let no_exclusion = baseline(
+            vec![Input {
+                name: "q".into(),
+                location: ParamLocation::Query,
+            }],
+            Vec::new(),
+        );
+        assert_eq!(no_exclusion.credential_note(), None);
+
+        let nothing_left = baseline(Vec::new(), vec!["authorization".into()]);
+        assert_eq!(
+            nothing_left.credential_note(),
+            None,
+            "the empty-inputs case already gets its own distinct skip reason"
+        );
+    }
+
+    #[test]
+    fn credential_note_names_the_header_when_another_input_still_runs() {
+        let mixed = baseline(
+            vec![Input {
+                name: "q".into(),
+                location: ParamLocation::Query,
+            }],
+            vec!["authorization".into()],
+        );
+        let note = mixed.credential_note().expect("a note naming the header");
+        assert!(note.contains("authorization"), "note was {note:?}");
+    }
+}
