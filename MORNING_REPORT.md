@@ -1,6 +1,6 @@
 # Morning report
 
-State of `build/proofcell` on 2026-12-23, 12:30. Work is still going on; this file is kept current.
+State of `build/proofcell` on 2026-12-23, 12:50. Work is still going on; this file is kept current.
 
 ## In short
 
@@ -11,7 +11,7 @@ endpoint of the vulnerable test app and raises no false alarm on the fixed one.
 
 The main limit: it has only been tried on small test apps, not on a real project.
 
-Start it with one command. The first build takes about three minutes:
+Start it with one command. The first build takes three to four minutes:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File start.ps1
@@ -21,7 +21,7 @@ powershell -ExecutionPolicy Bypass -File start.ps1
 
 | Part | Evidence |
 |---|---|
-| Start from a clean copy | `start.ps1` in a fresh clone at 02:15: ready after 144 s. Not repeated since |
+| Start from a clean copy | `start.ps1` in a fresh clone at 12:45: ready after 206 s, on a computer that already has the package caches |
 | Full run on every fixture endpoint | `node scripts/e2e.mjs`: passes. 24 of 24 runs complete in real sandboxes, problems on 12 of 12 vulnerable endpoints, nothing above info on the fixed app |
 | Fix and retest, replay, reports, cancel, kill switch, delete | `node scripts/controls.mjs`: passes, against real sandboxes. It also replaces the vulnerable app with the fixed one and requires every finding to be confirmed as fixed |
 | Sandbox isolation | Docker test next to an ordinary container: that one reaches the internet, the LAN and the host, the sandbox reaches none of them. Non-root, no capabilities, read-only, limits read back |
@@ -39,8 +39,7 @@ answered normally, and the check that found it passed. Otherwise it stays open a
 ## What does not work yet
 
 - Dependencies from a pnpm lockfile are not read; only package-lock.json and yarn.lock are.
-- A proof that shows up once and not again still lets the check pass. It should be inconclusive. Being changed.
-- Source findings are attributed by file, so an endpoint can show a flaw of another route in the same file.
+- Source findings are matched to the nearest route above them in the file. That is wrong for a helper function between two routes: the test of the second route then hides the flaw. Being changed; the scan of the whole project shows it either way.
 - Check titles are worded as problems, and checks with nothing to test show as "inconclusive" instead of "skipped". Being changed.
 - Packages from a private npm registry or mirror are left out, on purpose for now. Endpoints that need them cannot be tested fully.
 - Without a `proofcell.json` that names test users, the access checks cannot say much. The UI says so.
