@@ -4,6 +4,7 @@
 
 use crate::analysis::Analysis;
 use crate::bindings::{Bindings, Bound, Pick, bindings, loaded, member_pick, required};
+use crate::deps::{FileAccess, file_access, is_specifier};
 use crate::interp::{field, named};
 use crate::outline::{Outline, Provider, outline};
 use crate::routes::{Route, Span};
@@ -31,14 +32,27 @@ pub(crate) struct Usage {
     pub env: BTreeSet<String>,
     /// String literals in the parts that are used of files not used whole.
     pub strings: BTreeSet<String>,
+    /// Those that may name a file the endpoint reads: not what only loading runs.
+    pub names: BTreeSet<String>,
     /// Why this could not be told apart, so that everything counts as used.
     pub unknown: Option<&'static str>,
+    /// Code that is used reads files by names only known when it runs.
+    pub builds_paths: bool,
+    /// Code that is used renders a view.
+    pub renders: bool,
+    /// Any file the app reads may be one of them.
+    pub any_asset: bool,
+    /// Followed by name, so what it says is used is meant to be sure.
+    pub exact: bool,
 }
 
 enum Work {
     /// Part of a file. In a registration, a reference to a file that holds one of the
     /// route's functions is left to that function, not taken as the whole file.
     Part(Span, bool),
+    /// A statement that runs because its module loads. What it writes does not say which
+    /// files the endpoint reads, unless the endpoint also refers to it.
+    AtLoad(Span),
     File(String),
     /// What one export of a file needs.
     Export(String, String),
@@ -53,6 +67,8 @@ struct Walker<'a> {
     root: &'a Path,
     analysis: &'a Analysis,
     function_files: BTreeSet<usize>,
+    /// The part being walked is one that only loading runs.
+    loading: bool,
     bindings: HashMap<usize, Rc<Bindings>>,
     outlines: HashMap<usize, Rc<Outline>>,
     queue: Vec<Work>,
@@ -284,8 +300,12 @@ impl Walker<'_> {
                     };
                     self.follow(file, spec, &pick, registration);
                 }
-                // Not the declaration being read.
-                Bound::Declaration(start, end) if (*start, *end) != own => {
+                // Not the declaration being read; nor, at load, one the statement holds, or
+                // walking it again would count as the endpoint referring to it.
+                Bound::Declaration(start, end)
+                    if (*start, *end) != own
+                        && !(self.loading && own.0 <= *start && *end <= own.1) =>
+                {
                     self.queue_part((file, *start, *end), registration);
                 }
                 Bound::Declaration(..) => {}
@@ -350,7 +370,10 @@ impl Walker<'_> {
             if facts.dynamic_require || facts.aliased_import {
                 self.queue_file(analysis.paths[file].clone());
             }
-            for &(start, end) in outline.load.iter().chain(&outline.registers) {
+            for &(start, end) in &outline.load {
+                self.queue.push(Work::AtLoad((file, start, end)));
+            }
+            for &(start, end) in &outline.registers {
                 self.queue_part((file, start, end), false);
             }
         }
@@ -382,7 +405,14 @@ impl Walker<'_> {
                     let name = source.text(node);
                     self.refer(file, name, Some(node), (start, end), registration);
                 }
-                "call_expression" => self.load(file, source, node, registration),
+                "call_expression" => {
+                    match file_access(source, node) {
+                        Some(FileAccess::View) => self.usage.renders = true,
+                        Some(FileAccess::BuiltPath) => self.usage.builds_paths = true,
+                        None => {}
+                    }
+                    self.load(file, source, node, registration);
+                }
                 "member_expression" | "subscript_expression" => {
                     self.own_export(file, source, node);
                     let from_env =
@@ -395,8 +425,14 @@ impl Walker<'_> {
                         self.usage.env.insert(name);
                     }
                 }
-                "string" | "template_string" => {
-                    self.usage.strings.insert(source.text(node).to_owned());
+                "string" | "template_string" if !is_specifier(source, node) => {
+                    let text = source.text(node);
+                    let inner = text.get(1..text.len().saturating_sub(1));
+                    let inner = inner.unwrap_or_default().to_owned();
+                    if !self.loading {
+                        self.usage.names.insert(inner.clone());
+                    }
+                    self.usage.strings.insert(inner);
                 }
                 _ => {}
             }
@@ -516,6 +552,8 @@ impl Walker<'_> {
         self.usage.packages.extend(facts.packages.iter().cloned());
         self.usage.builtins.extend(facts.builtins.iter().cloned());
         self.usage.env.extend(facts.env.keys().cloned());
+        self.usage.builds_paths |= facts.builds_paths;
+        self.usage.renders |= facts.renders;
         if facts.dynamic_require || facts.aliased_import {
             self.usage.unknown = Some(HIDDEN_LOAD);
         }
@@ -529,6 +567,11 @@ impl Walker<'_> {
             }
             match work {
                 Work::Part(span, registration) => self.part(span, registration),
+                Work::AtLoad(span) => {
+                    self.loading = true;
+                    self.part(span, false);
+                    self.loading = false;
+                }
                 Work::File(path) => self.whole(path),
                 Work::Export(path, name) => self.export(path, &name),
                 Work::Load(file) => self.effects(file),
@@ -551,6 +594,7 @@ pub(crate) fn whole_files(root: &Path, analysis: &Analysis, route: &Route) -> Us
 fn walk(root: &Path, analysis: &Analysis, route: &Route, by_name: bool) -> Usage {
     let mut walker = Walker {
         by_name,
+        loading: false,
         root,
         analysis,
         function_files: route.functions.iter().map(|f| f.0).collect(),
@@ -588,5 +632,6 @@ fn walk(root: &Path, analysis: &Analysis, route: &Route, by_name: bool) -> Usage
     walker.drain();
     // Whatever the route does, the framework serves it.
     walker.usage.packages.insert("express".to_owned());
+    walker.usage.exact = by_name;
     walker.usage
 }

@@ -728,6 +728,58 @@ fn the_packages_of_a_pnpm_project_are_listed_from_its_lockfile() {
 }
 
 #[test]
+fn a_folder_counts_as_used_only_when_the_endpoints_code_names_it() {
+    let dir = project(&[
+        (
+            "server.js",
+            "const app = require('express')();
+             const fs = require('fs');
+             const KEPT = Object.freeze(['theirs']);
+             app.set('view engine', 'ejs');
+             app.get('/mine', (req, res) => res.send(fs.readFileSync('mine/a.txt')));
+             app.get('/theirs', (req, res) => res.send(fs.readFileSync('theirs/b.txt')));
+             app.get('/built', (req, res) => res.send(fs.readFileSync(req.query.file)));
+             app.get('/page', (req, res) => res.render('home'));
+             app.get('/word', (req, res) => res.send(req.query.a === '/inner'));
+             app.listen(3000);",
+        ),
+        ("mine/a.txt", "a"),
+        ("theirs/b.txt", "b"),
+        ("views/home.ejs", "<p></p>"),
+        ("outer/inner/c.txt", "c"),
+    ]);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    // Each folder: whether it counts as used, and whether that is unsure.
+    let folders = |endpoint: &str| {
+        let graph = crate::trace(dir.path(), get(&endpoints, endpoint)).unwrap();
+        ["mine", "theirs", "views"].map(|folder| {
+            let node = graph.nodes.iter().find(|n| n.label == folder);
+            let node = node.unwrap_or_else(|| panic!("{folder} is not in the map"));
+            (node.used_by_endpoint, node.use_uncertain)
+        })
+    };
+    let (used, unused, unsure) = (
+        (Some(true), false),
+        (Some(false), false),
+        (Some(true), true),
+    );
+    assert_eq!(folders("GET /mine"), [used, unused, unused]);
+    assert_eq!(folders("GET /theirs"), [unused, used, unused]);
+    // A name made while running may be any of them.
+    assert_eq!(folders("GET /built"), [unsure, unsure, unsure]);
+    // Views are found by Express without their folder being written.
+    assert_eq!(folders("GET /page"), [unused, unused, used]);
+    // A word that only matches deeper down copies the folder, but proves nothing.
+    let graph = crate::trace(dir.path(), get(&endpoints, "GET /word")).unwrap();
+    let inner = graph
+        .nodes
+        .iter()
+        .find(|n| n.label == "outer/inner")
+        .unwrap();
+    assert_eq!((inner.used_by_endpoint, inner.use_uncertain), unsure);
+}
+
+#[test]
 fn secret_files_never_reach_a_plan() {
     use crate::select::is_secret;
     for path in [

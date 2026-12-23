@@ -1,7 +1,7 @@
 //! The dependency map shown to the user, with an honest status for every node.
 
 use crate::analysis::Analysis;
-use crate::select::{LOADS_DRIVERS, Selection, fake_env};
+use crate::select::{LOADS_DRIVERS, Selection, asset_names, fake_env, names_file, names_from_root};
 use crate::usage::Usage;
 use pc_core::{DependencyGraph, Endpoint, GraphEdge, GraphNode, NodeKind, NodeStatus, ServiceKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,6 +145,29 @@ pub(crate) fn build(
         b.unsaid.insert(id);
     }
 
+    // What a file the app reads is called, as far as the code the endpoint uses says it.
+    let whole_strings = usage
+        .whole
+        .iter()
+        .filter_map(|p| analysis.id_of(p))
+        .flat_map(|id| &analysis.facts[id].strings);
+    let written = usage.names.iter().chain(whole_strings);
+    let mut names = asset_names(written.map(String::as_str));
+    if usage.renders {
+        names.insert("views");
+    }
+    let settings = usage.packages.contains("config");
+    let read = |path: &str| {
+        usage.any_asset
+            || usage.files.contains(path)
+            || if usage.exact {
+                names_from_root(&names, path)
+            } else {
+                names_file(&names, path)
+            }
+            || (settings && path.starts_with("config/"))
+    };
+
     // Imported assets one by one, the rest grouped by folder.
     let imported: BTreeSet<&String> = selection
         .sources
@@ -152,7 +175,7 @@ pub(crate) fn build(
         .filter_map(|p| analysis.id_of(p))
         .flat_map(|id| &analysis.facts[id].files)
         .collect();
-    let mut folders: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut folders: BTreeMap<&str, (u32, bool)> = BTreeMap::new();
     for path in &selection.assets {
         if imported.contains(path) {
             let id = b.node(
@@ -163,13 +186,15 @@ pub(crate) fn build(
                 Some(path),
                 None,
             );
-            b.mark(&id, usage.files.contains(path));
+            b.mark(&id, read(path));
         } else {
             let dir = path.rsplit_once('/').map_or(path.as_str(), |(dir, _)| dir);
-            *folders.entry(dir).or_default() += 1;
+            let folder = folders.entry(dir).or_default();
+            folder.0 += 1;
+            folder.1 |= read(path);
         }
     }
-    for (dir, count) in folders {
+    for (dir, (count, used)) in folders {
         let id = b.node(
             NodeKind::File,
             "file",
@@ -179,7 +204,7 @@ pub(crate) fn build(
             Some(format!("{count} file(s) the code reads at run time")),
         );
         b.edge(&root, &id, "reads");
-        b.unsaid.insert(id);
+        b.mark(&id, used);
     }
 
     let env = fake_env(analysis, selection);
