@@ -11,8 +11,8 @@ Server on `127.0.0.1:7878`. JSON in and out. Errors are `{ "error": string }` wi
 Requests with a foreign `Host` or `Origin` are refused with 403, and bodies must be
 `application/json`, so a web page the user visits cannot drive the API. Every `/api` request also needs
 the session token: the start link
-`http://proofcell.localhost:7878/?token=…` swaps it for an HttpOnly cookie, scripts and
-the dev proxy send `Authorization: Bearer …`. Without it the answer is 401, and the UI should tell the
+`http://proofcell.localhost:7878/?token=â€¦` swaps it for an HttpOnly cookie, scripts and
+the dev proxy send `Authorization: Bearer â€¦`. Without it the answer is 401, and the UI should tell the
 user to open the link that Proofcell printed at start. The token is new at every start.
 
 | Method and path | Body | Returns |

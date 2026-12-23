@@ -34,7 +34,7 @@ export async function startServer() {
   });
   let ended = "";
   server.removeAllListeners("exit");
-  server.on("exit", (code, signal) => { ended = `the server ended by itself or was stopped by someone else (exit code ${code}, signal ${signal})\n${output.replace(/token=\w+/, "token=…").slice(-1500)}`; });
+  server.on("exit", (code, signal) => { ended = `the server ended by itself or was stopped by someone else (exit code ${code}, signal ${signal})\n${output.replace(/token=\w+/, "token=â€¦").slice(-1500)}`; });
   const api = async (method, path, body) => {
     const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
       method,

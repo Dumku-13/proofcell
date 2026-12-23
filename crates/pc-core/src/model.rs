@@ -368,7 +368,7 @@ pub struct Dependency {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Advisory {
-    /// `GHSA-…` or `CVE-…`.
+    /// `GHSA-â€¦` or `CVE-â€¦`.
     pub id: String,
     pub aliases: Vec<String>,
     pub package: String,
