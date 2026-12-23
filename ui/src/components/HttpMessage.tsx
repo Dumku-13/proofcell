@@ -3,7 +3,7 @@ import { CheckIcon, CopyIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { segments } from "../lib/proof";
 import { clip, reveal } from "../lib/text";
-import { messageText, type Message } from "../lib/wire";
+import { messageText, shownBody, type Message } from "../lib/wire";
 import { cx } from "./ui";
 
 const PREVIEW = 16_000;
@@ -24,7 +24,8 @@ export function HttpMessage({
 }) {
   const [all, setAll] = useState(false);
   const [copied, setCopied] = useState(false);
-  const body = all ? { text: message.body, clipped: false } : clip(message.body, PREVIEW);
+  const whole = shownBody(message);
+  const body = all ? { text: whole, clipped: false } : clip(whole, PREVIEW);
 
   const copy = () => {
     void navigator.clipboard.writeText(messageText(message)).then(() => {

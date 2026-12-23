@@ -31,3 +31,9 @@ export const sandboxLeft = (warnings: string[]) => warnings.some((w) => w.starts
 
 /** A run whose tests ended and that failed only afterwards, as `pc-server/src/run.rs` words it. */
 export const failedOnlyAtTheEnd = (error: string | null) => !!error?.startsWith("The tests ended");
+
+/** The server's closing advice on a failed start, as `pc-sandbox` words it: it must not sit folded away with the trace. */
+export function startAdvice(error: string): string | null {
+  const at = error.lastIndexOf("The app was given made-up values for ");
+  return at < 0 ? null : error.slice(at).trim();
+}

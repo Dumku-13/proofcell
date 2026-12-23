@@ -7,7 +7,7 @@ import type { Endpoint, GraphNode, Suite } from "../../api/types";
 import { SessionLink } from "../../components/SessionTable";
 import { cx, Empty, ErrorNote, Loading, Page, Panel, Screen, SeveritySummary, StatusTag } from "../../components/ui";
 import { handlerPlace, registeredElsewhere } from "../../lib/endpoint";
-import { formatAgo, SUITES } from "../../lib/format";
+import { formatAgo, SUITES, paramPlace } from "../../lib/format";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import { useTitle } from "../../lib/useTitle";
 import { FileView } from "../project/FileBrowser";
@@ -332,7 +332,7 @@ function Inputs({ endpoint }: { endpoint: Endpoint }) {
             {endpoint.params.map((p) => (
               <tr key={`${p.location}-${p.name}-${p.line}`}>
                 <td className="font-mono text-xs [overflow-wrap:anywhere]">{p.name}</td>
-                <td>{p.location}</td>
+                <td>{paramPlace(p.location)}</td>
                 <td className="font-mono text-xs">{p.line}</td>
               </tr>
             ))}

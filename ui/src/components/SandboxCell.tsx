@@ -6,6 +6,7 @@ import { LockIcon, LockOpenIcon } from "@phosphor-icons/react";
 import type { SandboxInfo, SandboxMetrics } from "../api/types";
 import { formatBytes, plural } from "../lib/format";
 import { cx, Prose } from "./ui";
+import { splitStandIns } from "../lib/verdict";
 
 const STATE: Record<SandboxInfo["state"], string> = {
   building: "Building",
@@ -138,13 +139,23 @@ export function SandboxCell({
 
 /** What runs in place of the original: a result that relied on it says less. */
 export function StandIns({ mocked }: { mocked: string[] | undefined }) {
-  if (!mocked?.length) return null;
+  const { parts, values } = splitStandIns(mocked);
+  return (
+    <>
+      <Mocked title={`${plural(parts.length, "stand-in")}, not the originals`} label="Stand-ins" entries={parts} />
+      <Mocked title="Environment values made up for the sandbox" label="Made-up values" entries={values} />
+    </>
+  );
+}
+
+function Mocked({ title, label, entries }: { title: string; label: string; entries: string[] }) {
+  if (!entries.length) return null;
   return (
     <div className="border-t border-line px-2.5 py-1.5 text-xs">
-      <h3 className="text-xs text-mocked">{plural(mocked.length, "stand-in")}, not the originals</h3>
-      <ul aria-label="Stand-ins" className="mt-0.5 space-y-0.5">
-        {mocked.map((entry) => (
-          <li key={entry} className="text-ink-2 [overflow-wrap:anywhere]">
+      <h3 className="text-xs text-mocked">{title}</h3>
+      <ul aria-label={label} className="mt-0.5 space-y-0.5">
+        {entries.map((entry) => (
+          <li key={entry} className="text-ink-2 first-letter:uppercase [overflow-wrap:anywhere]">
             <Prose text={entry} />
           </li>
         ))}
