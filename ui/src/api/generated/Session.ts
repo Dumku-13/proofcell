@@ -3,4 +3,13 @@ import type { SessionStatus } from "./SessionStatus";
 import type { SeverityCounts } from "./SeverityCounts";
 import type { Suite } from "./Suite";
 
-export type Session = { id: string, project_id: string, endpoint_id: string, status: SessionStatus, suites: Array<Suite>, created_at: string, finished_at: string | null, error: string | null, counts: SeverityCounts, };
+export type Session = { id: string, project_id: string, endpoint_id: string, status: SessionStatus, suites: Array<Suite>, created_at: string, finished_at: string | null, 
+/**
+ * Why the run itself stopped.
+ */
+error: string | null, 
+/**
+ * What else went wrong and needs attention whatever the status is, such as a sandbox
+ * that could not be removed.
+ */
+warnings: Array<string>, counts: SeverityCounts, };

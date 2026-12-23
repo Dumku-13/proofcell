@@ -20,3 +20,8 @@
 | `sqlite3` is replaced by a stand-in on `node:sqlite`, shown as mocked | Its native part needs an install script, and those are never run. Queries still run on real SQLite |
 | `/app` is a copy in memory, filled at every start | Apps write next to their code; the image and the rest of the file system stay read-only |
 | Only the config files of the environment the app runs as are copied | Production settings are where real passwords are usually written |
+| Settings can be kept in Proofcell instead of the project's `proofcell.json`. They go into a new copy, which replaces the old one only if it can be analyzed | The user's folder stays untouched, and a mistake in the settings cannot break a project |
+| What went wrong around a run (`Session.warnings`) is separate from why it stopped (`Session.error`) | A sandbox left running was hidden behind a crash trace, or behind "cancelled" |
+| A middleware that also runs on the app's sign-in route guards nothing, whatever its name | `express-session` and the like run everywhere, so every public page was reported as missing a sign-in |
+| Headers that frame the request (`content-type`, `content-length`, ...) are never inputs | A made-up content type hid the whole body from the app: Juice Shop's login injection was missed |
+| A refusal counts as an answer only on a sign-in endpoint whose ordinary request works | There 401 is the verdict on the changed input. Anywhere else a session may have ended, and "passed" would be wrong |

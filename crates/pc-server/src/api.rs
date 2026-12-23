@@ -717,6 +717,7 @@ async fn add_session(
         created_at: Utc::now(),
         finished_at: None,
         error: None,
+        warnings: vec![],
         counts: SeverityCounts::default(),
     };
     run::start(&s, session.clone(), project, hold).await?;

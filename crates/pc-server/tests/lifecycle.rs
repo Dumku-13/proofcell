@@ -528,8 +528,9 @@ async fn failures_are_never_reported_as_success() {
     let id = app.run(&project).await;
     let session = app.finish(&id).await;
     assert_eq!(session["status"], "failed");
+    assert!(session["error"].is_string());
     assert!(
-        session["error"]
+        session["warnings"][0]
             .as_str()
             .unwrap()
             .contains("could not be removed")
@@ -815,8 +816,18 @@ async fn a_cancelled_run_still_reports_what_was_left_behind() {
         .await;
     let session = app.finish(&id).await;
     assert_eq!(session["status"], "cancelled");
-    let error = session["error"].as_str().unwrap();
-    assert!(error.contains("could not be removed"), "{error}");
+    assert_eq!(session["error"], Value::Null, "cancelling is no error");
+    let warning = session["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("could not be removed"), "{warning}");
+    for format in ["md", "html"] {
+        let at = format!("/api/sessions/{id}/report?format={format}");
+        assert!(
+            app.call("GET", &at, None)
+                .await
+                .1
+                .contains("could not be removed")
+        );
+    }
 }
 
 #[tokio::test]

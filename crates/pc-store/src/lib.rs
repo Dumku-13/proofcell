@@ -508,6 +508,7 @@ mod tests {
             created_at: Utc::now() - Duration::minutes(age_min),
             finished_at: None,
             error: None,
+            warnings: vec![],
             counts: SeverityCounts::default(),
         }
     }

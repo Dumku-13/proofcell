@@ -58,6 +58,7 @@ async fn run(fixture: &'static str, endpoint: &Endpoint) -> Run {
         project_id: uuid::Uuid::new_v4(),
         session_id: uuid::Uuid::new_v4(),
         endpoint,
+        endpoints: std::slice::from_ref(endpoint),
         config: &config,
         suites: &Suite::ALL,
         target: &target,
