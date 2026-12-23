@@ -17,8 +17,8 @@ export function FileBrowser({ projectId }: { projectId: string }) {
   const open = (path: string) => void navigate({ search: { tab: "files", file: path }, replace: true });
 
   return (
-    <div className="grid gap-3 lg:grid-cols-[18rem_minmax(0,1fr)]">
-      <Panel title="Files" bodyClass="max-h-[16rem] overflow-auto lg:max-h-[68dvh]">
+    <div className="grid lg:grid-cols-[17rem_minmax(0,1fr)]">
+      <Panel title="Files" className="border-line max-lg:border-b lg:border-r" bodyClass="max-h-[16rem] overflow-auto lg:max-h-[68dvh]">
         {tree.isPending ? (
           <Loading rows={8} label="Loading file tree" />
         ) : tree.isError ? (
