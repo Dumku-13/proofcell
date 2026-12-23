@@ -104,6 +104,58 @@ fn a_wrapped_handler_is_named_after_the_inner_function() {
     assert_eq!(handler("GET /c"), Some("requireRole"));
     assert_eq!(get(&found, "GET /d").middlewares, ["authWrapper"]);
     assert_eq!(params(get(&found, "GET /a")), [(ParamLocation::Query, "q")]);
+    // The location is that of the function the handler is named after, not of the wrapper.
+    for id in ["GET /a", "GET /b", "GET /d"] {
+        assert_eq!(written_at(get(&found, id)), Some(("search.js", 1)), "{id}");
+    }
+}
+
+fn written_at(endpoint: &Endpoint) -> Option<(&str, u32)> {
+    endpoint.handler_file.as_deref().zip(endpoint.handler_line)
+}
+
+#[test]
+fn a_handler_is_located_where_it_is_written() {
+    let found = endpoints_of(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"express":"^5","express-async-handler":"1"}}"#,
+        ),
+        (
+            "app.js",
+            r#"
+            const express = require('express');
+            const asyncHandler = require('express-async-handler');
+            const users = require('./users');
+            const app = express();
+            app.get('/inline', (req, res) => res.end());
+            app.get('/named', users.list);
+            app.get('/wrapped', asyncHandler(users.show));
+            app.get('/made', users.make('x'));
+            app.get('/static', express.static('public'));
+            app.get('/unknown', global.handlers[process.env.WHICH]);
+            app.listen(3000);
+            "#,
+        ),
+        (
+            "users.js",
+            "exports.list = (req, res) => res.end()
+             exports.show = async function show (req, res) { res.end() }
+
+             function make (kind) {
+               return (req, res) => res.send(kind)
+             }
+             exports.make = make",
+        ),
+    ]);
+    let at = |id| written_at(get(&found, id));
+    assert_eq!(at("GET /inline"), Some(("app.js", 6)));
+    assert_eq!(at("GET /named"), Some(("users.js", 1)));
+    assert_eq!(at("GET /wrapped"), Some(("users.js", 2)));
+    // The factory, where a reader starts.
+    assert_eq!(at("GET /made"), Some(("users.js", 4)));
+    assert_eq!(at("GET /static"), None);
+    assert_eq!(at("GET /unknown"), None);
 }
 
 #[test]

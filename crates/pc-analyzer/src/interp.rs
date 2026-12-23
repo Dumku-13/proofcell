@@ -826,25 +826,17 @@ impl<'a> Interp<'a> {
                 Some(text.split_whitespace().collect())
             }
             "call_expression" | "new_expression" => {
+                if let Some(inner) = self.wrapped_by(file, node, depth) {
+                    return self.name_within(file, inner, depth);
+                }
                 let callee = field(node, "function").or_else(|| field(node, "constructor"))?;
                 let name = self.name_within(file, callee, depth)?;
-                let args = field(node, "arguments").map(named).unwrap_or_default();
                 // `fn.bind(x)` is still `fn`.
-                if let Some(bound) = name.strip_suffix(".bind") {
-                    return Some(bound.to_owned());
-                }
-                // A wrapper around one named function is known by the function, also
-                // when a factory makes it: `asyncHandler(searchProducts())`.
-                if let [only] = args.as_slice()
-                    && matches!(
-                        only.kind(),
-                        "identifier" | "member_expression" | "call_expression"
-                    )
-                    && is_wrapper(&name)
-                {
-                    return self.name_within(file, *only, depth);
-                }
-                Some(name)
+                Some(
+                    name.strip_suffix(".bind")
+                        .map(str::to_owned)
+                        .unwrap_or(name),
+                )
             }
             "function_expression" | "function_declaration" => field(node, "name")
                 .map(|n| self.text(file, n))
@@ -852,6 +844,36 @@ impl<'a> Interp<'a> {
                 .map(str::to_owned),
             _ => None,
         }
+    }
+
+    /// The argument of a wrapper around one named function, which is then known by that
+    /// function, also when a factory makes it: `asyncHandler(searchProducts())`.
+    fn wrapped_by(&self, file: FileId, node: Node<'a>, depth: u32) -> Option<Node<'a>> {
+        let callee = field(node, "function").or_else(|| field(node, "constructor"))?;
+        let name = self.name_within(file, callee, depth)?;
+        let args = field(node, "arguments").map(named).unwrap_or_default();
+        let [only] = args.as_slice() else {
+            return None;
+        };
+        let names_one = matches!(
+            only.kind(),
+            "identifier" | "member_expression" | "call_expression"
+        );
+        (names_one && !name.ends_with(".bind") && is_wrapper(&name)).then_some(*only)
+    }
+
+    /// How many wrappers are around the function that `name_of` names.
+    pub fn wrappers_around(&self, file: FileId, node: Node<'a>) -> usize {
+        let mut node = unwrap_expr(node);
+        let mut count = 0;
+        while count < 8
+            && node.kind() == "call_expression"
+            && let Some(inner) = self.wrapped_by(file, node, 8)
+        {
+            node = unwrap_expr(inner);
+            count += 1;
+        }
+        count
     }
 
     /// Arguments or array elements as items. `...list` is spread.
