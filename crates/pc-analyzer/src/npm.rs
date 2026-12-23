@@ -239,15 +239,23 @@ pub fn clean_lockfile(name: &str, bytes: &[u8]) -> Lockfile {
     }
 }
 
-/// Moves a registry address to its usual form, and says whether it is one.
-fn from_registry(url: &mut String) -> bool {
-    if let Some(rest) = SAME_REGISTRY.iter().find_map(|p| url.strip_prefix(p)) {
-        *url = format!("{REGISTRY}{rest}");
-    }
-    url.starts_with(REGISTRY)
+/// The part of a registry address after the host; `None` for any other address.
+fn registry_path(url: &str) -> Option<&str> {
+    std::iter::once(REGISTRY)
+        .chain(SAME_REGISTRY)
+        .find_map(|prefix| url.strip_prefix(prefix))
 }
 
-fn entry_problem(entry: &mut Value) -> Option<&'static str> {
+/// Moves a registry address to its usual form.
+fn to_usual_address(entry: &mut Value) {
+    if let Some(Value::String(url)) = entry.get_mut("resolved")
+        && let Some(path) = registry_path(url)
+    {
+        *url = format!("{REGISTRY}{path}");
+    }
+}
+
+fn entry_problem(entry: &Value) -> Option<&'static str> {
     if entry.get("link").is_some_and(|l| l != &Value::Bool(false)) {
         return Some(BAD_SOURCE);
     }
@@ -258,8 +266,8 @@ fn entry_problem(entry: &mut Value) -> Option<&'static str> {
     {
         return Some(BAD_SOURCE);
     }
-    let registry = match entry.get_mut("resolved") {
-        Some(Value::String(url)) => from_registry(url),
+    let registry = match entry.get("resolved") {
+        Some(Value::String(url)) => registry_path(url).is_some(),
         Some(_) => false,
         None => true,
     };
@@ -319,6 +327,7 @@ fn clean_packages(
                 .skip(1)
                 .all(|part| valid_name(part.trim_end_matches('/')));
         let problem = if named {
+            to_usual_address(entry);
             entry_problem(entry)
         } else {
             Some(BAD_SOURCE)
@@ -373,6 +382,7 @@ fn clean_tree(
         let mut level = BTreeMap::new();
         tree.retain(|name, entry| {
             let problem = if valid_name(name) {
+                to_usual_address(entry);
                 entry_problem(entry)
             } else {
                 Some(BAD_SOURCE)

@@ -81,6 +81,7 @@ pub fn router(state: Shared, ui: Option<PathBuf>) -> Router {
         .route("/findings/{id}/replay", post(replay))
         .route("/audit", get(audit))
         .route("/kill", post(kill))
+        .merge(crate::deps::routes())
         .fallback(|| async { missing("API route") })
         .with_state(state.clone());
     let mut app = Router::new().nest("/api", api);

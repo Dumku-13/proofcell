@@ -3,8 +3,8 @@
 //! of a private package must not leave the machine.
 
 use super::{
-    BAD_SOURCE, BAD_SPEC, LOCKFILES, REGISTRY, SAME_REGISTRY, entry_problem, name_and_spec, read,
-    refused_spec, shown, valid_name,
+    BAD_SOURCE, BAD_SPEC, LOCKFILES, entry_problem, name_and_spec, read, refused_spec,
+    registry_path, shown, valid_name,
 };
 use pc_core::Dependency;
 use serde_json::{Map, Value};
@@ -16,7 +16,10 @@ const NOT_EXACT: &str = "the lockfile does not pin an exact version";
 const FOLDER: &str = "it is a folder of the project, not a published package";
 const OLD_YARN: &str = "this yarn.lock format is not supported";
 const UNREADABLE: &str = "it cannot be read as a lockfile";
+const OTHER_PACKAGE: &str = "the address in the lockfile is not that of this name and version";
 const MAX_LICENSE: usize = 200;
+/// Real trees are far shallower. A made-up one must not cost its whole depth per entry.
+const MAX_BUNDLE_DEPTH: usize = 32;
 
 /// One package as installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,8 +143,40 @@ fn is_exact(version: &str) -> bool {
 /// Why a lockfile entry may not be looked up. `bundled` is one that came inside a public
 /// package's own archive, and so has no address of its own.
 fn source_problem(entry: &Value, bundled: bool) -> Option<&'static str> {
-    entry_problem(&mut entry.clone())
+    entry_problem(entry)
         .or_else(|| (entry.get("resolved").is_none() && !bundled).then_some(NOT_SAID))
+}
+
+/// Whether a registry address downloads `name` at `version`. What is installed is what the
+/// address says, whatever the lockfile calls it.
+fn downloads(address: &str, name: &str, version: &str) -> bool {
+    let Some(path) = registry_path(address) else {
+        return false;
+    };
+    // Yarn appends a checksum, and may encode the slash of a scoped name.
+    let path = path.split(['#', '?']).next().unwrap_or_default();
+    let path = path
+        .replace("%2f", "/")
+        .replace("%2F", "/")
+        .replace("%40", "@");
+    let base = name.rsplit_once('/').map_or(name, |(_, base)| base);
+    let without_build = version.split_once('+').map_or(version, |(v, _)| v);
+    [version, without_build]
+        .iter()
+        .any(|v| path == format!("{name}/-/{base}-{v}.tgz"))
+}
+
+/// Refuses an entry whose address is for another package than it names.
+fn checked(
+    entry: &Value,
+    name: &str,
+    version: &str,
+    problem: Option<&'static str>,
+) -> Option<&'static str> {
+    problem.or_else(|| {
+        let address = entry.get("resolved").and_then(Value::as_str)?;
+        (!downloads(address, name, version)).then_some(OTHER_PACKAGE)
+    })
 }
 
 fn flag(entry: &Value, key: &str) -> bool {
@@ -158,6 +193,7 @@ fn package(
 ) -> Installed {
     // Anything but a plain version may be an address, which may hold a password.
     let version = if is_exact(version) { version } else { "" };
+    let unknown_source = unknown_source.or_else(|| (!valid_name(name)).then_some(BAD_SOURCE));
     Installed {
         unknown_source: unknown_source.or_else(|| version.is_empty().then_some(NOT_EXACT)),
         dependency: Dependency {
@@ -190,7 +226,10 @@ fn package_lock(bytes: &[u8], declared: &Declared<'_>) -> Result<Vec<Installed>,
 
 /// Whether the nearest package around `path` that has an archive of its own is public.
 fn inside_a_public_archive(packages: &Map<String, Value>, mut path: &str) -> bool {
-    while let Some((parent, _)) = path.rsplit_once("/node_modules/") {
+    for _ in 0..MAX_BUNDLE_DEPTH {
+        let Some((parent, _)) = path.rsplit_once("/node_modules/") else {
+            break;
+        };
         let Some(entry) = packages.get(parent) else {
             return false;
         };
@@ -227,10 +266,11 @@ fn from_packages(
         } else {
             source_problem(entry, bundled)
         };
+        let version = entry.get("version").and_then(Value::as_str).unwrap_or("");
         found.push(package(
             name,
-            entry.get("version").and_then(Value::as_str).unwrap_or(""),
-            problem,
+            version,
+            checked(entry, name, version, problem),
             around.is_empty() && declared.names(key),
             flag(entry, "dev"),
             entry.get("license").and_then(Value::as_str),
@@ -265,7 +305,7 @@ fn from_tree(
         found.push(package(
             name,
             version,
-            problem,
+            checked(entry, name, version, problem),
             top && declared.names(key),
             flag(entry, "dev"),
             None,
@@ -359,10 +399,7 @@ fn yarn(text: &str, declared: &Declared<'_>) -> Result<Vec<Installed>, &'static 
     if text.contains("__metadata:") {
         return Err(OLD_YARN);
     }
-    let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
-    for other in SAME_REGISTRY {
-        text = text.replace(other, REGISTRY);
-    }
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let blocks = blocks(&text);
     let has_content = text
         .lines()
@@ -394,10 +431,12 @@ fn yarn(text: &str, declared: &Declared<'_>) -> Result<Vec<Installed>, &'static 
                 Some(alias) => name_and_spec(alias).0,
                 None => key,
             };
+            let by_version = block.keys.iter().all(|(_, s)| refused_spec(s).is_none());
             let problem = match &block.resolved {
-                Some(url) if !url.starts_with(REGISTRY) => Some(BAD_SOURCE),
-                _ if block.keys.iter().any(|(_, s)| refused_spec(s).is_some()) => Some(BAD_SPEC),
+                Some(url) if registry_path(url).is_none() => Some(BAD_SOURCE),
+                _ if !by_version => Some(BAD_SPEC),
                 None => Some(NOT_SAID),
+                Some(url) if !downloads(url, name, &block.version) => Some(OTHER_PACKAGE),
                 Some(_) => None,
             };
             package(
@@ -447,8 +486,13 @@ mod tests {
             .collect()
     }
 
+    fn address(host: &str, name: &str, version: &str) -> String {
+        let base = name.rsplit_once('/').map_or(name, |(_, base)| base);
+        format!("https://{host}/{name}/-/{base}-{version}.tgz")
+    }
+
     fn registry(name: &str, version: &str) -> Value {
-        let url = format!("https://registry.npmjs.org/{name}/-/x-{version}.tgz");
+        let url = address("registry.npmjs.org", name, version);
         json!({ "version": version, "resolved": url })
     }
 
@@ -510,6 +554,33 @@ mod tests {
     }
 
     #[test]
+    fn a_package_is_only_looked_up_if_its_address_downloads_it() {
+        let lock = json!({ "lockfileVersion": 3, "packages": {
+            // Named as one package, downloading another, or another version of it.
+            "node_modules/express": registry("evil", "1.0.0"),
+            "node_modules/@corp/secret": registry("ms", "2.1.3"),
+            "node_modules/ms": {
+                "version": "2.1.3",
+                "resolved": address("registry.npmjs.org", "ms", "0.7.0")
+            },
+            "node_modules/@types/node": {
+                "version": "24.0.0",
+                "resolved": "https://registry.npmjs.org/@types%2fnode/-/node-24.0.0.tgz"
+            }
+        }});
+        let dir = project(&[("package-lock.json", &lock.to_string())]);
+        assert_eq!(
+            listed(&inventory(dir.path()).unwrap()),
+            [
+                "@corp/secret@2.1.3 unknown",
+                "@types/node@24.0.0",
+                "express@1.0.0 unknown",
+                "ms@2.1.3 unknown",
+            ]
+        );
+    }
+
+    #[test]
     fn a_version_1_lock_is_read_with_its_nesting_and_aliases() {
         let mut debug = registry("debug", "4.3.4");
         debug["dependencies"] = json!({ "ms": registry("ms", "2.1.2") });
@@ -543,25 +614,23 @@ mod tests {
 
     #[test]
     fn a_yarn_lock_tells_development_packages_apart_by_who_needs_them() {
-        let block = |keys: &str, version: &str, needs: &str| {
+        let block = |keys: &str, name: &str, version: &str, needs: &str| {
             let needs = if needs.is_empty() {
                 String::new()
             } else {
                 format!("  dependencies:\n    {needs}\n")
             };
-            format!(
-                "{keys}:\n  version \"{version}\"\n  resolved \
-                 \"https://registry.yarnpkg.com/x/-/x-{version}.tgz\"\n{needs}\n"
-            )
+            let url = address("registry.yarnpkg.com", name, version);
+            format!("{keys}:\n  version \"{version}\"\n  resolved \"{url}#abc123\"\n{needs}\n")
         };
         let lock = format!(
             "# yarn lockfile v1\n\n\n{}{}{}{}{}\
              \"@corp/ui@^1\":\n  version \"1.0.0\"\n  resolved \"https://npm.corp.invalid/u.tgz\"\n",
-            block("express@^5", "5.1.0", "ms \"^2\""),
-            block("jest@^29", "29.0.0", "helper \"^1\""),
-            block("helper@^1", "1.0.0", "ms \"^2\""),
-            block("ms@^2", "2.1.3", ""),
-            block("\"old-ms@npm:ms@^1\"", "1.0.0", ""),
+            block("express@^5", "express", "5.1.0", "ms \"^2\""),
+            block("jest@^29", "jest", "29.0.0", "helper \"^1\""),
+            block("helper@^1", "helper", "1.0.0", "ms \"^2\""),
+            block("ms@^2", "ms", "2.1.3", ""),
+            block("\"old-ms@npm:ms@^1\"", "ms", "1.0.0", ""),
         );
         let manifest = r#"{"dependencies":{"express":"^5","old-ms":"npm:ms@^1","@corp/ui":"^1"},
             "devDependencies":{"jest":"^29"}}"#;
