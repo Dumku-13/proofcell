@@ -41,8 +41,19 @@ pub const STAND_INS: [(&str, &str); 1] = [(
      install script and install scripts are never run. Queries still run on real SQLite",
 )];
 
-/// What a file made for `ProjectConfig::placeholders` is, for display.
-pub const PLACEHOLDER: &str = "an empty file: the project does not have the real one";
+/// What is written to a file made for `ProjectConfig::placeholders`, and what that is, for
+/// display.
+pub fn placeholder(path: &str) -> (&'static str, &'static str) {
+    // Reading an empty file as JSON fails.
+    if path.to_ascii_lowercase().ends_with(".json") {
+        (
+            "{}",
+            "an empty JSON object: the project does not have the real file",
+        )
+    } else {
+        ("", "an empty file: the project does not have the real one")
+    }
+}
 
 use analysis::Analysis;
 use anyhow::Result;

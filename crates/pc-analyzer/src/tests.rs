@@ -1442,6 +1442,7 @@ fn a_file_that_is_read_and_not_there_is_shown_as_missing() {
     let id = "file:dist/i18n/en.json";
     let node = graph.nodes.iter().find(|n| n.id == id).unwrap();
     assert_eq!(node.status, NodeStatus::Mocked);
+    assert!(node.note.as_ref().unwrap().contains("an empty JSON object"));
     let reads = |e: &&pc_core::GraphEdge| e.from == "file:server.js" && e.to == id;
     assert_eq!(graph.edges.iter().filter(reads).count(), 1);
 }
