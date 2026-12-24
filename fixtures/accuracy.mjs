@@ -16,7 +16,8 @@ delete expected._;
 const suites = ["injection", "validation", "authentication", "authorization", "canary", "static"];
 
 const matches = (patterns, rule) => patterns.some((p) => (p.endsWith("*") ? rule.startsWith(p.slice(0, -1)) : p === rule));
-const fromSource = (rule) => rule.startsWith("static.");
+// `static` is the check that sums up the source scan, which needs no running app.
+const fromSource = (rule) => rule === "static" || rule.startsWith("static.");
 
 /** What one run showed, against what the endpoint should show. */
 function judge(want, session, result) {
@@ -79,6 +80,7 @@ function selfCheck() {
   const crash = { fails: "Cannot find module" };
   const stopped = { status: "failed", error: "Error: Cannot find module './x'" };
   assert.deepEqual(verdicts(one(crash, [], [], stopped)), ["right"]);
+  assert.deepEqual(verdicts(one(crash, [], [check("static", "passed")], stopped)), ["right"]);
   assert.deepEqual(verdicts(one(crash, [], [check("xss.reflected", "passed")], stopped)), ["missed"]);
   assert.deepEqual(verdicts(one(crash, [])), ["missed"]);
   console.log("judging: ok");
