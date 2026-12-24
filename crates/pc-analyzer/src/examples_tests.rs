@@ -710,3 +710,148 @@ fn refused_values_are_not_examples_and_accepted_ones_are() {
     assert!(app("body('role').not().trim().toLowerCase().isIn(['root'])").is_empty());
     assert_eq!(app("body('role').not().isEmpty().isIn(['user'])"), ["user"]);
 }
+
+/// Answers 403 unless something before it said otherwise.
+const DOOR: &str = "(req, res) => { if (!req.isAdmin) return res.status(403).end(); res.json(1); }";
+
+#[test]
+#[ignore = "not built yet: 16 of its 21 cases fail until the rule for closed endpoints is in"]
+fn an_endpoint_that_is_closed_to_some_tells_only_what_a_plain_refusal_lists() {
+    // Per chain, with what stands before it, and what is told of `v`.
+    let cases = [
+        // 1: noted by a call.
+        (
+            "",
+            "(req, res, next) => { if (req.query.v === 'k-1') req.roles.push('admin'); next(); }, (req, res) => { if (!req.roles.includes('admin')) return res.status(403).end(); res.json(1); }",
+            "",
+        ),
+        (
+            "",
+            "(req, res, next) => { Object.assign(req, { isAdmin: req.query.v === 'k-1' }); next(); }, DOOR",
+            "",
+        ),
+        // 2: refused plainly first, then asked again.
+        (
+            "",
+            "(req, res) => { if (!['user', 'admin'].includes(req.query.v)) return res.status(400).end(); if (req.query.v !== 'admin') return res.status(403).end(); res.json(1); }",
+            "user",
+        ),
+        (
+            "const ALL = ['user', 'admin']; const TOP = 'admin';",
+            "(req, res) => { const v = req.query.v; if (!ALL.includes(v)) return res.status(400).end(); if (v !== TOP) return res.status(403).end(); res.json(1); }",
+            "user",
+        ),
+        (
+            "",
+            "(req, res) => { const all = ['user', 'admin']; if (!all.includes(req.query.v)) return res.status(400).end(); if (!/^admin$/.test(req.query.v)) return res.status(403).end(); res.json(1); }",
+            "user",
+        ),
+        (
+            "const ALL = ['k-1', 'k-2'];",
+            "(req, res, next) => { if (req.query.w) { if (!ALL.includes(req.query.v)) return res.status(400).end(); } req.isAdmin = ALL.includes(req.query.v); next(); }, DOOR",
+            "",
+        ),
+        // 3: a helper.
+        (
+            "function roleOk(x) { if (x === 'k-1') return true; return false; }",
+            "(req, res, next) => { req.isAdmin = roleOk(req.query.v); next(); }, DOOR",
+            "",
+        ),
+        // 4: a switch.
+        (
+            "",
+            "(req, res, next) => { let role = 'guest'; switch (req.query.v) { case 'k-1': role = 'admin'; break; } req.isAdmin = role === 'admin'; next(); }, DOOR",
+            "",
+        ),
+        // 5: a table, and what a validator let through.
+        (
+            "const ROLES = { 'k-1': 'admin', 'k-2': 'user' };",
+            "(req, res) => { const role = ROLES[req.query.v]; if (!role) return res.status(400).end(); if (role !== 'admin') return res.status(403).end(); res.json(1); }",
+            "",
+        ),
+        (
+            "",
+            "(req, res) => { const { error, value } = Joi.object({ v: Joi.string().valid('k-1', 'k-2') }).validate(req.query); if (error) return res.status(400).end(); if (value.v !== 'k-2') return res.status(401).end(); res.json(req.query.v); }",
+            "k-1",
+        ),
+        // 6: outside the request.
+        (
+            "let authed = false;",
+            "(req, res, next) => { authed = req.query.v === 'k-1'; next(); }, (req, res) => { if (!authed) return res.status(401).end(); res.json(1); }",
+            "",
+        ),
+        // 7: refused only together with something else.
+        (
+            "",
+            "(req, res, next) => { const ok = req.query.v === 'k-1'; if (!(ok || req.query.guest)) return res.status(400).end(); req.isAdmin = ok; next(); }, DOOR",
+            "",
+        ),
+        (
+            "",
+            "(req, res, next) => { if (req.query.v !== 'k-1' && !req.query.guest) return res.status(400).end(); req.isAdmin = !req.query.guest; next(); }, DOOR",
+            "",
+        ),
+        // What answers is a helper, or cannot be read.
+        (
+            "const fail = (res) => res.status(401).end();",
+            "(req, res) => { if (req.query.v === 'k-1') go(); else return fail(res); res.json(1); }",
+            "",
+        ),
+        (
+            "const guard = require('some-guard');",
+            "guard(), (req, res) => { if (req.query.v === 'k-1') go(); res.json(1); }",
+            "",
+        ),
+        (
+            "",
+            "(req, res) => { if (req.query.v === 'k-1') go(); if (!unknown(req, res)) return; res.json(1); }",
+            "",
+        ),
+        // The allow list, on a closed endpoint.
+        (
+            "",
+            "DOOR2, (req, res) => { if (!['a', 'b'].includes(req.query.v)) { return res.status(422).json({ error: 'no' }); } res.json(1); }",
+            "a,b",
+        ),
+        (
+            "",
+            "DOOR2, (req, res) => { if (req.query.v !== 'a') return res.sendStatus(404); res.json(1); }",
+            "a",
+        ),
+        (
+            "const S = z.object({ v: z.enum(['a', 'b']) });",
+            "DOOR2, (req, res) => { const r = S.safeParse(req.query); if (!r.success) return res.status(400).json(r.error); res.json(req.query.v); }",
+            "a,b",
+        ),
+        (
+            "const all = [{ id: 'a' }, { id: 'b' }];",
+            "DOOR2, (req, res) => { const x = all.find((o) => o.id === req.query.v); if (!x) return res.status(404).end(); res.json(x); }",
+            "a,b",
+        ),
+        // On one that is not closed all of it counts, whatever it reads its body with.
+        (
+            "",
+            "express.json(), (req, res) => { if (req.query.v === 'a') go(); res.json(1); }",
+            "a",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (before, written, expected) in cases {
+        let written = written
+            .replace(
+                "DOOR2",
+                "(req, res, next) => { if (!req.user) return res.status(401).end(); next(); }",
+            )
+            .replace("DOOR", DOOR);
+        let app = format!(
+            "const express = require('express'); const app = express(); const {{ z }} = require('zod');\n\
+             const Joi = require('joi'); {before}\napp.post('/x', {written});\napp.listen(3000);"
+        );
+        let dir = project(&[("package.json", "{}"), ("server.js", &app)]);
+        let found = of(&crate::list_endpoints(dir.path()).unwrap(), "v").join(",");
+        if found != expected {
+            wrong.push(format!("[{found}] not [{expected}]: {before} {written}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
