@@ -506,8 +506,9 @@ pub(crate) fn context(
         if entries.contains_key(&format!("app/{path}")) || root.join(clean).exists() {
             continue;
         }
-        sink.log("build", &format!("{path} is {}", pc_analyzer::PLACEHOLDER));
-        entries.insert(format!("app/{path}"), Vec::new());
+        let (content, what) = pc_analyzer::placeholder(path);
+        sink.log("build", &format!("{path} is {what}"));
+        entries.insert(format!("app/{path}"), content.into());
         placeholders.push(path.clone());
     }
     let entry = checked(&plan.entry)?;
@@ -1528,24 +1529,27 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_are_created_empty_and_never_replace_a_file() {
+    fn placeholders_are_created_without_content_and_never_replace_a_file() {
         let dir = project();
         let mut wanted = plan(&["server.js"]);
         wanted.placeholders = vec![
             "dist/index.html".into(),
+            "dist/i18n/en.json".into(),
             "server.js".into(),
             // In the project, but not in the plan: still not made up.
             "cjs.js".into(),
         ];
         let sink = MemorySink::default();
         let built = context(dir.path(), &wanted, "", OWNER, BASE, &sink).unwrap();
-        assert_eq!(built.placeholders, ["dist/index.html"]);
+        assert_eq!(built.placeholders, ["dist/index.html", "dist/i18n/en.json"]);
         let files = entries(&built.app.tar);
         assert_eq!(files["app/dist/index.html"], "");
+        assert_eq!(files["app/dist/i18n/en.json"], "{}");
         assert_eq!(files["app/server.js"], "require('express')");
         assert!(!files.contains_key("app/cjs.js"));
         let log = format!("{:?}", sink.events());
         assert!(log.contains("dist/index.html is an empty file"), "{log}");
+        assert!(log.contains("en.json is an empty JSON object"), "{log}");
         for bad in ["../x.js", ".env", "node_modules/x/index.js", "/etc/x"] {
             wanted.placeholders = vec![bad.into()];
             let result = context(dir.path(), &wanted, "", OWNER, BASE, &sink);

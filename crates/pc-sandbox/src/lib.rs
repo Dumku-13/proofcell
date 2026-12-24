@@ -343,7 +343,8 @@ async fn launch(
     let (tag, typescript) = (context.app.tag.clone(), context.typescript);
     let scripted = context.scripted.clone();
     let placeholders = context.placeholders.iter();
-    let placeholders = placeholders.map(|path| format!("{path}: {}", pc_analyzer::PLACEHOLDER));
+    let placeholders =
+        placeholders.map(|path| format!("{path}: {}", pc_analyzer::placeholder(path).1));
     let made_up = made_up(spec);
     let values = made_up.as_deref().map(|names| {
         format!("environment: made-up values for {names}. Set real-looking ones under \"env\" in proofcell.json if the app checks their form")
@@ -657,7 +658,7 @@ fn about_missing(files: &[String]) -> String {
         "The app looks for files that are not in the sandbox: {}{more}. Built files are often \
          missing from a source folder. Name them under \"placeholders\" in proofcell.json, with \
          the path from the project's folder: one the project has is copied, any other is \
-         created empty, which is enough if the app only checks that it is there.",
+         created without content, which is enough if the app only checks that it is there.",
         files[..files.len().min(SHOWN)].join(", ")
     )
 }

@@ -98,7 +98,18 @@ pub(crate) fn denies(text: &str) -> bool {
         )
         .expect("a valid pattern")
     });
-    DENIAL.is_match(text)
+    // "Invalid token", INVALID_TOKEN, invalidToken, "Wrong user name or password".
+    static WRONG: LazyLock<Regex> = LazyLock::new(|| {
+        let wrong = "(?:invalid|wrong|bad|missing|incorrect|expired)";
+        let secret = "(?:token|secret|password|credential|signature|otp)";
+        // A country's code and a sort key are not secrets, so these stand right after it.
+        let short = r"(?:api[ _-]?key|key|pin|code)s?(?-i:[^a-z]|$)";
+        Regex::new(&format!(
+            r"(?i){wrong}(?:(?:[ _-]+\w+){{0,3}}[ _-]*{secret}|[ _-]*{short})|{secret}s?[ _-]*(?:(?:is|are|was|has|not)[ _-]+)?(?:{wrong}|valid\b)"
+        ))
+        .expect("a valid pattern")
+    });
+    DENIAL.is_match(text) || WRONG.is_match(text)
 }
 
 /// Where values are told though the endpoint is closed to some: the condition, the answer to

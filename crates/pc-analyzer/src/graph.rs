@@ -132,7 +132,7 @@ pub(crate) fn build(
     }
     b.edge(&root, &file_id(&endpoint.file), "handles");
     for path in &selection.placeholders {
-        let note = format!("{}, as proofcell.json asks", crate::PLACEHOLDER);
+        let note = format!("{}, as proofcell.json asks", crate::placeholder(path).1);
         let id = b.node(
             NodeKind::File,
             "file",
@@ -258,7 +258,7 @@ pub(crate) fn build(
                     "read by {path} but not found in the project. If a build makes it, build the \
                      project first, or name it under \"placeholders\" in proofcell.json to have a \
                      stand-in made: {}",
-                    crate::PLACEHOLDER
+                    crate::placeholder(read).1
                 );
                 let to = b.node(
                     NodeKind::File,
