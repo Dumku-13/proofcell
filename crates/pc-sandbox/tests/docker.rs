@@ -9,9 +9,8 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
-    ListContainersOptionsBuilder, ListImagesOptionsBuilder, ListNetworksOptionsBuilder,
-    LogsOptionsBuilder, RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder,
-    StartContainerOptions, WaitContainerOptions,
+    ListContainersOptionsBuilder, ListNetworksOptionsBuilder, LogsOptionsBuilder,
+    RemoveContainerOptionsBuilder, StartContainerOptions, WaitContainerOptions,
 };
 use futures_util::StreamExt;
 use pc_core::{
@@ -99,28 +98,11 @@ impl Drop for Cleanup {
     }
 }
 
-/// Removes the final image of a test instance. The layers under it stay as a cache, so
-/// that the next run does not install everything again.
+/// Removes the images of a test, as the server does for a project. The installed packages
+/// stay as a cache, so that the next run does not install everything again.
 async fn remove_test_images(instance: &str) {
-    let filters = HashMap::from([(
-        "label".to_owned(),
-        vec![format!("proofcell.instance={instance}")],
-    )]);
-    let options = ListImagesOptionsBuilder::default()
-        .filters(&filters)
-        .build();
-    for image in docker()
-        .list_images(Some(options))
-        .await
-        .unwrap_or_default()
-    {
-        let keep_layers = RemoveImageOptionsBuilder::default()
-            .force(true)
-            .noprune(true)
-            .build();
-        let _ = docker()
-            .remove_image(&image.id, Some(keep_layers), None)
-            .await;
+    if let Err(error) = remove_images(instance, instance).await {
+        eprintln!("could not remove the images of {instance}: {error:#}");
     }
 }
 
