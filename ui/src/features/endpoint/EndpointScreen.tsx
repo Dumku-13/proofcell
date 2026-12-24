@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { PlayIcon } from "@phosphor-icons/react";
 import { Fragment, useMemo, useRef, useState } from "react";
 import { configQuery, endpointsQuery, graphQuery, healthQuery, projectQuery, sessionsQuery, useStartSession } from "../../api/queries";
-import type { Endpoint, GraphNode, Suite } from "../../api/types";
+import type { Endpoint, GraphNode, Session, Suite } from "../../api/types";
+import { SampleButton } from "../../components/SampleDialog";
 import { SessionLink } from "../../components/SessionTable";
 import { cx, Empty, ErrorNote, Loading, Page, Panel, Screen, SeveritySummary, StatusTag } from "../../components/ui";
 import { handlerPlace, registeredElsewhere } from "../../lib/endpoint";
@@ -214,12 +215,7 @@ function Middleware({ names }: { names: string[] }) {
 const MIDDLEWARE = 3;
 
 /** What the newest run of this endpoint said, with the way to it. */
-function LastRun({ projectId, endpointId }: { projectId: string; endpointId: string }) {
-  const sessions = useQuery(sessionsQuery());
-  const last = (sessions.data ?? [])
-    .filter((s) => s.project_id === projectId && s.endpoint_id === endpointId)
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
-  if (!last) return null;
+function LastRun({ last }: { last: Session }) {
   return (
     <p className="flex flex-wrap items-center gap-x-3 border-b border-line px-4 py-1.5 text-sm">
       <SessionLink session={last} className="link link-target">
@@ -250,6 +246,10 @@ function RunPanel({
   const noDocker = !health.isError && health.data?.docker === false;
   const usable = (suite: Suite) => !noDocker || suite === "static";
   const suites = SUITES.map((s) => s.id).filter((s) => !off.has(s) && usable(s));
+  const sessions = useQuery(sessionsQuery());
+  const last = (sessions.data ?? [])
+    .filter((s) => s.project_id === projectId && s.endpoint_id === endpoint.id)
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
 
   const blocker = health.isError
     ? "The server is not reachable."
@@ -269,7 +269,7 @@ function RunPanel({
 
   return (
     <Panel title="Test this endpoint" className="border-b border-line">
-      <LastRun projectId={projectId} endpointId={endpoint.id} />
+      {last && <LastRun last={last} />}
       <fieldset className="divide-y divide-line">
         <legend className="sr-only">Test suites</legend>
         {SUITES.map((suite) => (
@@ -304,6 +304,14 @@ function RunPanel({
           {start.isPending ? "Starting..." : "Start test"}
         </button>
         {start.isError && <ErrorNote error={start.error} className="mt-2" />}
+        <SampleButton
+          className="mt-2 w-full"
+          projectId={projectId}
+          endpointId={endpoint.id}
+          refusedRun={last && doubtOf(last) === "Mostly inconclusive" ? last.id : null}
+          suites={suites}
+          again={!!last}
+        />
         <p role="status" className="mt-2 text-xs text-ink-3">
           {blocker ??
             (noDocker

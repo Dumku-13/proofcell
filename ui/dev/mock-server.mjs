@@ -106,11 +106,11 @@ const inside = (root, path) => path === root || path.startsWith(root + sep);
 const ENDPOINTS = [
   ["GET", "/admin/stats", "server.js", 23, null, ["requireAuth"], []],
   ["GET", "/debug", "server.js", 28, null, [], []],
-  ["GET", "/orders/:id", "server.js", 15, null, ["requireAuth"], [["id", "path", 17]]],
+  ["GET", "/orders/:id", "server.js", 15, null, ["requireAuth"], [["id", "path", 17, ["7", "8"]]]],
   ["GET", "/tools/files", "routes/tools.js", 10, null, [], [["name", "query", 11]]],
   ["POST", "/tools/ping", "routes/tools.js", 18, null, [], [["host", "body", 19]]],
   ["GET", "/users/greet", "routes/users.js", 18, null, [], [["name", "query", 19]]],
-  ["GET", "/users/search", "routes/users.js", 7, null, [], [["q", "query", 8]]],
+  ["GET", "/users/search", "routes/users.js", 7, null, [], [["q", "query", 8, ["apple", "pear"]]]],
 ].map(([method, path, file, line, handler, middlewares, params]) => ({
   id: `${method} ${path}`,
   method,
@@ -122,7 +122,7 @@ const ENDPOINTS = [
   handler_file: path === "/admin/stats" ? null : file,
   handler_line: path === "/admin/stats" ? null : line + 1,
   middlewares,
-  params: params.map(([name, location, at]) => ({ name, location, file, line: at })),
+  params: params.map(([name, location, at, examples]) => ({ name, location, file, line: at, ...(examples && { examples }) })),
 }));
 
 function addProject(source, name) {
@@ -177,6 +177,20 @@ async function saveSettings(project, text) {
   await sleep(300);
   db.settings.set(project.id, text);
   audit(`save settings of ${project.name}`);
+  return project;
+}
+
+const sampleOf = async (project, endpoint) => (await config(project)).samples[endpoint] ?? null;
+
+// The real server changes only the sample's own text; here the file is written anew.
+async function writeSample(project, endpoint, sample) {
+  const raw = JSON.parse(db.settings.get(project.id) ?? (await ownSettings(project)) ?? "{}");
+  const samples = { ...raw.samples };
+  if (sample) samples[endpoint] = sample;
+  else if (samples[endpoint]) delete samples[endpoint];
+  else throw new Problem(404, "There is no sample for that endpoint.");
+  await saveSettings(project, JSON.stringify({ ...raw, samples }, null, 2));
+  audit(`${sample ? "sample.save" : "sample.remove"} ${endpoint}`);
   return project;
 }
 
@@ -575,13 +589,20 @@ function openFindings() {
     return !seen.has(key) && seen.add(key);
   });
 }
-// The scenario `endpoints` pads the list, to see a large project.
+// The scenario `endpoints` pads the list, to see a large project: routes as long
+// and as guarded as those of a real one.
+const GUARDS = [[], ["requireAuth"], ["express.json()", "security.isAuthorized()"], [], ["rateLimit({ windowMs: 300000 })", "requireAuth", "verify.accessControlChallenges()", "isAdmin"]];
+const TAILS = ["", "/:id", "/:id/reviews", "/export-configuration/:version"];
+const padded = (i) => {
+  const at = i + 1;
+  const path = `/api/group${String(i % 14)}/item${String(i)}${TAILS[i % TAILS.length]}`;
+  const params = [...path.matchAll(/:(\w+)/g)].map((m) => ({ name: m[1], location: "path", file: "routes/many.js", line: at }));
+  if (i % 3 === 0) params.push({ name: "continueCode", location: "query", file: "routes/many.js", line: at });
+  return { id: `GET ${path}`, method: "GET", path, file: "routes/many.js", line: at, handler: null, handler_file: null, handler_line: null, middlewares: GUARDS[i % GUARDS.length], params };
+};
 const endpointList = () =>
   ENDPOINTS.map((e) => (db.map === "wide" && e.id === "GET /users/search" ? { ...e, middlewares: MANY_MIDDLEWARES } : e)).concat(
-    Array.from({ length: Math.max(0, db.endpoints - ENDPOINTS.length) }, (_, i) => {
-      const path = `/api/group${String(i % 14)}/item${String(i)}`;
-      return { id: `GET ${path}`, method: "GET", path, file: "routes/many.js", line: i + 1, handler: null, handler_file: null, handler_line: null, middlewares: [], params: [] };
-    }),
+    Array.from({ length: Math.max(0, db.endpoints - ENDPOINTS.length) }, (_, i) => padded(i)),
   );
 const RANK = ["critical", "high", "medium", "low", "info"];
 const sortFindings = (list) => [...list].sort((a, b) => RANK.indexOf(a.severity) - RANK.indexOf(b.severity));
@@ -620,6 +641,9 @@ function setStatus(run, status) {
 async function simulate(run, project, endpoint) {
   const log = (stream, line) => emit(run, "log", { stream, line });
   const suites = run.session.suites;
+  const sample = await sampleOf(project, endpoint.id);
+  // A sample saved here is the better request; the one in the project's own file was what got refused.
+  const refused = db.refused && !(db.settings.has(project.id) && sample);
   const sandbox = {
     id: run.session.id,
     state: "building",
@@ -655,7 +679,7 @@ async function simulate(run, project, endpoint) {
   };
   const check = (rule_id, title, suite, outcome, requests, note = null) => {
     // An app that refuses the ordinary request: nothing sent to it says anything.
-    if (db.refused && suite !== "static" && outcome !== "skipped" && rule_id !== "access.probe") {
+    if (refused && suite !== "static" && outcome !== "skipped" && rule_id !== "access.probe") {
       [outcome, note] = ["inconclusive", rule_id === "baseline" ? REFUSED_BASELINE : REFUSED];
     }
     const result = { rule_id, title, suite, outcome, requests, note };
@@ -716,7 +740,7 @@ async function simulate(run, project, endpoint) {
     const repeat = [...db.sessions.values()].some(
       (o) => o !== run && o.session.endpoint_id === endpoint.id && o.session.project_id === project.id && o.session.status === "completed",
     );
-    const found = db.refused ? [] : problems.filter((p) => suites.includes(p.suite) && !(repeat && p.severity === "medium") && !project.name.includes("fixed"));
+    const found = refused ? [] : problems.filter((p) => suites.includes(p.suite) && !(repeat && p.severity === "medium") && !project.name.includes("fixed"));
     const path = endpoint.path.replace(":id", "1");
     const payloads = ["' OR 1=1 --", "<svg onload=alert(1)>", "../../etc/passwd", "$(id)", "{{7*7}}", "%00", "A".repeat(64)];
     const param = endpoint.params[0];
@@ -736,7 +760,7 @@ async function simulate(run, project, endpoint) {
     const guarded = endpoint.middlewares.includes("requireAuth");
     const dynamic = suites.filter((s) => s !== "static");
     if (dynamic.length) {
-      await send(dynamic[0], "baseline", "anonymous", probe("1"), ok, 60);
+      await send(dynamic[0], "baseline", "anonymous", probe("1"), refused ? res(406, '{"error":"not acceptable"}') : ok, 60);
       check("baseline", "Baseline request", dynamic[0], "passed", 1);
     }
     // Both sign-in suites start from one anonymous request.
@@ -825,7 +849,7 @@ async function simulate(run, project, endpoint) {
       // A check is named after what it tries, not after what it found.
       for (const p of failed) check(p.rule, CHECK_TITLES[p.rule], suite, "failed", sent[p.rule]);
     }
-    if (suites.includes("static") && !db.refused) {
+    if (suites.includes("static") && !refused) {
       const before = run.findings.length;
       for (const p of problems.filter((x) => x.trace.length && !project.name.includes("fixed"))) {
         const f = finding(project.id, run.session.id, endpoint, p, "static");
@@ -996,6 +1020,13 @@ async function route(method, url, body) {
       return { path: q.get("path"), content };
     }
     if (sub === "config") return config(p);
+    if (sub === "samples") {
+      const endpoint = q.get("endpoint") ?? "";
+      if (method === "DELETE") return writeSample(p, endpoint, null);
+      need(ENDPOINTS.find((e) => e.id === endpoint), "endpoint");
+      if (method === "PUT") return writeSample(p, endpoint, body);
+      return { sample: await sampleOf(p, endpoint) };
+    }
     if (sub === "settings") {
       if (method === "PUT") return saveSettings(p, body.text);
       if (method === "DELETE") return (db.settings.delete(p.id), (p.copied_at = now()), audit(`drop saved settings of ${p.name}`), p);

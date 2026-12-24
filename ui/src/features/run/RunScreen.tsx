@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { projectQuery, sessionQuery, useCancelSession } from "../../api/queries";
 import type { Session } from "../../api/types";
 import { Lanes } from "../../components/Lanes";
+import { SampleButton } from "../../components/SampleDialog";
 import { SandboxCell } from "../../components/SandboxCell";
 import { VerdictNote } from "../../components/VerdictNote";
 import { verdict } from "../../lib/verdict";
@@ -116,7 +117,14 @@ function Run({ session }: { session: Session }) {
     >
       {cancel.isError && <ErrorNote error={cancel.error} className="mx-4 my-2" />}
       <RunError error={failure} warnings={session.warnings} failed={status === "failed"} className="mx-4 my-2 shrink-0 lg:max-h-[40%] lg:overflow-auto" />
-      {doubt && <VerdictNote verdict={doubt} projectId={session.project_id} className="mx-4 my-2 shrink-0" />}
+      {doubt && (
+        <VerdictNote
+          verdict={doubt}
+          projectId={session.project_id}
+          className="mx-4 my-2 shrink-0"
+          action={<SampleButton projectId={session.project_id} endpointId={session.endpoint_id} refusedRun={session.id} suites={session.suites} again />}
+        />
+      )}
       <PhaseTrack
         phases={phases(state.phases, now, sandboxLeft(session.warnings) ? { onlyCleanup: failedOnlyAtTheEnd(session.error) } : undefined)}
       />

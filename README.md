@@ -66,6 +66,11 @@ working, or waiting for something the sandbox does not have.
 says why; most often the ordinary request was refused, and one that works is needed under `samples`. "Skipped" means the
 check does not apply. A run with inconclusive checks is not a clean result.
 
+Replay sends a finding's request again to a fresh sandbox. It says "Could not judge" where one new request cannot settle it:
+environment leaks, server-side requests (SSRF), boolean SQL injection, operator injection, a path traversal that still
+answers, validation findings other than stack traces, and findings from the source. A server error can confirm a finding
+but never clears it. Being asked to sign in clears only findings about missing sign-in or rights.
+
 ## Development
 
 | | |

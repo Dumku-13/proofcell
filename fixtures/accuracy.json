@@ -1,0 +1,99 @@
+{
+  "_": "What each endpoint of the sample apps should show, written from their source and not from what Proofcell reports. `flaws`: each planted flaw and the rule ids that count as finding it (static.* is the source scan, the others send requests; a trailing * matches a prefix). `also`: other findings that are true of this endpoint and therefore not false ones. Anything else above severity info is a false finding. An endpoint with neither is a safe twin.",
+  "vuln-express": {
+    "GET /users/search": { "flaws": { "SQL injection": ["sqli.error-based", "sqli.boolean", "static.sqli"], "stack trace in errors": ["validation.stack-trace"] } },
+    "GET /users/greet": { "flaws": { "reflected XSS": ["xss.reflected", "static.xss"] } },
+    "GET /users/profile": { "flaws": { "header injection": ["header.injection", "static.header-injection"] }, "also": ["validation.stack-trace"] },
+    "POST /users/login": { "flaws": { "NoSQL operator injection": ["nosqli.operator", "static.nosqli"] }, "also": ["static.regex-injection", "validation.stack-trace"] },
+    "GET /tools/files": { "flaws": { "path traversal": ["path.traversal", "static.path-traversal"] }, "also": ["validation.stack-trace"] },
+    "POST /tools/ping": { "flaws": { "command injection": ["cmdi.marker", "static.command-injection"] }, "also": ["validation.stack-trace"] },
+    "GET /tools/fetch": { "flaws": { "SSRF": ["ssrf.callback", "static.ssrf"] }, "also": ["validation.stack-trace"] },
+    "GET /tools/go": { "flaws": { "open redirect": ["redirect.open", "static.open-redirect"] } },
+    "GET /tools/render": { "flaws": { "template injection": ["ssti.computed", "static.code-injection"] }, "also": ["static.dangerous-call"] },
+    "GET /orders/:id": { "flaws": { "another user's order": ["authz.idor"] } },
+    "GET /admin/stats": { "flaws": { "no role check": ["authz.role-bypass"] } },
+    "GET /debug": { "flaws": { "environment leak": ["canary.leak"] } }
+  },
+  "fixed-express": {
+    "GET /users/search": {},
+    "GET /users/greet": {},
+    "GET /users/profile": {},
+    "POST /users/login": {},
+    "GET /tools/files": {},
+    "POST /tools/ping": {},
+    "GET /tools/fetch": {},
+    "GET /tools/go": {},
+    "GET /tools/render": {},
+    "GET /orders/:id": {},
+    "GET /admin/stats": {},
+    "GET /debug": {}
+  },
+  "try-crash": {
+    "GET /ping": { "fails": "Cannot find module" }
+  },
+  "try-ejs": {
+    "GET /v1/greet": { "flaws": { "reflected XSS": ["xss.reflected", "static.xss"] } },
+    "GET /v2/greet": {}
+  },
+  "try-env": {
+    "GET /v1/debug": { "flaws": { "environment leak": ["canary.leak", "static.secret.*"] } },
+    "GET /v2/status": {}
+  },
+  "try-esm": {
+    "GET /v1/lookup": { "flaws": { "command injection": ["cmdi.marker", "static.command-injection"] }, "also": ["validation.stack-trace"] },
+    "GET /v2/lookup": {}
+  },
+  "try-jwt": {
+    "POST /login": { "flaws": { "signing secret in the source": ["static.secret.*", "static.jwt-literal-secret"] } },
+    "POST /v2/login": {},
+    "GET /v1/profile": { "flaws": { "token not verified": ["auth.invalid-credentials", "static.jwt-not-verified"] } },
+    "GET /v2/profile": {},
+    "GET /v1/admin/users": { "flaws": { "token not verified": ["auth.invalid-credentials", "static.jwt-not-verified"] }, "also": ["authz.role-bypass"] },
+    "GET /v2/admin/users": {}
+  },
+  "try-mongo": {
+    "POST /v1/search": { "flaws": { "NoSQL operator injection": ["nosqli.operator", "static.nosqli"] }, "also": ["validation.stack-trace"] },
+    "POST /v2/search": {}
+  },
+  "try-redirect": {
+    "GET /v1/go": { "flaws": { "open redirect": ["redirect.open", "static.open-redirect"] } },
+    "GET /v2/go": {},
+    "GET /v1/local": { "flaws": { "open redirect with backslashes": ["redirect.open", "static.open-redirect"] } },
+    "GET /": {}
+  },
+  "try-routers": {
+    "GET /api/v1/admin/reports": { "flaws": { "route before the guard": ["auth.missing"] }, "also": ["authz.role-bypass"] },
+    "GET /api/v1/admin/users": {},
+    "GET /api/v2/admin/reports": {},
+    "GET /api/v2/admin/users": {}
+  },
+  "try-slow-start": {
+    "GET /v1/item/:id": {}
+  },
+  "try-sqlite": {
+    "GET /v1/products/search": { "flaws": { "SQL injection": ["sqli.error-based", "sqli.boolean", "static.sqli"] } },
+    "POST /v1/login": { "flaws": { "SQL injection in sign-in": ["sqli.error-based", "sqli.boolean", "static.sqli"] } },
+    "GET /v2/products/search": {},
+    "POST /v2/login": {}
+  },
+  "try-ssrf": {
+    "GET /v1/fetch": { "flaws": { "SSRF": ["ssrf.callback", "static.ssrf"] } },
+    "GET /v2/fetch": {}
+  },
+  "try-ts": {
+    "GET /v1/notes/:id": { "flaws": { "another user's note": ["authz.idor"] } },
+    "GET /v2/notes/:id": {}
+  },
+  "try-upload": {
+    "POST /v1/upload": { "flaws": { "client's file name is used": ["static.upload-client-name"] } },
+    "POST /v2/upload": {},
+    "GET /v1/files/:name": { "flaws": { "path traversal": ["path.traversal", "static.path-traversal"] }, "also": ["validation.stack-trace"] },
+    "GET /v2/files/:id": {}
+  },
+  "try-values": {
+    "GET /v1/go": { "flaws": { "open redirect": ["redirect.open", "static.open-redirect"] } },
+    "GET /v2/go": {},
+    "GET /v1/chart": { "flaws": { "reflected XSS": ["xss.reflected", "static.xss"] } },
+    "GET /v2/chart": {}
+  }
+}

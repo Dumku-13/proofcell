@@ -16,6 +16,16 @@ export function filterEndpoints(endpoints: Endpoint[], query: string): Endpoint[
   );
 }
 
+/**
+ * Which middleware to show when a row has room for one: the one the filter
+ * asked for, so that a match is never among the hidden ones, else the first.
+ */
+export function shownMiddleware(middlewares: string[], query: string): number {
+  const words = tokens(query);
+  const match = middlewares.findIndex((name) => words.some((word) => name.toLowerCase().includes(word)));
+  return Math.max(0, match);
+}
+
 export type FindingFilter = {
   severity?: Severity[] | undefined;
   source?: FindingSource | undefined;

@@ -28,7 +28,8 @@ else's area or a contract? Ask its owner with SendMessage (names: `team.mjs stat
   about a new commit. Never report a test you did not run.
 - Builds, Rust tests, Docker suites and Playwright runs only through
   `node "C:/Projects/cybersec project/overnight/heavy.mjs" cargo test -j3 -p pc-analyzer`; it waits for its turn. Memory is
-  short (about 2 GB): `-j3` at most, one browser at a time, close what you open. Targeted tests first, the whole suite once
+  short (about 2 GB). Docker suites with cargo take both slots, so that no other Docker run is beside them:
+  `heavy.mjs node heavy.mjs cargo test ... -- --ignored` (full paths). `-j3` at most, one browser at a time, close what you open. Targeted tests first, the whole suite once
   before you report. Runs of more than nine minutes: split them or run them in the background.
 - Do the work yourself; a subagent only for a clearly separate investigation.
 - Nobody answers questions. Choose the sensible option and note it. Deleting anything you did not create, pushing,

@@ -530,13 +530,22 @@ impl Routes {
         pc_js::walk(file.root(), &mut |node| {
             let around = file.line(node) <= line && line as usize <= node.end_position().row + 1;
             if name.is_none() && node.kind() == "variable_declarator" && around {
-                name = node.child_by_field_name("name");
+                // An exported one can be read by routes this file does not show.
+                let exported = node
+                    .parent()
+                    .and_then(|declaration| declaration.parent())
+                    .is_some_and(|p| p.kind() == "export_statement");
+                if !exported {
+                    name = node.child_by_field_name("name");
+                }
             }
         });
         let name = name.filter(|n| n.kind() == "identifier")?;
         let mut used = Vec::new();
         pc_js::walk(file.root(), &mut |node| {
-            if node.kind() == "identifier" && node != name && file.text(node) == file.text(name) {
+            // `{ name }` hands the variable on just as `name` does.
+            let reads = matches!(node.kind(), "identifier" | "shorthand_property_identifier");
+            if reads && node != name && file.text(node) == file.text(name) {
                 used.push(self.at(&file.path, file.line(node)));
             }
         });
@@ -690,7 +699,15 @@ fn scan_project(
     }
 
     for file in &files {
+        let secrets_from = out.len();
         secret_findings(project_id, &file.path, &file.source, &mut out);
+        // A constant that only one route reads belongs to it, not to every route of the file.
+        for found in &mut out[secrets_from..] {
+            found.endpoint_id = found
+                .line
+                .and_then(|line| routes.only_user(file, line))
+                .map(str::to_owned);
+        }
         let mut counts: HashMap<(&str, String), usize> = HashMap::new();
         for weak in config::scan(file) {
             let text = weak.detail.clone();
