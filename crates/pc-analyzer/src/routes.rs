@@ -1,11 +1,13 @@
 //! Turns the registered layers into endpoints with full paths and middleware.
 
+use crate::examples::{ALL_STEPS, Examples};
 use crate::interp::{
     FileId, Func, Interp, Item, Layer, MAX_PATH, ObjId, Object, Value, param_patterns,
 };
 use crate::params;
+use crate::secrets::secret_values;
 use pc_core::{Endpoint, Param, ParamLocation};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 // Limits that keep generated or hostile route tables from costing too much.
 const MAX_ROUTES: usize = 2_000;
@@ -68,6 +70,12 @@ struct Walk<'i, 'a> {
     work: usize,
     /// Syntax nodes that may still be read for request inputs.
     scan: usize,
+    /// Work that may still be done to find examples.
+    example_steps: usize,
+    /// What no example may be, read once there are any.
+    secrets: Option<HashSet<String>>,
+    /// Whether a router has more middleware than is remembered.
+    cut: bool,
 }
 
 #[derive(Clone)]
@@ -86,6 +94,9 @@ pub(crate) fn flatten(interp: &Interp<'_>) -> Vec<Route> {
         visits: 0,
         work: 0,
         scan: MAX_SCANNED,
+        example_steps: ALL_STEPS,
+        secrets: None,
+        cut: false,
     };
     for (id, object) in interp.objects.iter().enumerate() {
         if let Object::Router(r) = object
@@ -221,6 +232,7 @@ impl<'a> Walk<'_, 'a> {
                         if local_files.len() < MAX_LOCAL {
                             local_files.push((path.clone(), *file));
                         }
+                        self.cut |= local.len() + here.len() > MAX_LOCAL;
                         here.truncate(MAX_LOCAL.saturating_sub(local.len()));
                         local.extend(here.into_iter().map(|item| Mw {
                             item,
@@ -294,13 +306,15 @@ impl<'a> Walk<'_, 'a> {
         }
         let path_file = self.interp.files[file].path.clone();
         let mut read = Vec::new();
-        let written = |item: &Item<'a>| item.source.map(|(file, node)| span(file, node));
+        let written = |item: &Item<'a>| item.source.map(|(file, node, _)| span(file, node));
         let registrations = std::iter::once(handler)
             .chain(middlewares)
             .filter_map(written)
             .collect();
         let mut functions = Vec::new();
         let mut form = params::Form::default();
+        let mut examples = Examples::new(self.example_steps);
+        let steps = examples.steps.left();
         let funcs: Vec<Func<'a>> = std::iter::once(handler)
             .chain(middlewares)
             .flat_map(Item::funcs)
@@ -308,9 +322,19 @@ impl<'a> Walk<'_, 'a> {
         for func in funcs {
             chain_files.insert(func.file);
             functions.push(span(func.file, with_factory(func.node)));
-            params::collect(self.interp, func, &mut read, &mut form, &mut self.scan);
+            params::collect(
+                self.interp,
+                func,
+                &mut read,
+                &mut form,
+                &mut examples,
+                &mut self.scan,
+            );
         }
         let items: Vec<&Item<'a>> = std::iter::once(handler).chain(middlewares).collect();
+        params::validators(self.interp, &items, &mut examples);
+        examples.closed |= self.cut || middlewares.len() >= MAX_MIDDLEWARES;
+        self.example_steps -= examples.settle(self.interp, &items, self.example_steps);
         params::uploads(method, &items, form, self.interp.files, &mut read);
 
         let mut all: Vec<Param> = path_params(path)
@@ -332,12 +356,21 @@ impl<'a> Walk<'_, 'a> {
             read.into_iter()
                 .filter(|p| p.location != ParamLocation::Path),
         );
+        let steps = steps - examples.steps.left();
+        self.example_steps = self.example_steps.saturating_sub(steps);
+        if !examples.is_empty() {
+            let files = self.interp.files;
+            let secrets = self.secrets.get_or_insert_with(|| secret_values(files));
+            for param in &mut all {
+                param.examples = examples.best(param.location, &param.name, secrets);
+            }
+        }
 
         // Where the function the handler is named after is written. Wrappers come first.
         let funcs = handler.funcs();
         let around = handler
             .source
-            .map_or(0, |(file, node)| self.interp.wrappers_around(file, node));
+            .map_or(0, |(file, node, _)| self.interp.wrappers_around(file, node));
         let location = funcs
             .get(around.min(funcs.len().saturating_sub(1)))
             .map(|func| {

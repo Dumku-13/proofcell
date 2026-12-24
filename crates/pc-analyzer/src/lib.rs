@@ -4,17 +4,23 @@
 mod aliases;
 mod analysis;
 mod bindings;
+mod chain;
 mod config;
 mod deps;
+mod examples;
 mod graph;
+mod guards;
 mod hosts;
 mod interp;
 pub mod npm;
 mod outline;
 mod params;
 mod routes;
+mod secrets;
 mod select;
 
+#[cfg(test)]
+mod examples_tests;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]

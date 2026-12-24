@@ -250,6 +250,28 @@ pub(crate) fn build(
             b.edge(&from, &to, "imports");
             b.mark(&to, whole);
         }
+        for read in &facts.reads {
+            if selection.placeholders.contains(read) {
+                b.edge(&from, &file_id(read), "reads");
+            } else if selection.missing.contains(read) {
+                let note = format!(
+                    "read by {path} but not found in the project. If a build makes it, build the \
+                     project first, or name it under \"placeholders\" in proofcell.json to have a \
+                     stand-in made: {}",
+                    crate::PLACEHOLDER
+                );
+                let to = b.node(
+                    NodeKind::File,
+                    "file",
+                    read,
+                    NodeStatus::Missing,
+                    None,
+                    Some(note),
+                );
+                b.edge(&from, &to, "reads");
+                b.mark(&to, whole || usage.reads.contains(read));
+            }
+        }
         for name in &facts.packages {
             let missing = selection.undeclared.contains(name);
             let refused = selection.refused.get(name);

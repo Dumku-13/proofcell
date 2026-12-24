@@ -134,6 +134,38 @@ pub fn load_config(root: &Path) -> Result<ProjectConfig> {
     Ok(config)
 }
 
+/// The file as a clean path, if one that is missing may be made up under that name.
+pub(crate) fn placeholder(root: &Path, path: &str) -> Result<String> {
+    // As written: `a/../b` and the like have no place in a list of files.
+    let plain = !path.contains(['\\', '*', '?', ':']) && !path.contains(char::is_control);
+    let Some(file) = clean_relative(path).filter(|c| plain && c == path) else {
+        bail!("{path:?} is not a plain path of one file, relative to the project");
+    };
+    if file
+        .split('/')
+        .any(|p| p.eq_ignore_ascii_case("node_modules"))
+    {
+        bail!("{path:?} is inside node_modules, which only the install fills");
+    }
+    if crate::select::is_secret(&file) {
+        bail!("{path:?} looks like a secret file, and those never get into a sandbox");
+    }
+    if file == "package.json" || file == CONFIG_FILE || crate::npm::LOCKFILES.contains(&&*file) {
+        bail!("{path:?} describes the project and cannot be made up");
+    }
+    if root.join(&file).is_dir() {
+        bail!("{path:?} is a folder in the project; name the file");
+    }
+    if let Some(parent) = Path::new(&file)
+        .ancestors()
+        .skip(1)
+        .find(|a| root.join(a).is_file())
+    {
+        bail!("{path:?} cannot be created: {} is a file", parent.display());
+    }
+    Ok(file)
+}
+
 /// The listed files as clean paths, or what is wrong with one of them.
 fn placeholders(root: &Path, listed: &[String]) -> Result<Vec<String>> {
     if listed.len() > MAX_PLACEHOLDERS {
@@ -144,34 +176,7 @@ fn placeholders(root: &Path, listed: &[String]) -> Result<Vec<String>> {
     }
     let mut clean: Vec<String> = Vec::new();
     for path in listed {
-        // As written: `a/../b` and the like have no place in a list of files.
-        let plain = !path.contains(['\\', '*', '?', ':']) && !path.contains(char::is_control);
-        let Some(file) = clean_relative(path).filter(|c| plain && c == path) else {
-            bail!("{path:?} is not a plain path of one file, relative to the project");
-        };
-        if file
-            .split('/')
-            .any(|p| p.eq_ignore_ascii_case("node_modules"))
-        {
-            bail!("{path:?} is inside node_modules, which only the install fills");
-        }
-        if crate::select::is_secret(&file) {
-            bail!("{path:?} looks like a secret file, and those never get into a sandbox");
-        }
-        if file == "package.json" || file == CONFIG_FILE || crate::npm::LOCKFILES.contains(&&*file)
-        {
-            bail!("{path:?} describes the project and cannot be made up");
-        }
-        if root.join(&file).is_dir() {
-            bail!("{path:?} is a folder in the project; name the file");
-        }
-        if let Some(parent) = Path::new(&file)
-            .ancestors()
-            .skip(1)
-            .find(|a| root.join(a).is_file())
-        {
-            bail!("{path:?} cannot be created: {} is a file", parent.display());
-        }
+        let file = placeholder(root, path)?;
         if !clean.contains(&file) {
             clean.push(file);
         }
