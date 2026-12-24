@@ -4,7 +4,7 @@
 
 use crate::analysis::Analysis;
 use crate::bindings::{Bindings, Bound, Pick, bindings, loaded, member_pick, required};
-use crate::deps::{FileAccess, file_access, is_specifier};
+use crate::deps::{FileAccess, file_access, is_specifier, read_file};
 use crate::interp::{field, named};
 use crate::outline::{Outline, Provider, outline};
 use crate::routes::{Route, Span};
@@ -34,6 +34,8 @@ pub(crate) struct Usage {
     pub strings: BTreeSet<String>,
     /// Those that may name a file the endpoint reads: not what only loading runs.
     pub names: BTreeSet<String>,
+    /// Files that code which is used reads, not what only loading runs.
+    pub reads: BTreeSet<String>,
     /// Why this could not be told apart, so that everything counts as used.
     pub unknown: Option<&'static str>,
     /// Code that is used reads files by names only known when it runs.
@@ -410,6 +412,9 @@ impl Walker<'_> {
                         Some(FileAccess::View) => self.usage.renders = true,
                         Some(FileAccess::BuiltPath) => self.usage.builds_paths = true,
                         None => {}
+                    }
+                    if !self.loading {
+                        self.usage.reads.extend(read_file(source, node));
                     }
                     self.load(file, source, node, registration);
                 }

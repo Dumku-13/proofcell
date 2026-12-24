@@ -31,6 +31,9 @@ pub(crate) struct Facts {
     pub builds_paths: bool,
     /// Renders a view.
     pub renders: bool,
+    /// Files it reads, and files it writes, by a name the code says.
+    pub reads: BTreeSet<String>,
+    pub writes: BTreeSet<String>,
 }
 
 pub(crate) fn facts(root: &Path, file: &SourceFile, aliases: &Aliases) -> Facts {
@@ -99,6 +102,8 @@ pub(crate) fn facts(root: &Path, file: &SourceFile, aliases: &Aliases) -> Facts 
                     Some(FileAccess::BuiltPath) => facts.builds_paths = true,
                     None => {}
                 }
+                facts.reads.extend(read_file(file, node));
+                facts.writes.extend(named_file(file, node, &WRITES));
                 let is_require = callee.kind() == "import" || file.text(callee) == "require";
                 if !is_require {
                     continue;
@@ -192,28 +197,91 @@ pub(crate) fn file_access(file: &SourceFile, call: Node<'_>) -> Option<FileAcces
     built.then_some(FileAccess::BuiltPath)
 }
 
+/// Calls that need the file named first to be there. Not those that ask whether it is.
+const NEEDS: [&str; 6] = [
+    "readFile",
+    "readFileSync",
+    "createReadStream",
+    "sendFile",
+    "sendfile",
+    "download",
+];
+const WRITES: [&str; 5] = [
+    "writeFile",
+    "writeFileSync",
+    "createWriteStream",
+    "appendFile",
+    "appendFileSync",
+];
+
+/// The file a call reads, from the project's folder, if the code says which.
+pub(crate) fn read_file(file: &SourceFile, call: Node<'_>) -> Option<String> {
+    named_file(file, call, &NEEDS)
+}
+
+fn named_file(file: &SourceFile, call: Node<'_>, methods: &[&str]) -> Option<String> {
+    let callee = field(call, "function")?;
+    let method = file.text(field(callee, "property").unwrap_or(callee));
+    if !methods.contains(&method) {
+        return None;
+    }
+    let first = named(field(call, "arguments")?).first().copied()?;
+    let path = fixed_path(file, first)?;
+    let inside = path.strip_prefix(PROJECT);
+    // Express refuses a relative path here, unless `root` says from where.
+    if method == "sendFile" && inside.is_none() {
+        return None;
+    }
+    let path = match inside {
+        Some(rest) => rest.strip_prefix('/')?,
+        None => &path,
+    };
+    crate::config::clean_relative(path)
+}
+
+/// Stands for the project's folder in a fixed path. The app runs there.
+const PROJECT: &str = "/<project>";
+
 /// Whether what it says can be read off the code.
 fn is_fixed(file: &SourceFile, node: Node<'_>) -> bool {
+    fixed_path(file, node).is_some()
+}
+
+/// The path an expression stands for, if it can be read off the code.
+fn fixed_path(file: &SourceFile, node: Node<'_>) -> Option<String> {
     let node = unwrap_expr(node);
     match node.kind() {
-        "string" => true,
-        "template_string" => !named(node)
-            .iter()
-            .any(|c| c.kind() == "template_substitution"),
-        "identifier" => matches!(file.text(node), "__dirname" | "__filename"),
-        "binary_expression" => ["left", "right"]
-            .iter()
-            .all(|side| field(node, side).is_some_and(|n| is_fixed(file, n))),
-        "call_expression" => {
-            let callee = field(node, "function").map(|f| file.text(f));
-            let joins = matches!(
-                callee,
-                Some("path.join" | "path.resolve" | "path.posix.join" | "join" | "process.cwd")
-            );
-            let arguments = field(node, "arguments").map(named).unwrap_or_default();
-            joins && arguments.iter().all(|a| is_fixed(file, *a))
+        "string" | "template_string" => pc_js::string_value(file, node),
+        "identifier" => match file.text(node) {
+            "__filename" => Some(format!("{PROJECT}/{}", file.path)),
+            "__dirname" => Some(match file.path.rsplit_once('/') {
+                Some((folder, _)) => format!("{PROJECT}/{folder}"),
+                None => PROJECT.to_owned(),
+            }),
+            _ => None,
+        },
+        "binary_expression" => {
+            let side = |side| fixed_path(file, field(node, side)?);
+            Some(side("left")? + &side("right")?)
         }
-        _ => false,
+        "call_expression" => {
+            let callee = file.text(field(node, "function")?);
+            let parts = named(field(node, "arguments")?);
+            let parts: Option<Vec<String>> = parts.iter().map(|p| fixed_path(file, *p)).collect();
+            match callee {
+                "process.cwd" => Some(PROJECT.to_owned()),
+                "path.join" | "path.posix.join" | "join" => Some(parts?.join("/")),
+                "path.resolve" => {
+                    let from = |path: String, part: String| match part.starts_with('/') {
+                        true => part,
+                        false => path + "/" + &part,
+                    };
+                    Some(parts?.into_iter().fold(PROJECT.to_owned(), from))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

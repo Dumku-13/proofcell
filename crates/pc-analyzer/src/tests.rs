@@ -1384,6 +1384,69 @@ fn a_listed_file_is_copied_if_it_is_there_and_made_up_if_not() {
 }
 
 #[test]
+fn a_file_that_is_read_and_not_there_is_shown_as_missing() {
+    let server = "const app = require('express')(); const fs = require('fs'); const path = require('path');
+         app.get('/x', (req, res) => {
+           fs.readFile('dist/i18n/en.json', 'utf8', (e, t) => res.send(t));
+           res.sendFile(path.resolve('dist/index.html')); });
+         app.get('/y', (req, res) => {
+           fs.readFileSync('./there.txt'); fs.writeFileSync('made.txt', '1'); fs.readFileSync('made.txt');
+           fs.readFileSync(path.join(__dirname, 'gone', 'y.txt')); fs.readFileSync(process.cwd() + '/gone/z.txt');
+           fs.readFileSync('/etc/hostname'); fs.readFileSync('../outside.txt'); fs.readFileSync('.env');
+           fs.readFileSync('server.key'); fs.readFileSync('node_modules/a/b.js'); fs.readFileSync(req.query.f);
+           fs.existsSync('asked.txt'); res.sendFile('bare.txt'); res.sendFile('at.txt', { root: 'public' }); });
+         const other = require('./lib/other');
+         app.get('/z', (req, res) => res.send(other.g())); app.listen(3000);";
+    let other = "exports.f = () => require('fs').readFileSync(`${__dirname}/../never.txt`);
+         exports.g = () => require('fs').readFileSync(__dirname + '/../late.txt');";
+    let files = [
+        ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
+        ("server.js", server),
+        ("there.txt", "1"),
+        ("lib/other.js", other),
+    ];
+    let dir = project(&files);
+    let endpoints = list_endpoints(dir.path()).unwrap();
+    // What is missing, and whether it is certain that the endpoint reads it.
+    let missing = |id: &str| -> Vec<(String, bool)> {
+        let graph = trace(dir.path(), get(&endpoints, id)).unwrap();
+        let nodes = graph.nodes.into_iter();
+        let missing = nodes.filter(|n| n.status == NodeStatus::Missing);
+        let mut found: Vec<_> = missing
+            .map(|n| {
+                (
+                    n.label,
+                    n.used_by_endpoint == Some(true) && !n.use_uncertain,
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let all = |of_x: bool| {
+        [
+            ("dist/i18n/en.json", of_x),
+            ("dist/index.html", of_x),
+            ("gone/y.txt", !of_x),
+            ("gone/z.txt", !of_x),
+            ("late.txt", false),
+        ]
+        .map(|(path, used)| (path.to_owned(), used))
+    };
+    assert_eq!(missing("GET /x"), all(true));
+    assert_eq!(missing("GET /y"), all(false));
+
+    let settings = r#"{"placeholders":["dist/i18n/en.json"]}"#;
+    std::fs::write(dir.path().join("proofcell.json"), settings).unwrap();
+    let graph = trace(dir.path(), get(&endpoints, "GET /x")).unwrap();
+    let id = "file:dist/i18n/en.json";
+    let node = graph.nodes.iter().find(|n| n.id == id).unwrap();
+    assert_eq!(node.status, NodeStatus::Mocked);
+    let reads = |e: &&pc_core::GraphEdge| e.from == "file:server.js" && e.to == id;
+    assert_eq!(graph.edges.iter().filter(reads).count(), 1);
+}
+
+#[test]
 fn built_files_the_code_names_are_copied() {
     let server = "const path = require('path'); const express = require('express'); const app = express();
          app.use(express.static(path.resolve('web/dist/app')));

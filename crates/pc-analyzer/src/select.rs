@@ -52,6 +52,8 @@ pub(crate) struct Selection {
     pub stubbed: BTreeSet<String>,
     /// Asked for in `proofcell.json` and not in the project: created empty.
     pub placeholders: Vec<String>,
+    /// Read by the code under a fixed name, and neither in the project nor written by it.
+    pub missing: BTreeSet<String>,
     pub total_files: usize,
     /// Packages to install.
     pub packages: BTreeSet<String>,
@@ -294,6 +296,16 @@ impl Selection {
                 placeholders.push(path.clone());
             }
         }
+        let facts = || sources.iter().filter_map(facts_of);
+        let written: BTreeSet<&String> = facts().flat_map(|f| &f.writes).collect();
+        let missing = facts()
+            .flat_map(|f| &f.reads)
+            .filter(|p| !known.contains(p.as_str()) && !written.contains(p))
+            .filter(|p| !placeholders.contains(p) && !root.join(p).exists())
+            // Secrets and what describes the project are neither named nor made up.
+            .filter(|p| crate::config::placeholder(root, p).is_ok())
+            .cloned()
+            .collect();
         let looked_at: Vec<&String> = assets.iter().collect();
         let holds = pc_js::on_threads(&looked_at, |path| keys.holds(root, path));
         let keys_found: Vec<String> = looked_at
@@ -334,6 +346,7 @@ impl Selection {
             assets,
             stubbed,
             placeholders,
+            missing,
             total_files: files.len(),
             packages,
             undeclared,
