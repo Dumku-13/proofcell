@@ -20,12 +20,18 @@ use std::collections::BTreeMap;
 
 type App = fn(&HttpRequest) -> (u16, Value);
 
+/// Stands for a status when the app sends nothing back.
+const NO_REPLY: u16 = 0;
+
 struct FakeApp(App);
 
 #[async_trait]
 impl Target for FakeApp {
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TargetError> {
         let (status, body) = (self.0)(request);
+        if status == NO_REPLY {
+            return Err(TargetError::Timeout);
+        }
         let mut headers = BTreeMap::from([("content-type".into(), "application/json".into())]);
         if let Some(to) = body["location"].as_str() {
             headers.insert("location".into(), to.into());
@@ -253,6 +259,35 @@ async fn an_endpoint_that_always_fails_passes_nothing_and_blames_no_input() {
         .map(|f| (f.rule_id.as_str(), f.param.as_deref()))
         .collect();
     assert_eq!(found, [("validation.stack-trace", None)]);
+}
+
+/// An app that answers its signed-in user, and gives everyone else `STATUS`.
+fn signed_in_only<const STATUS: u16>(request: &HttpRequest) -> (u16, Value) {
+    match request.headers.contains_key("authorization") {
+        true => (200, json!({ "name": "ann" })),
+        false => (STATUS, json!({ "message": "Try again later" })),
+    }
+}
+
+async fn anonymous_request_against(app: App) {
+    let endpoints = [endpoint("GET", "/me", "server.js", &[], &[])];
+    let user = json!({ "role": "user", "headers": { "Authorization": "Bearer ann" } });
+    let run = run(app, &endpoints, json!({ "identities": [user] })).await;
+    assert_eq!(run.check("baseline").outcome, CheckOutcome::Passed);
+    let anonymous = run.check("access.probe");
+    assert_eq!(anonymous.outcome, CheckOutcome::Inconclusive);
+    let note = anonymous.note.as_deref().unwrap();
+    assert!(note.contains("a rate limit or no reply"), "{note}");
+}
+
+#[tokio::test]
+async fn a_rate_limited_anonymous_request_passes_nothing() {
+    anonymous_request_against(signed_in_only::<429>).await;
+}
+
+#[tokio::test]
+async fn an_unanswered_anonymous_request_passes_nothing() {
+    anonymous_request_against(signed_in_only::<NO_REPLY>).await;
 }
 
 #[tokio::test]
