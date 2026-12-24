@@ -169,6 +169,12 @@ test("pointing at a box of a large map fades the lines that are not its own", as
   // By keyboard the same.
   await node(page, "folder:lib").focus();
   await expect.poll(faded).toBeGreaterThan(0);
+  // Opening the folder takes the box away: nothing stays faded on its account.
+  await node(page, "folder:lib").click();
+  await expect(node(page, "folder:lib")).toHaveCount(0);
+  // Another box may have moved under the pointer; step off it.
+  await page.mouse.move(2, 2);
+  await expect.poll(faded).toBe(0);
 });
 
 test("run-time folders by the dozen are a few boxes, with the two top levels in view", async ({ page }) => {

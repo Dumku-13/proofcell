@@ -235,7 +235,8 @@ function DependencyMap({
   // Pointed at wins over focused, and either over the selected box.
   const [pointed, setPointed] = useState<Traced | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
-  const at = pointed ?? (focused ? { node: focused } : selected ? { node: selected } : null);
+  // A folder that was opened takes its box away without saying so: what has no line left to follow is passed over.
+  const at = [pointed, focused ? { node: focused } : null, selected ? { node: selected } : null].find((c) => c && trace(edges, c).near.size) ?? null;
   const { lit, near } = trace(edges, at);
   // On a phone the drawing is unreadable; the table below says the same.
   const wide = useMediaQuery("(min-width: 700px)");
