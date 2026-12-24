@@ -29,6 +29,8 @@ pub(crate) const INSTANCE_LABEL: &str = "proofcell.instance";
 pub(crate) const LAYER_LABEL: &str = "proofcell.layer";
 /// Which installed packages an image holds, or is built on.
 pub(crate) const DEPS_LABEL: &str = "proofcell.deps";
+/// On every step built by a version that removes its steps itself. Only such steps are removed.
+pub(crate) const SWEEP_LABEL: &str = "proofcell.sweep";
 pub(crate) const NODE_IMAGE: &str = "node:24-slim";
 
 pub(crate) fn connect() -> Result<Docker> {

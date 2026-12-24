@@ -5,9 +5,12 @@
 //! named after its content. The app image is built on it. So the install is done once for
 //! the same packages, also after the project is deleted or synced, or for another project.
 
-use crate::docker::{DEPS_LABEL, INSTANCE_LABEL, LABEL, LAYER_LABEL, NODE_IMAGE, PROJECT_LABEL};
+use crate::docker::{
+    DEPS_LABEL, INSTANCE_LABEL, LABEL, LAYER_LABEL, NODE_IMAGE, PROJECT_LABEL, SWEEP_LABEL,
+};
 use anyhow::{Context, Result, bail, ensure};
 use bollard::Docker;
+use bollard::errors::Error as DockerError;
 use bollard::query_parameters::{
     BuildImageOptionsBuilder, InspectImageOptions, ListImagesOptionsBuilder,
     RemoveImageOptionsBuilder, TagImageOptionsBuilder,
@@ -423,11 +426,12 @@ fn archive(entries: &BTreeMap<String, Vec<u8>>, dockerfile: &str) -> Result<Vec<
 }
 
 /// How every image of ours starts. The tag `node:24-slim` moves, so the image behind it is
-/// written down: what was built on an older one is not taken for this.
+/// written down: what was built on an older one is not taken for this. `SWEEP_LABEL` is in
+/// this first step, so that no build uses a step without it from Docker's cache.
 fn from_node(base_id: &str) -> [String; 2] {
     [
         format!("FROM {NODE_IMAGE}"),
-        format!("LABEL {LABEL}=1 proofcell.base={base_id}"),
+        format!("LABEL {LABEL}=1 {SWEEP_LABEL}=1 proofcell.base={base_id}"),
     ]
 }
 
@@ -735,9 +739,200 @@ fn out_of_date(lockfile: &str, stale: &[String]) -> String {
 /// How soon a build notices the kill switch.
 const KILL_POLL: Duration = Duration::from_millis(200);
 
-/// Held shared by every build, and alone to clear the cache: removing an image also removes
-/// steps under it, which a build that is running may be about to build on.
+/// Held shared by every build, and alone to remove build steps, which a build that is running
+/// may be about to build on. This covers one process: a second server on the same Docker can
+/// remove a step that a build of this one is about to use. That build then fails, and works
+/// when it is run again.
 static BUILDS: RwLock<()> = RwLock::const_new(());
+
+/// Build steps that nothing is meant to use any more: those under a removed image, and those
+/// of a build that failed or was stopped. Each is the last of its chain. They wait here until
+/// no build is running, because Docker does not check whether a build is about to use one.
+static LEFT_OVER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// How often, and how far apart, removing what is left over is tried: Docker takes a moment
+/// to stop the step of a cancelled build.
+const SWEEPS: usize = 60;
+const SWEEP_PAUSE: Duration = Duration::from_millis(500);
+
+fn left_over() -> std::sync::MutexGuard<'static, Vec<String>> {
+    LEFT_OVER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What became of the steps that are left over.
+#[derive(PartialEq)]
+pub(crate) enum Swept {
+    Clean,
+    /// A build is running, which sweeps when it ends.
+    Busy,
+    /// Something still uses one.
+    InUse,
+}
+
+/// The step an image or step was built on, if Docker still has it.
+async fn under(docker: &Docker, image: &str) -> Result<Option<String>, DockerError> {
+    // The image itself comes first.
+    let history = docker.image_history(image).await?;
+    let step = history.into_iter().nth(1).map(|step| step.id);
+    Ok(step.filter(|id| id != "<missing>"))
+}
+
+fn is_gone(error: &DockerError) -> bool {
+    matches!(
+        error,
+        DockerError::DockerResponseServerError {
+            status_code: 404,
+            ..
+        }
+    )
+}
+
+/// Removes an image and leaves the steps under it to `sweep`. Docker's own pruning is not
+/// used: it removes steps that another image shares, and then none at all for that image,
+/// whose chain has a gap.
+async fn discard(docker: &Docker, image: &str) -> Result<(), DockerError> {
+    let step = under(docker, image).await?;
+    let options = RemoveImageOptionsBuilder::default()
+        .force(true)
+        .noprune(true)
+        .build();
+    // Noted first: the caller may be stopped while Docker removes the image.
+    left_over().extend(step.clone());
+    let removed = docker.remove_image(image, Some(options), None).await;
+    if removed.is_err() {
+        left_over().retain(|s| Some(s) != step.as_ref());
+    }
+    removed.map(|_| ())
+}
+
+/// Removes what is left over, step by step, unless a build is running.
+pub(crate) async fn sweep(docker: &Docker) -> Swept {
+    let mut in_use = HashSet::new();
+    loop {
+        // Before the lock: what is added after this look finds the lock free.
+        let next = left_over().iter().find(|s| !in_use.contains(*s)).cloned();
+        let Some(step) = next else {
+            break;
+        };
+        let Ok(_alone) = BUILDS.try_write() else {
+            return Swept::Busy;
+        };
+        match remove_step(docker, &step).await {
+            Ok(()) => left_over().retain(|s| *s != step),
+            Err(error) => {
+                tracing::debug!("remove build step {step}: {error}");
+                in_use.insert(step);
+            }
+        }
+    }
+    if in_use.is_empty() {
+        Swept::Clean
+    } else {
+        Swept::InUse
+    }
+}
+
+/// Removes a step of ours that has no name, and notes the one under it. Anything else is
+/// where a chain ends, also a step without `SWEEP_LABEL`: those of earlier versions are the
+/// user's to remove.
+async fn remove_step(docker: &Docker, step: &str) -> Result<(), DockerError> {
+    let removed = async {
+        let found = docker
+            .inspect_image(step, None::<InspectImageOptions>)
+            .await?;
+        let named = found.repo_tags.is_some_and(|tags| !tags.is_empty());
+        let labels = found.config.and_then(|c| c.labels).unwrap_or_default();
+        if named || !labels.contains_key(SWEEP_LABEL) {
+            return Ok(());
+        }
+        let next = under(docker, step).await?;
+        let options = RemoveImageOptionsBuilder::default().noprune(true).build();
+        // Not forced: Docker refuses while a container uses it.
+        left_over().extend(next.clone());
+        let removed = docker.remove_image(step, Some(options), None).await;
+        if removed.is_err() {
+            left_over().retain(|s| Some(s) != next.as_ref());
+        }
+        removed.map(|_| ())
+    };
+    match removed.await {
+        Err(error) if is_gone(&error) => Ok(()),
+        // Without the containerd image store, Docker keeps what another image is built on.
+        // It goes with that image.
+        Err(DockerError::DockerResponseServerError {
+            status_code: 409,
+            message,
+        }) if message.contains("dependent child images") => Ok(()),
+        result => result,
+    }
+}
+
+/// Sweeps in the background, until nothing is left or another build takes over.
+pub(crate) fn sweep_later(docker: &Docker) {
+    if left_over().is_empty() {
+        return;
+    }
+    // Without a runtime the program is ending.
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let docker = docker.clone();
+    runtime.spawn(async move {
+        for _ in 0..SWEEPS {
+            if sweep(&docker).await != Swept::InUse {
+                return;
+            }
+            tokio::time::sleep(SWEEP_PAUSE).await;
+        }
+        tracing::warn!("build steps are still in use; the next build tries again");
+    });
+}
+
+/// Sweeps when a build is over, however it ends: also when its future is dropped.
+struct SweepAfter<'a>(&'a Docker);
+
+impl Drop for SweepAfter<'_> {
+    fn drop(&mut self) {
+        sweep_later(self.0);
+    }
+}
+
+/// The last step a build made itself. Left over unless the build is `finished`.
+#[derive(Default)]
+struct Made {
+    last: Option<String>,
+    cached: bool,
+    finished: bool,
+}
+
+impl Made {
+    /// Reads a line of Docker's output: ` ---> 0c071e8a95b5` ends a step, after
+    /// ` ---> Using cache` if an earlier build had made it.
+    fn read(&mut self, line: &str) {
+        if line.starts_with("Step ") {
+            self.cached = false;
+        }
+        let Some(result) = line.trim().strip_prefix("---> ") else {
+            return;
+        };
+        if result == "Using cache" {
+            self.cached = true;
+        } else if !self.cached
+            && result.len() >= 12
+            && result.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            self.last = Some(result.to_owned());
+        }
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        if !self.finished {
+            left_over().extend(self.last.take());
+        }
+    }
+}
 
 /// One install of the same packages at a time, so that they are installed once and the
 /// name does not move from one image to another while an app is built on it.
@@ -775,6 +970,8 @@ pub(crate) async fn build(
 ) -> Result<()> {
     let tag = context.app.tag.clone();
     let installs = context.deps.is_some();
+    // Before the lock, so that it is dropped after it.
+    let _sweep = SweepAfter(docker);
     let building = unless_killed(BUILDS.read(), guard).await?;
     if let Some(image) = context.deps {
         let deps = image.tag.clone();
@@ -848,6 +1045,7 @@ async fn used(docker: &Docker, tag: &str) -> Result<()> {
 
 /// Removes the installed packages that no app image is built on and that were not used
 /// lately. One that an app image needs stays: taking its name away would free nothing.
+/// The steps under them are left to `sweep`.
 /// `only` narrows what is looked at.
 async fn evict(docker: &Docker, cache: Cache, only: &[String]) -> Result<usize> {
     let labelled = |layer: &str| {
@@ -885,7 +1083,6 @@ async fn evict(docker: &Docker, cache: Cache, only: &[String]) -> Result<usize> 
     unused.sort();
     unused.reverse();
     let base = unpacked_size(docker, NODE_IMAGE).await.unwrap_or_default();
-    let force = RemoveImageOptionsBuilder::default().force(true).build();
     let (mut kept, mut total, mut removed) = (0, 0, 0);
     for (_, _, id) in unused {
         let size = unpacked_size(docker, &id).await.unwrap_or(base) - base;
@@ -895,8 +1092,8 @@ async fn evict(docker: &Docker, cache: Cache, only: &[String]) -> Result<usize> 
             continue;
         }
         // One that Docker will not remove does not keep the others.
-        match docker.remove_image(&id, Some(force.clone()), None).await {
-            Ok(_) => removed += 1,
+        match discard(docker, &id).await {
+            Ok(()) => removed += 1,
             Err(error) => tracing::warn!("remove installed packages {id}: {error}"),
         }
     }
@@ -904,6 +1101,7 @@ async fn evict(docker: &Docker, cache: Cache, only: &[String]) -> Result<usize> 
 }
 
 /// Removes a project's images, newest last, leaving `keep` of them including `current`.
+/// The steps under them are left to `sweep`.
 pub(crate) async fn remove(
     docker: &Docker,
     owner: ImageOwner<'_>,
@@ -925,18 +1123,12 @@ pub(crate) async fn remove(
         .context("list the project's images")?;
     let is_current = |tags: &[String]| current.is_some_and(|c| tags.iter().any(|t| t == c));
     images.sort_by_key(|i| (!is_current(&i.repo_tags), std::cmp::Reverse(i.created)));
-    let force = RemoveImageOptionsBuilder::default().force(true).build();
     let (mut removed, mut failed) = (0, None);
     for image in images.into_iter().skip(keep) {
-        match docker
-            .remove_image(&image.id, Some(force.clone()), None)
-            .await
-        {
-            Ok(_) => removed += 1,
-            // Gone along with an image that was built on it.
-            Err(bollard::errors::Error::DockerResponseServerError {
-                status_code: 404, ..
-            }) => {}
+        match discard(docker, &image.id).await {
+            Ok(()) => removed += 1,
+            // Gone in the meantime.
+            Err(error) if is_gone(&error) => {}
             Err(error) => failed = Some(error),
         }
     }
@@ -959,9 +1151,7 @@ async fn check_size(docker: &Docker, tag: &str, limit: i64) -> Result<()> {
         .await
         .context("measure the image; did the build produce it?")?;
     if size > limit {
-        let force = RemoveImageOptionsBuilder::default().force(true).build();
-        docker
-            .remove_image(tag, Some(force), None)
+        discard(docker, tag)
             .await
             .context("remove the oversized image")?;
         bail!(
@@ -1001,6 +1191,7 @@ async fn build_within(
     let body = bollard::body_full(Bytes::from(image.tar));
     let mut stream = docker.build_image(options, None, Some(body));
     let mut recent: Vec<String> = Vec::new();
+    let mut made = Made::default();
     let mut kill = tokio::time::interval(KILL_POLL);
     loop {
         let step = tokio::select! {
@@ -1021,6 +1212,7 @@ async fn build_within(
             bail!("image build failed: {error}\n{}", recent.join("\n"));
         }
         for line in step.stream.iter().flat_map(|s| s.lines()) {
+            made.read(line);
             if !line.trim().is_empty() {
                 sink.log("build", line);
                 recent.push(line.to_owned());
@@ -1031,6 +1223,7 @@ async fn build_within(
         }
     }
     check_size(docker, &image.tag, limits.image).await?;
+    made.finished = true;
     Ok(true)
 }
 
@@ -1369,8 +1562,9 @@ mod tests {
 
     /// A build of one step, labelled so that the test can find what it leaves.
     fn one_step(mark: &str, run: &str) -> Image {
-        let dockerfile =
-            format!("FROM {NODE_IMAGE}\nLABEL {LABEL}=1\nLABEL proofcell-test={mark}\nRUN {run}\n");
+        let dockerfile = format!(
+            "FROM {NODE_IMAGE}\nLABEL {LABEL}=1 {SWEEP_LABEL}=1\nLABEL proofcell-test={mark}\nRUN {run}\n"
+        );
         let mut tar = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_gnu();
         header.set_size(dockerfile.len() as u64);
@@ -1639,6 +1833,9 @@ mod tests {
         }
         let other_survived = exists(&docker, &other).await;
         remove(&docker, owner("other"), 0, None).await.unwrap();
+        while sweep(&docker).await != Swept::Clean {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
 
         assert_eq!(kept, [false, false, true, true, true, true, true]);
         assert_eq!((removed, left), (KEEP_IMAGES, 0));
@@ -1646,10 +1843,205 @@ mod tests {
         assert!(!exists(&docker, &other).await);
     }
 
+    /// Every image and step of a test, by the mark its first step carries.
+    async fn all_marked(docker: &Docker, mark: &str) -> Vec<String> {
+        let labels = vec![format!("proofcell-test={mark}")];
+        let filters = HashMap::from([("label".to_owned(), labels)]);
+        let options = ListImagesOptionsBuilder::default()
+            .all(true)
+            .filters(&filters)
+            .build();
+        let images = docker.list_images(Some(options)).await.unwrap();
+        images.into_iter().map(|i| i.id).collect()
+    }
+
+    /// Waits until nothing of a test is left. Other tests build at the same time, and what
+    /// is left over goes when none does.
+    async fn nothing_left(docker: &Docker, mark: &str) {
+        let mut tries = 0;
+        loop {
+            // Listing is slow where many images are, so only once it can be true.
+            let left = match sweep(docker).await {
+                Swept::Clean => all_marked(docker, mark).await,
+                // Not this test's doing, so it does not count.
+                Swept::Busy => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+                Swept::InUse => vec!["still in use".to_owned()],
+            };
+            if left.is_empty() {
+                return;
+            }
+            tries += 1;
+            if tries > 60 {
+                forget_layers(docker, mark).await;
+                panic!("left behind: {left:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// An app image as the product makes it, marked in its first step.
+    fn marked_app(mark: &str, owner: ImageOwner<'_>, content: &str, more: &str) -> Context_ {
+        let [from, label] = from_node(BASE);
+        let mark_step = format!("LABEL proofcell-test={mark}");
+        let mut dockerfile = app_steps(vec![from, label, mark_step], owner);
+        dockerfile.push_str(more);
+        let files = BTreeMap::from([
+            ("app/server.js".to_owned(), content.as_bytes().to_vec()),
+            ("pc/preload.cjs".to_owned(), mark.as_bytes().to_vec()),
+        ]);
+        let tar = archive(&files, &dockerfile).unwrap();
+        Context_ {
+            app: Image {
+                tag: format!("proofcell-test-app:{}", hash(&tar)),
+                tar,
+            },
+            deps: None,
+            typescript: false,
+            stand_ins: Vec::new(),
+            scripted: Vec::new(),
+            placeholders: Vec::new(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn removed_images_leave_no_steps_behind() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let guard = guard();
+        let owner = |project| ImageOwner {
+            instance: &mark,
+            project,
+        };
+        // The same app in two projects: they share every step but the last.
+        for (project, content) in [("a", "// 1"), ("b", "// 1"), ("a", "// 2")] {
+            let context = marked_app(&mark, owner(project), content, "");
+            build(&docker, context, owner(project), &guard, &pc_core::NullSink)
+                .await
+                .unwrap();
+        }
+        let removed = remove(&docker, owner("a"), 0, None).await.unwrap();
+        sweep(&docker).await;
+        let kept = marked_app(&mark, owner("b"), "// 1", "").app.tag;
+        let kept_whole = unpacked_size(&docker, &kept).await.is_ok();
+        let rest = remove(&docker, owner("b"), 0, None).await.unwrap();
+        nothing_left(&docker, &mark).await;
+        assert_eq!((removed, rest), (2, 1));
+        assert!(kept_whole, "the other project's image was damaged");
+    }
+
+    /// Steps made before `SWEEP_LABEL` existed wait for the user's decision.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn steps_of_earlier_versions_are_never_removed() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let made = async |name: &str, end: &str| {
+            let dockerfile = format!(
+                "FROM {NODE_IMAGE}\nLABEL {LABEL}=1 proofcell-test={mark}\nUSER node\n{end}\n"
+            );
+            let image = Image {
+                tar: archive(&BTreeMap::new(), &dockerfile).unwrap(),
+                tag: format!("proofcell-test-{name}:{mark}"),
+            };
+            let (tag, sink) = (image.tag.clone(), pc_core::NullSink);
+            build_within(&docker, image, &guard(), &sink, BUILD_LIMITS, "reused")
+                .await
+                .unwrap();
+            tag
+        };
+        let below = async |image: &str| under(&docker, image).await.unwrap().unwrap();
+        // As an earlier version left them: the image is gone, the steps under it are not.
+        let old = made("old", "LABEL a=1").await;
+        let old_steps = [below(&old).await, below(&below(&old).await).await];
+        let keep = RemoveImageOptionsBuilder::default().noprune(true).build();
+        docker.remove_image(&old, Some(keep), None).await.unwrap();
+        // The same start, so Docker takes the old steps from its cache.
+        let end = format!("LABEL {SWEEP_LABEL}=1\nLABEL b=1");
+        let new = made("new", &end).await;
+        let new_step = below(&new).await;
+        let reused = below(&new_step).await == old_steps[0];
+
+        discard(&docker, &new).await.unwrap();
+        while sweep(&docker).await != Swept::Clean {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let new_step_left = exists(&docker, &new_step).await;
+        let mut old_left = 0;
+        for step in &old_steps {
+            old_left += usize::from(exists(&docker, step).await);
+        }
+        forget_layers(&docker, &mark).await;
+        assert!(reused, "nothing was tested");
+        assert!(!new_step_left, "the step of this version stayed");
+        assert_eq!(old_left, 2, "an old step was removed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn a_failed_build_leaves_no_steps_behind() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let context = marked_app(&mark, OWNER, "// x", "RUN exit 3\n");
+        let built = build(&docker, context, OWNER, &guard(), &pc_core::NullSink).await;
+        nothing_left(&docker, &mark).await;
+        assert!(built.is_err());
+    }
+
+    /// Stopped at many moments, as a user would: also between two steps.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn a_stopped_build_leaves_no_steps_behind() {
+        let docker = crate::docker::connect().unwrap();
+        let stopped = (0..8u64).map(|n| {
+            let docker = docker.clone();
+            async move {
+                let mark = uuid::Uuid::new_v4().simple().to_string();
+                let context = marked_app(&mark, OWNER, "// x", "RUN sleep 60\n");
+                let guard = guard();
+                let work = build(&docker, context, OWNER, &guard, &pc_core::NullSink);
+                let limit = Duration::from_millis(150 + n * 350);
+                assert!(tokio::time::timeout(limit, work).await.is_err());
+                mark
+            }
+        });
+        for mark in futures_util::future::join_all(stopped).await {
+            nothing_left(&docker, &mark).await;
+        }
+    }
+
+    #[test]
+    fn the_last_step_a_build_made_is_read_from_its_output() {
+        let read = |lines: &[&str]| {
+            let mut made = Made::default();
+            lines.iter().for_each(|line| made.read(line));
+            made.last.take()
+        };
+        let cached = [
+            "Step 1/3 : LABEL a=1",
+            " ---> Using cache",
+            " ---> 0c071e8a95b5",
+        ];
+        assert_eq!(read(&cached), None);
+        let ran = [
+            "Step 2/3 : RUN echo",
+            " ---> Running in d3fbde22f89e",
+            " ---> Removed intermediate container d3fbde22f89e",
+            " ---> 6f65f35dd1fa",
+            "Step 3/3 : RUN exit 3",
+            " ---> Running in 144ff43d7fec",
+        ];
+        let lines = [&cached[..], &ran[..]].concat();
+        assert_eq!(read(&lines).as_deref(), Some("6f65f35dd1fa"));
+    }
+
     /// An image as `deps_image` or `app_steps` would label it, marked for one test.
     async fn layer(docker: &Docker, mark: &str, from: &str, labels: &str) -> String {
         let dockerfile = format!(
-            "FROM {from}\nLABEL {LABEL}=1 proofcell-test={mark}\nLABEL {labels}\n\
+            "FROM {from}\nLABEL {LABEL}=1 {SWEEP_LABEL}=1 proofcell-test={mark}\nLABEL {labels}\n\
              RUN echo '{mark} {labels}' > /mark\n"
         );
         let tag = format!("proofcell-test-layer:{}", hash(dockerfile.as_bytes()));

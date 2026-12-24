@@ -827,7 +827,12 @@ pub async fn remove_images(instance: &str, project: &str) -> Result<usize> {
     ensure!(valid_id(instance), "invalid instance {instance:?}");
     ensure!(valid_id(project), "invalid project {project:?}");
     let docker = docker::connect()?;
-    image::remove(&docker, ImageOwner { instance, project }, 0, None).await
+    let removed = image::remove(&docker, ImageOwner { instance, project }, 0, None).await;
+    // While a build runs, that one sweeps when it ends.
+    if image::sweep(&docker).await == image::Swept::InUse {
+        image::sweep_later(&docker);
+    }
+    removed
 }
 
 /// Removes every sandbox this instance left behind, for example by a crash. Built images
