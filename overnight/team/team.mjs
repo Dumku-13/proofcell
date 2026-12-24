@@ -152,8 +152,7 @@ switch (command) {
   case "watch": {
     const other = read(heartbeat); if (other && minutes(other.at) < 1) throw new Error(`a watcher is running already (${other.pid})`);
     for (;;) {
-      write(heartbeat, { pid: process.pid, at: new Date().toISOString() });
-      let view; try { const live = sessions(); carryOut(live); view = table(live); } catch (error) { view = `could not look: ${error.message}`; log(`watcher: ${error.message}`); }
+      let view; try { write(heartbeat, { pid: process.pid, at: new Date().toISOString() }); const live = sessions(); carryOut(live); view = table(live); } catch (error) { view = `could not look: ${error.message}`; log(`watcher: ${error.message}`); }
       let events = ""; try { events = readFileSync(join(STATE, "events.log"), "utf8").trim().split("\n").slice(-8).join("\n"); } catch { /* none yet */ }
       process.stdout.write(`\x1b[2J\x1b[H${view}\n\nLast events\n${events}\n`);
       await pause(15);
@@ -168,8 +167,9 @@ switch (command) {
       for (const [role, me] of Object.entries(team())) {
         if (role === "lead" || role === "probe") continue;
         const status = live.get(me.session)?.status ?? "gone", idle = status !== "busy" && !me.successor;
+        // "shell": its turn is over and a command of its own still runs, which wakes it up. Not for ever.
         seen.set(role, idle ? (seen.get(role) ?? 0) + 1 : 0);
-        if (me.failed) news.push(`${role}: ${me.failed}`); else if (seen.get(role) >= 3) news.push(`${role}: ${status}`);
+        if (me.failed) news.push(`${role}: ${me.failed}`); else if (seen.get(role) >= (status === "shell" ? 45 : 3)) news.push(`${role}: ${status}`);
       }
       if (JSON.stringify(Object.fromEntries(Object.entries(team()).map(([r, m]) => [r, m.session]))) !== first) news.push("a session was replaced");
       if (!read(heartbeat) || minutes(read(heartbeat).at) > 3) news.push("the watcher does not run");
