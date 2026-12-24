@@ -25,6 +25,8 @@
     }
   ],
   "access": {
+    "POST /login": "anonymous",
+    "POST /v2/login": "anonymous",
     "GET /v1/profile": "user",
     "GET /v2/profile": "user",
     "GET /v1/admin/users": "admin",

@@ -6,6 +6,10 @@
     "API_TOKEN": "fixture-not-a-real-token"
   },
   "identities": [{ "role": "anonymous" }],
+  "access": {
+    "GET /v1/debug": "anonymous",
+    "GET /v2/status": "anonymous"
+  },
   "samples": {
     "GET /v1/debug": {},
     "GET /v2/status": {}
