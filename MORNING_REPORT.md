@@ -1,63 +1,80 @@
 # Morning report
 
-State of `build/proofcell` on 2026-12-23, 13:35. Everything that was started is finished and merged.
+State of `build/proofcell`, night of 2026-12-23 to 24. Everything the four sessions finished is merged. Nothing was
+pushed or deployed.
 
 ## In short
 
-Proofcell works end to end: import a Node/Express project, see its endpoints and what each one needs,
-test one in an isolated Docker sandbox, watch it live, read the result, fix the app, test again and
-have the fix confirmed, export a report, and have everything removed. It finds problems on every
-endpoint of the vulnerable test app and raises no false alarm on the fixed one.
+Proofcell now works on a real application, OWASP Juice Shop, and not only on its own samples. The UI is new from the
+ground up. And a result says less than before where less is known: several checks used to say "passed" although no request
+had reached the code. That was the most important thing found tonight, and it is fixed.
 
-The main limit: it has only been tried on small test apps, not on a real project.
+Start: `powershell -ExecutionPolicy Bypass -File start.ps1`
 
-Start it with one command. The first build takes three to four minutes:
+## New
 
-```powershell
-powershell -ExecutionPolicy Bypass -File start.ps1
-```
-
-## What works, and how it was checked
-
-| Part | Evidence |
+| Area | What |
 |---|---|
-| Start from a clean copy | `start.ps1` in a fresh clone at 12:45: ready after 206 s, on a computer that already has the package caches |
-| Full run on every fixture endpoint | `node scripts/e2e.mjs`: passes. 24 of 24 runs complete in real sandboxes, problems on 12 of 12 vulnerable endpoints, nothing above info on the fixed app |
-| Fix and retest, replay, reports, cancel, kill switch, delete | `node scripts/controls.mjs`: passes, against real sandboxes. It also replaces the vulnerable app with the fixed one and requires every finding to be confirmed as fixed |
-| Sandbox isolation | Docker test next to an ordinary container: that one reaches the internet, the LAN and the host, the sandbox reaches none of them. Non-root, no capabilities, read-only, limits read back |
-| Clean-up, limits, hanging and crashing apps, Postgres, MySQL, MongoDB, Redis | All 23 Docker tests in `pc-sandbox` |
-| Only npm registry packages are installed | A Git dependency could run code during the image build. Reproduced, fixed, tested |
-| Server: failures, races, lost results | 26 tests with a stand-in engine |
-| Dependency list, vulnerability check, SBOM | Automated tests use a local stand-in service. The real service (OSV) was asked once, for the 65 packages of the vulnerable test app: it knows of no vulnerability in them, so a real advisory has not been seen on screen. Nothing is sent without a confirmation each time, and each lookup is in the audit log. A security review found five flaws, among them a false "all clear" for an outdated lockfile; all five are fixed, with tests |
-| Live tests | SQL, command, path and XSS injection, NoSQL, header and template injection, SSRF, open redirect, input validation, planted secrets, missing or invalid credentials, role bypass, access to another user's data |
-| Source analysis | SQL, shell, path, XSS, SSRF, redirect and more, with the path from input to sink |
-| UI | Looked at in a browser with real runs, at desktop and phone width. No console errors. 40 unit tests, and Playwright tests, with an accessibility check (axe) of every screen at both sizes. The Playwright tests use stand-in data, not a real sandbox |
+| UI | A complete redesign: a plate with one well for each endpoint, lanes for the live run, panes instead of cards, two typefaces of its own, a settings editor, keyboard and phone use |
+| Large projects | Read once, in parallel. The first map of Juice Shop (119 endpoints) appears 1.7 s after the import; it took 7 to 8 s for each map |
+| Dependency map | Follows imports by name. What may be used but is not certain is marked, never dropped. Juice Shop's product search: 170 boxes down to 67, the rest counted behind a switch |
+| Settings | `proofcell.json` can be kept in Proofcell, so the project needs no extra file |
+| Unbuilt apps | `placeholders` for files that only a build makes |
+| Packages | pnpm lockfiles (versions 6 and 9). Installed packages are kept for the next run, 3 GB at most. A lockfile that does not match `package.json` stops the run and names the packages |
+| Uploads | File fields are found and sent as a real form. The file name is attacked like any other input |
+| Start-up | 90 s instead of 30, and a reason when it fails: other port, still working, waiting, missing file, made-up values |
+| Source scan | Handlers written as `({ query }, res)`, checks kept in constants, redirects with a backslash, unsafe upload names. A finding belongs to the endpoint whose handler it is in |
 
-"Fixed" is strict: a finding closes only when a later run examined the same input or file again, the app
-answered normally, and the check that found it passed. Otherwise it stays open as "not verified".
+## Tests, with results
+
+| Suite | Commit | Result |
+|---|---|---|
+| Fast Rust tests, whole workspace | `d6208cb` with the fixes of `2f23abe` | 292 passed. Later changes: the tests of the crates they touch, all passed |
+| Lint and format | `633ea75` | clean |
+| Sandbox isolation, limits, clean-up (Docker) | `2f23abe` | 27 of 27 |
+| Image building (Docker) | `2f23abe` | 7 of 7 |
+| Live detectors (Docker) | `2f23abe` | 12 of 12 |
+| `e2e.mjs`, 24 runs on both sample apps | `aa7a4f6` | passed: every planted flaw found, none reported on the fixed app |
+| `controls.mjs`: fix and retest, replay, cancel, kill switch, delete | `aa7a4f6` | passed |
+| UI: types, lint, unit tests, production build | `52b61b2` | 84 of 84, build passes |
+| UI in a browser, with accessibility checks, against a stand-in server | `719a971` | 51 of 51; the 8 that the last change touches again on `52b61b2` |
+| Start from a clean copy | `52b61b2` | CLEAN_COPY |
+| The real program in a browser | `52b61b2` | REAL_DRIVE |
+
+After the Docker suites ran, only a note's wording and the run record changed in the server.
+
+## Juice Shop v20.5.0, only inside the sandbox
+
+| Endpoint | Proven live | Found in the source only, or not proven |
+|---|---|---|
+| `GET /rest/products/search` | SQL injection in `q`; error details returned | |
+| `GET /redirect` | a missing input is handled badly | open redirect (`routes/redirect.ts:18`). The app refused every test request, so the live check says "inconclusive" |
+| `GET /rest/languages` | error details returned | the rest: a file that only a build makes is missing |
+| `GET /rest/user/whoami` | | nothing live |
+| `POST /rest/user/login` | error details returned; malformed body handled badly | SQL injection in `email` |
+| `POST /profile/image/url` | | SSRF |
+
+The project was changed only by adding a `proofcell.json` with ten placeholders to our copy.
+
+## Bugs found and fixed
+
+- Checks passed although no request got further than a refused one. On `/redirect`, "open redirect: passed" stood next to
+  a real one. The overview showed such runs as clear.
+- An endpoint that always fails blamed inputs that had nothing to do with it.
+- Findings in one handler were shown for other endpoints that load the same file.
+- A crafted `pnpm-lock.yaml` of about 200 KB could use up the memory (security review; fixed, with a test).
+- Cached packages stayed on an old Node after the base image was updated (security review; fixed, with a test).
+- `HOME`, `PATH` and similar got made-up values, which can stop an app that would otherwise run.
+- npm quietly installed other versions than those locked when the lockfile was out of date.
+- An app that crashed at start was shown as a failed build.
+- A failed clean-up was hidden inside the app's crash trace.
+- Our own fixed sample app had a hole: a redirect to `/\host`.
+
+The security review covered tonight's changes to the sandbox and server, by reading only. It found no new way out of the
+sandbox, no injection, and no way for one project to tamper with the packages of another.
 
 ## What does not work yet
 
-- Dependencies from a pnpm lockfile are not read; only package-lock.json and yarn.lock are. For package-lock.json, a missing package is noticed, but not an installed version that no longer fits package.json.
-- Source findings outside a route's own code, such as in a shared helper, show for every endpoint that uses the file. Proofcell cannot tell which of them is affected.
-- An endpoint that refuses its sample request, such as a login with a wrong password, cannot be tested well: most checks show as "inconclusive". A good sample in `proofcell.json` helps.
-- The headers of a test user in `proofcell.json` are left out of the injection checks, because changing the sign-in header only gets the request refused. A second header that is not for signing in is left out too. The result says which headers were not tested.
-- Packages from a private npm registry or mirror are left out, on purpose for now. Endpoints that need them cannot be tested fully.
-- Without a `proofcell.json` that names test users, the access checks cannot say much. The UI says so.
-
-## Not verified
-
-- Any real project. Juice Shop was not tried.
-- Linux and macOS.
-- Docker older than version 28: Proofcell refuses to start a sandbox there, which was not tried out.
-
-## Not started
-
-FastAPI as a second stack. Semgrep, named in the brief next to our own source analysis, was left out for now.
-
-## Good to know
-
-- Nothing was pushed. All work is on the local branch `build/proofcell`; `master` was not touched by this build.
-- Three linked sessions built the engine, scanners and UI on their own branches, all merged here.
-- Work stopped from about 02:40 to 06:50, and from about 08:10 to 11:50, because of the usage limit.
-- The disk is over 90% full. `target/` here and in `.claude/worktrees/*` are build output and can be deleted.
+- An endpoint that refuses the ordinary request needs one that works, under `samples`. Until then most of its checks are
+  inconclusive; the result says so first and links to the settings.
+- A login is tested well only with a sample that has a working password.
