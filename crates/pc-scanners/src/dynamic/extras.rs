@@ -329,7 +329,7 @@ async fn ssrf(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
 
 /// A `Location` pointing at a host nobody could have meant to send the
 /// caller to, because this scan invented it on the spot.
-fn redirects_to_our_host(location: &str) -> bool {
+pub(crate) fn redirects_to_our_host(location: &str) -> bool {
     // Browsers read a backslash as a slash here.
     let trimmed = location.trim().replace('\\', "/");
     [

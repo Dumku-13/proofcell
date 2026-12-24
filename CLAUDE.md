@@ -28,6 +28,7 @@ The project path has a space: quote every path.
 | Sandbox tests (Docker) | `cargo test -p pc-sandbox --test docker -- --ignored --test-threads=4` |
 | Detector tests (Docker) | `cargo test -p pc-scanners --test dynamic -- --ignored --test-threads=4` |
 | Acceptance (Docker) | `cargo build -p pc-server`, then `node scripts/e2e.mjs` and `node scripts/controls.mjs` |
+| Accuracy (Docker) | `node fixtures/accuracy.mjs [app...]` compares findings with `fixtures/accuracy.json`; all apps take long |
 | Any project | `node scripts/try.mjs <folder> "GET /path"` |
 | UI | in `ui/`: `pnpm check`, `pnpm e2e`, `pnpm dev:mock` |
 | UI types | `cargo test -p pc-core` writes `ui/src/api/generated`; never edit those by hand |

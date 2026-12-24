@@ -5,6 +5,7 @@
 //   node overnight/team/team.mjs ready <role>      a session: my handoff is complete, replace me
 //   node overnight/team/team.mjs ack <role> --code <code> --next "<first action>"    the successor: I took over
 //   node overnight/team/team.mjs wait [seconds]    returns when a worker needs the lead
+//                                    --hold <role,role>   these are idle on purpose; trouble and handovers still count
 // Nothing is ever deleted. `claude stop` ends an old session only after its successor has taken over; its
 // conversation is kept. A file named STOP in this folder keeps every start and handover from happening.
 import { execFileSync, spawn } from "node:child_process";
@@ -160,13 +161,14 @@ switch (command) {
   }
   case "wait": {
     // For the lead: comes back when a worker is idle, gone or in trouble, or a handover has finished.
-    const until = Date.now() + Number(rest[0] ?? 3300) * 1000, seen = new Map(), first = JSON.stringify(Object.fromEntries(Object.entries(team()).map(([r, m]) => [r, m.session])));
+    const held = (option("hold") ?? "").split(",").filter(Boolean).map(need);
+    const until = Date.now() + (Number(rest[0]) || 3300) * 1000, seen = new Map(), first = JSON.stringify(Object.fromEntries(Object.entries(team()).map(([r, m]) => [r, m.session])));
     while (Date.now() < until) {
       write(waitFile, { pid: process.pid, at: new Date().toISOString() });
       const live = sessions(), news = [];
       for (const [role, me] of Object.entries(team())) {
         if (role === "lead" || role === "probe") continue;
-        const status = live.get(me.session)?.status ?? "gone", idle = status !== "busy" && !me.successor;
+        const status = live.get(me.session)?.status ?? "gone", idle = status !== "busy" && !me.successor && !(held.includes(role) && status !== "gone");
         // "shell": its turn is over and a command of its own still runs, which wakes it up. Not for ever.
         seen.set(role, idle ? (seen.get(role) ?? 0) + 1 : 0);
         if (me.failed) news.push(`${role}: ${me.failed}`); else if (seen.get(role) >= (status === "shell" ? 45 : 3)) news.push(`${role}: ${status}`);
