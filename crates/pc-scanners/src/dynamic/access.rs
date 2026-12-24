@@ -1,6 +1,8 @@
 //! Authentication and authorization: who gets an answer, and whose data it is.
 
-use super::request::{Baseline, credential_headers, guards, identity, required_role, spec_for};
+use super::request::{
+    Baseline, credential_headers, guards, identity, required_role, spec_with_values,
+};
 use super::response::shape;
 use super::runner::{Draft, Meta, Reply, Runner, Stop};
 use pc_core::{
@@ -425,7 +427,7 @@ async fn authorization(
         let Some(identity_of_who) = requester(config, who) else {
             continue;
         };
-        let mut spec = spec_for(endpoint, config, identity_of_who);
+        let mut spec = spec_with_values(endpoint, config, identity_of_who, &base.values);
         if let (Some(p), Some(owner)) = (&param, owner)
             && let Some(id) = identity(config, owner).and_then(|i| i.owns.get(&p.name))
         {
