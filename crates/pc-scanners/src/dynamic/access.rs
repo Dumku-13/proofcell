@@ -81,6 +81,26 @@ fn refused(reply: &Reply) -> bool {
                 .is_some_and(|l| l.to_ascii_lowercase().contains("login")))
 }
 
+/// Where a redirect leads: the path alone with its numbers masked, because a handler that makes
+/// something sends every caller on to a new id.
+fn destination(reply: &Reply) -> Option<String> {
+    if !(300..400).contains(&reply.status()) {
+        return None;
+    }
+    let location = reply.header("location")?;
+    let path = shape(location.split(['?', '#']).next().unwrap_or_default());
+    let digit = |c: char| if c.is_ascii_digit() { '#' } else { c };
+    let mut path: Vec<char> = path.chars().map(digit).collect();
+    path.dedup_by(|a, b| *a == '#' && *b == '#');
+    Some(path.into_iter().collect())
+}
+
+/// Sent on to where the ordinary request is sent. That does not say whether this one was let in:
+/// an app may send those it turns away to the same place.
+fn redirected_alike(reply: &Reply, base: &Baseline) -> bool {
+    !refused(reply) && destination(reply).is_some_and(|to| destination(&base.reply) == Some(to))
+}
+
 /// Neither let in nor turned away: a crash, a timeout or a rate limit.
 fn undecided(reply: &Reply) -> bool {
     reply.response.is_none() || reply.status() == 429 || reply.status() >= 500
@@ -161,6 +181,8 @@ async fn authentication(
         r.inconclusive(reason);
     } else if undecided(anonymous) {
         r.inconclusive("the anonymous request was neither answered nor refused");
+    } else if redirected_alike(anonymous, base) {
+        r.inconclusive("the anonymous request got the same redirect as the ordinary one, which does not show whether it was let in");
     } else if granted(anonymous) {
         match r
             .send(Some(Role::Anonymous), anonymous.request.clone())
@@ -295,6 +317,11 @@ async fn invalid_credentials(r: &mut Runner<'_>, base: &Baseline) -> Result<(), 
         if undecided(&reply) {
             r.inconclusive(format!(
                 "a request with {kind} credentials was neither answered nor refused"
+            ));
+        }
+        if redirected_alike(&reply, base) {
+            r.inconclusive(format!(
+                "{kind} credentials got the same redirect as the ordinary request, which does not show whether they were accepted"
             ));
         }
         if !granted(&reply) {
@@ -459,7 +486,8 @@ async fn authorization(
             "the endpoint accepts altered credentials, so anyone can claim to be someone else, reported by auth.invalid-credentials",
         );
     }
-    if !attempts.iter().any(|a| granted(&a.reply)) {
+    let let_in = |a: &Attempt| granted(&a.reply) || redirected_alike(&a.reply, base);
+    if !attempts.iter().any(let_in) {
         r.inconclusive("no identity was granted access, so refusals prove nothing");
     } else if required.is_none() {
         r.inconclusive("nothing says who should be allowed; set `access` in proofcell.json");

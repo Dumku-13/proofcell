@@ -1,5 +1,11 @@
 {
   "entry": "server.js",
   "port": 3000,
-  "identities": [{ "role": "anonymous" }]
+  "identities": [{ "role": "anonymous" }],
+  "access": {
+    "GET /v1/go": "anonymous",
+    "GET /v2/go": "anonymous",
+    "GET /v1/chart": "anonymous",
+    "GET /v2/chart": "anonymous"
+  }
 }

@@ -2,6 +2,10 @@
   "entry": "server.js",
   "port": 3000,
   "identities": [{ "role": "anonymous" }],
+  "access": {
+    "GET /v1/greet": "anonymous",
+    "GET /v2/greet": "anonymous"
+  },
   "samples": {
     "GET /v1/greet": { "query": { "name": "alice" } },
     "GET /v2/greet": { "query": { "name": "alice" } }

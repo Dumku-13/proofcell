@@ -16,6 +16,7 @@ use pc_core::{
 };
 use pc_scanners::{DynamicContext, run_dynamic};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 type App = fn(&HttpRequest) -> (u16, Value);
 
@@ -25,9 +26,13 @@ struct FakeApp(App);
 impl Target for FakeApp {
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TargetError> {
         let (status, body) = (self.0)(request);
+        let mut headers = BTreeMap::from([("content-type".into(), "application/json".into())]);
+        if let Some(to) = body["location"].as_str() {
+            headers.insert("location".into(), to.into());
+        }
         Ok(HttpResponse {
             status,
-            headers: [("content-type".into(), "application/json".into())].into(),
+            headers,
             body: body.to_string(),
             truncated: false,
             duration_ms: 1,
@@ -381,4 +386,58 @@ async fn a_value_the_source_names_is_tried_first() {
     assert!(note.ends_with("with `sort` = `newest`"), "{note}");
     // The made-up try, then the first set of examples.
     assert_eq!(baseline.requests, 3, "one retry and the repeat: {note}");
+}
+
+/// What a handler that writes and then redirects does, with and without a working guard.
+fn redirecting_app(request: &HttpRequest, guarded: bool) -> (u16, Value) {
+    let token = request.headers.get("authorization");
+    match guarded && token.is_none_or(|t| t != "Bearer good.token") {
+        true => (302, json!({ "location": "/signin?next=/items" })),
+        false => (302, json!({ "location": "/items/17" })),
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_like_the_signed_in_one_never_passes_an_access_check() {
+    let endpoints = [endpoint(
+        "POST",
+        "/items",
+        "server.js",
+        &["requireAuth"],
+        &[],
+    )];
+    let config = json!({
+        "identities": [{ "role": "user", "headers": { "Authorization": "Bearer good.token" } }]
+    });
+    let rules = ["auth.missing", "auth.invalid-credentials"];
+
+    let open = run(|r| redirecting_app(r, false), &endpoints, config.clone()).await;
+    for rule in rules {
+        let check = open.check(rule);
+        assert_eq!(
+            check.outcome,
+            CheckOutcome::Inconclusive,
+            "{:?}",
+            open.checks
+        );
+    }
+
+    let sound = run(|r| redirecting_app(r, true), &endpoints, config).await;
+    assert!(sound.findings.is_empty(), "{:?}", sound.findings);
+    for rule in rules {
+        let check = sound.check(rule);
+        assert_eq!(check.outcome, CheckOutcome::Passed, "{:?}", sound.checks);
+    }
+}
+
+#[tokio::test]
+async fn a_public_redirect_leaves_no_role_to_get_past() {
+    let endpoints = [endpoint("GET", "/go", "server.js", &[], &["query:to"])];
+    let config = json!({
+        "identities": [{ "role": "user", "headers": { "Authorization": "Bearer good.token" } }],
+        "access": { "GET /go": "anonymous" }
+    });
+    let run = run(|_| (302, json!({ "location": "/" })), &endpoints, config).await;
+    let roles = run.check("authz.role-bypass");
+    assert_eq!(roles.outcome, CheckOutcome::Passed, "{:?}", run.checks);
 }

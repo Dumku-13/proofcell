@@ -2,6 +2,12 @@
   "entry": "server.js",
   "port": 3000,
   "identities": [{ "role": "anonymous" }],
+  "access": {
+    "GET /v1/products/search": "anonymous",
+    "POST /v1/login": "anonymous",
+    "GET /v2/products/search": "anonymous",
+    "POST /v2/login": "anonymous"
+  },
   "samples": {
     "GET /v1/products/search": { "query": { "q": "bread" } },
     "GET /v2/products/search": { "query": { "q": "bread" } },

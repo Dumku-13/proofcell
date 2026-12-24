@@ -2,6 +2,12 @@
   "entry": "server.js",
   "port": 3000,
   "identities": [{ "role": "anonymous" }],
+  "access": {
+    "POST /v1/upload": "anonymous",
+    "POST /v2/upload": "anonymous",
+    "GET /v1/files/:name": "anonymous",
+    "GET /v2/files/:id": "anonymous"
+  },
   "samples": {
     "GET /v1/files/:name": { "params": { "name": "hello.txt" } },
     "GET /v2/files/:id": { "params": { "id": "00000000-0000-0000-0000-000000000000.txt" } }

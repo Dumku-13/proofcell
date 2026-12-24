@@ -2,6 +2,10 @@
   "entry": "server.js",
   "port": 3000,
   "identities": [{ "role": "anonymous" }],
+  "access": {
+    "GET /v1/fetch": "anonymous",
+    "GET /v2/fetch": "anonymous"
+  },
   "samples": {
     "GET /v1/fetch": { "query": { "url": "https://api.example.com/status" } },
     "GET /v2/fetch": { "query": { "url": "https://api.example.com/status" } }
