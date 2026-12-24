@@ -53,6 +53,9 @@ map comparison) and task 3. Nothing of them was begun by engine 4.
   (image.rs, `PLACEHOLDER` text in the analyzer). The scanners already name the file in the baseline (`response.rs`, `missing_file`).
 
 ## F. Next actions
+0. **Lifted by lead 5, 2026-12-24 17:45, on the user's word; replaces 1 below.** The machine is free again. Do 2 and 3 now (cargo only, one build at a time through heavy.mjs), without Docker: the
+   scanners have that slot until the lead tells you. Report the commit when finding 4 is closed by the one rule and the tests pass. Task 4 only when the lead says so.
+   Weekly usage is 91%: targeted reads, commit often; at 95% finish, commit and report.
 1. Wait: everything left is parked until the reset on Tuesday 2026-12-29, 03:30 (weekly usage 90%), or until the lead lifts it. No builds or Docker while the machine
    is in use or memory and disk are short (0.8 GB and 1.8 GB free at 14:25).
 2. Then `git merge build/proofcell`, analyzer tests, and finding 4 (C). First add the three sources of the review to `what_opens_a_closed_door_is_not_an_example` in

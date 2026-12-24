@@ -39,6 +39,12 @@ RAM free: no builds or Docker suites while memory is that short.
 - fixed-express `POST /users/login`: `String()` of `{"name":{"toString":1}}` throws (500 with trace); no check sends it.
 
 ## F. Next actions
+0. **Lifted by lead 5, 2026-12-24 17:45, on the user's word; replaces 1 and 2 below.** The machine is free again, builds and Docker are allowed, you have the Docker slot first.
+   (a) `git merge build/proofcell`, build pc-server and the detector tests. (b) Detector tests (Docker): 12 of 12 expected. (c) `fixtures/accuracy.mjs` on every app, in parts, one
+   server at a time, in the background, `--out` into `.proofcell/accuracy/`. Note images before the first run; clean up only what your runs made. (d) Why `authz.role-bypass` stays inconclusive
+   on every safe twin of fixed-express, and why the baseline of its `POST /users/login` was inconclusive: a real fault or honest? Mend real faults with a fast test, false or missed
+   findings before cosmetic ones; never turn "not tested" into "passed". (e) Repeat the runs a fix touches; report totals (right, missed, false, inconclusive, replays) with the commit.
+   Weekly usage is 91%: targeted reads, commit often; at 95% finish, commit and report.
 1. **Stay idle: no runs, no new work** (lead 4, 2026-12-24, weekly usage 89%). Lead 4 runs the detector tests and
    accuracy.mjs itself on the final merged commit, and writes only if that shows a wrong finding to mend.
 2. Only if asked to mend one: `git merge build/proofcell`, fix it with a fast test, and leave Docker runs to the lead.
