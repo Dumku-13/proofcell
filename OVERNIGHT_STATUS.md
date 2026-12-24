@@ -13,8 +13,21 @@ Merged into `build/proofcell`:
   `/api/projects/{id}/samples` (`d6795b5`, `004a0fa`). The analyzer does not fill the examples yet.
 - When the ordinary request is refused, a small set of other values is tried; not for sign-in endpoints (`d130845`).
 
-Under way, not merged: build steps left behind by removed images (engine), replay of three detectors (scanners), the form for a
-sample request and a tour of the real application in a visible browser (ui).
+- Replay judges redirects, injected headers and computed templates too, and a server error never clears a finding (`90b5d62`).
+- `fixtures/accuracy.mjs` compares the findings on the sample apps with what they should show; a secret belongs to the only route
+  that reads it (`557f1dc`). Not yet run as a whole.
+- UI: a request that works can be given in a form; a tour of the real application in a visible browser; one line per endpoint in
+  large projects; a plate that names its wells and takes the filter; map lines that can be followed; all tabs visible on a phone
+  (`0f1a7ee`, `330a867`, `7ed91b8`).
+- Disk leak closed: removed images, failed and stopped builds take their unnamed build steps along, never those of earlier
+  versions (`2307918`, `8bbaec8`, `a87c10a`).
+
+Parked, on `claude/engine-ac21cc`, not merged: filling `Param.examples` from the source (it could still show a value that guards
+access), and naming a file that only a build makes.
+
+Checked on `a87c10a`, whose Rust code `7ed91b8` has unchanged: 317 fast tests, clippy, formatting, 12 of 12 live detectors. The sandbox suites
+(11, 14 and 13 tests) passed with no step left behind on `42dbb25`, which has the same sandbox code but another analyzer. Still to run on the final
+commit: those suites, `accuracy.mjs`, `e2e.mjs`, `controls.mjs`, all UI tests, the tour.
 
 ## The night of 2026-12-23
 
