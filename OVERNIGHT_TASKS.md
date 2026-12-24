@@ -50,7 +50,7 @@ targeted reads and tests; no exploration for its own sake.
 
 ## Lead
 
-1. [ ] Contracts: `Param.examples` in `pc-core`; `GET`/`PUT`/`DELETE /api/projects/{id}/samples`; `API.md`.
+1. [x] Contracts: `Param.examples` in `pc-core`; `GET`/`PUT`/`DELETE /api/projects/{id}/samples`; `API.md`.
 2. [ ] Merge, regression on the merged commit, keep `PROGRESS.md`, `DECISIONS.md`, `OVERNIGHT_STATUS.md` true.
 3. [ ] Targeted security review of the changes to image removal and samples.
 4. [ ] Final regression of every suite on one commit; final report.

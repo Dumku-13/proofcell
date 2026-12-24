@@ -5,4 +5,9 @@ export type Param = {
 /**
  * For nested body fields, dotted: `address.city`.
  */
-name: string, location: ParamLocation, file: string, line: number, };
+name: string, location: ParamLocation, file: string, line: number, 
+/**
+ * A few values the source says the endpoint accepts, best first, e.g. from a comparison, a
+ * list or a validator. For forming an ordinary request; never a secret. Empty if unknown.
+ */
+examples?: Array<string>, };

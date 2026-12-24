@@ -31,6 +31,9 @@ user to open the link that Proofcell printed at start. The token is new at every
 | GET `/api/projects/{id}/settings` | | `{ text: string\|null, saved: bool }`: the `proofcell.json` in use, `null` if there is none. `saved` means it was saved in Proofcell and replaces the project's own |
 | PUT `/api/projects/{id}/settings` | `{ text }` | `Project`. Keeps the text in Proofcell and uses it for this and every later copy; the original folder is not changed. 400 with the reason if it is not valid, and then nothing changes; 409 while the project is in use |
 | DELETE `/api/projects/{id}/settings` | | `Project`. Back to the project's own file. Copies the original folder again, like `sync` |
+| GET `/api/projects/{id}/samples?endpoint=` | | `{ sample: Sample\|null }`: the example request in use for this endpoint, from the project's own file or saved in Proofcell |
+| PUT `/api/projects/{id}/samples?endpoint=` | `Sample`; fields left out are empty | `Project`. Writes it under `samples` into the settings Proofcell keeps; the rest of that text stays as it is, character for character. From then on those settings replace the project's own file, as after PUT `settings`, and the same rules hold: 400 if over 256 KB, 409 while the project is in use. 404 for an endpoint the project does not have. The audit log notes the endpoint (`sample.save`), never the values. The values are kept as plain text: made-up credentials only |
+| DELETE `/api/projects/{id}/samples?endpoint=` | | `Project`. Takes only this sample out (`sample.remove`), also one of an endpoint that is gone; 404 if there is none |
 | GET `/api/projects/{id}/endpoints` | | `Endpoint[]` |
 | GET `/api/projects/{id}/graph?endpoint=` | | `DependencyGraph` |
 | POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan). A file that could not be fully read is an `info` finding `static.coverage` |

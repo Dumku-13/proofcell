@@ -11,6 +11,7 @@ mod response;
 mod runner;
 mod ssti;
 mod validation;
+mod values;
 
 use pc_core::{Endpoint, EventSink, Finding, ProjectConfig, Suite, Target};
 use uuid::Uuid;

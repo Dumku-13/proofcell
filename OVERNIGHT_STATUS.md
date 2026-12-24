@@ -1,6 +1,24 @@
 # Status
 
-Kept by the lead. Started 2026-12-23, 22:55. Checkpoints: tags `checkpoint/*`.
+Kept by the lead. The night of 2026-12-23 is below; the round of 2026-12-24 comes first.
+
+## Round of 2026-12-24
+
+Four sessions (lead, engine, scanners, ui) that hand over to a fresh one before their context is full: `overnight/team/team.mjs`,
+rules in `overnight/roles/team.md`. `team.mjs status` shows who works; this file does not. Tasks: `OVERNIGHT_TASKS.md`.
+
+Merged into `build/proofcell`:
+
+- Contracts: example values of an input (`Param.examples`) and one sample request per endpoint,
+  `/api/projects/{id}/samples` (`d6795b5`, `004a0fa`). The analyzer does not fill the examples yet.
+- When the ordinary request is refused, a small set of other values is tried; not for sign-in endpoints (`d130845`).
+
+Under way, not merged: build steps left behind by removed images (engine), replay of three detectors (scanners), the form for a
+sample request and a tour of the real application in a visible browser (ui).
+
+## The night of 2026-12-23
+
+Started 22:55. Checkpoints: tags `checkpoint/*`.
 
 | Session | Model | Branch | State |
 |---|---|---|---|
@@ -73,5 +91,6 @@ everything they finished is merged.
 
 Six older Claude Desktop sessions are idle and hold memory. Closing them would speed up the night.
 
-Leftovers from earlier sessions that nobody here created, so they were left alone: four `proofcell-*` Docker networks, about
-36 old Proofcell images, and the server `pc-look.exe` on port 7890.
+Leftovers that were left alone, because removing them is the user's decision: four `proofcell-*` Docker networks of 2026-12-23,
+658 old Proofcell images (54 named, 604 unnamed, 6.8 GB; first reported here as "about 36"), 24 more unnamed ones made by the runs
+of 2026-12-24 before the fix, and the server `pc-look.exe` on port 7890.

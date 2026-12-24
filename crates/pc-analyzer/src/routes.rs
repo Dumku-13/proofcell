@@ -324,6 +324,7 @@ impl<'a> Walk<'_, 'a> {
                         location: ParamLocation::Path,
                         file: path_file.clone(),
                         line,
+                        examples: vec![],
                     })
             })
             .collect();
