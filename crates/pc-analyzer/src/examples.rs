@@ -1,0 +1,807 @@
+//! Values the source says an input takes, for forming an ordinary request: from comparisons,
+//! lists, validators and the data an id is looked up in. Never a secret.
+
+use crate::interp::{Interp, Object, Value, field, is_function_kind, named, unwrap_expr};
+use pc_core::ParamLocation;
+use regex::Regex;
+use regex_syntax::hir::{Class, Hir, HirKind};
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use tree_sitter::Node;
+
+/// Kept for one input.
+const MAX_EXAMPLES: usize = 5;
+const MAX_LENGTH: usize = 64;
+/// Read from one list, and collected for one endpoint.
+const MAX_LISTED: usize = 20;
+const MAX_COLLECTED: usize = 500;
+const DEPTH: u32 = 16;
+/// Longer code after a condition is not searched for a refusal.
+const MAX_BRANCH: usize = 2000;
+
+/// How sure it is that a value is accepted. The surest come first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Rank {
+    /// Anything else is refused, or a validator lists it.
+    Listed,
+    /// The code has a case for it.
+    Compared,
+    /// What the code uses when nothing is sent.
+    Default,
+    /// Only the kind of value is known.
+    Kind,
+}
+
+/// What was found for the inputs of one endpoint.
+#[derive(Default)]
+pub(crate) struct Examples(Vec<(ParamLocation, String, Rank, String)>);
+
+impl Examples {
+    pub fn add(&mut self, location: ParamLocation, name: &str, rank: Rank, text: String) {
+        if self.0.len() < MAX_COLLECTED
+            && !matches!(location, ParamLocation::Cookie | ParamLocation::File)
+            && !(location == ParamLocation::Header && is_set_by_the_sender(name))
+            && !is_secret_name(name)
+            && is_plain(&text)
+        {
+            self.0.push((location, name.to_owned(), rank, text));
+        }
+    }
+
+    pub fn best(&self, location: ParamLocation, name: &str) -> Vec<String> {
+        let of_input = |(l, n, ..): &&(ParamLocation, String, Rank, String)| {
+            *l == location
+                && match location {
+                    ParamLocation::Header => n.eq_ignore_ascii_case(name),
+                    _ => n == name,
+                }
+        };
+        let mut found: Vec<_> = self.0.iter().filter(of_input).collect();
+        // Stable, so equally sure ones stay as the source has them.
+        found.sort_by_key(|(_, _, rank, _)| *rank);
+        let mut out: Vec<String> = Vec::new();
+        for (.., text) in found {
+            if out.len() < MAX_EXAMPLES && !out.contains(text) {
+                out.push(text.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Headers that follow from how a request is sent.
+fn is_set_by_the_sender(header: &str) -> bool {
+    let header = header.to_ascii_lowercase();
+    header.starts_with("content-")
+        || matches!(
+            header.as_str(),
+            "host" | "connection" | "transfer-encoding" | "upgrade"
+        )
+}
+
+/// `resetToken`, `api_key` and `x-auth` name a secret; `sortKey` and `countryCode` do not.
+pub(crate) fn is_secret_name(name: &str) -> bool {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[A-Z]+[a-z0-9]*|[a-z0-9]+").expect("a valid pattern"));
+    let words: Vec<String> = WORD
+        .find_iter(name)
+        .map(|w| w.as_str().to_lowercase())
+        .collect();
+    let harmless = |with: &[&str]| words.iter().any(|w| with.contains(&w.as_str()));
+    let all = name.to_lowercase();
+    let anywhere = [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "apikey",
+        "passphrase",
+    ];
+    anywhere.iter().any(|w| all.contains(w))
+        || words.iter().any(|word| match word.as_str() {
+            "pass" | "pwd" | "otp" | "pin" | "totp" | "mfa" | "credential" | "credentials"
+            | "auth" | "authorization" | "session" | "sid" | "cookie" | "jwt" | "csrf" | "xsrf"
+            | "signature" | "sig" | "hmac" | "nonce" | "hash" | "salt" | "captcha" | "answer" => {
+                true
+            }
+            "key" => !harmless(&["sort", "order", "group", "field"]),
+            "code" => !harmless(&[
+                "country", "currency", "language", "lang", "status", "error", "postal", "zip",
+                "area", "region", "locale",
+            ]),
+            _ => false,
+        })
+}
+
+/// Short, printable, without markup, and not made like a key or a password.
+fn is_plain(text: &str) -> bool {
+    let has = |test: fn(&char) -> bool| text.chars().any(|c| test(&c));
+    let known = [
+        "eyJ", "sk_", "sk-", "pk_", "rk_", "ghp_", "gho_", "xox", "AKIA", "AIza", "$2",
+    ];
+    let uuid = text.len() == 36 && text.bytes().filter(|b| *b == b'-').count() == 4;
+    let word = !has(|c| c.is_whitespace() || matches!(c, '/' | '.' | '@' | ':'));
+    let mixed = has(char::is_ascii_digit)
+        && has(char::is_ascii_alphabetic)
+        && (text.len() >= 20
+            || (text.len() >= 10
+                && has(char::is_ascii_lowercase)
+                && has(char::is_ascii_uppercase)));
+    !text.trim().is_empty()
+        && text.len() <= MAX_LENGTH
+        && !has(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | '`' | '\\'))
+        && !matches!(text, "undefined" | "null" | "NaN")
+        && !known.iter().any(|k| text.starts_with(k))
+        && (uuid || !(word && mixed))
+}
+
+/// Reads values out of expressions, seen from one place in the source.
+#[derive(Clone, Copy)]
+pub(crate) struct Reader<'i, 'a> {
+    pub interp: &'i Interp<'a>,
+    pub file: usize,
+    pub scope: usize,
+    /// What the names declared in the function stand for.
+    pub locals: &'i HashMap<&'a str, Node<'a>>,
+}
+
+impl<'a> Reader<'_, 'a> {
+    pub fn text(&self, node: Node<'_>) -> &'a str {
+        let files: &'a [pc_js::SourceFile] = self.interp.files;
+        files[self.file]
+            .source
+            .get(node.byte_range())
+            .unwrap_or_default()
+    }
+
+    /// A literal, as a request would carry it.
+    fn literal(&self, node: Node<'a>) -> Option<String> {
+        match node.kind() {
+            "string" | "template_string" => {
+                let text = pc_js::string_value(&self.interp.files[self.file], node)?;
+                // Escapes are not decoded: such a value is left out.
+                (!text.contains('\\')).then_some(text)
+            }
+            "number" => number(self.text(node)),
+            "true" | "false" => Some(self.text(node).to_owned()),
+            "unary_expression" if self.text(node).starts_with('-') => {
+                let inner = field(node, "argument")?;
+                (inner.kind() == "number")
+                    .then(|| number(self.text(inner)).map(|n| format!("-{n}")))?
+            }
+            _ => None,
+        }
+    }
+
+    /// The value of a name or member, where the interpreter knows it.
+    fn value(&self, node: Node<'a>) -> Value<'a> {
+        let node = unwrap_expr(node);
+        match node.kind() {
+            "identifier" => self.interp.lookup(self.scope, self.text(node)),
+            "member_expression" => {
+                let (Some(object), Some(property)) =
+                    (field(node, "object"), field(node, "property"))
+                else {
+                    return Value::Unknown;
+                };
+                self.property(&self.value(object), self.text(property))
+                    .unwrap_or(Value::Unknown)
+            }
+            _ => Value::Unknown,
+        }
+    }
+
+    fn property(&self, value: &Value<'a>, name: &str) -> Option<Value<'a>> {
+        match value {
+            Value::Obj(id) => match &self.interp.objects[*id] {
+                Object::Plain(map) => map.get(name).cloned(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What a name declared in the function stands for.
+    fn local(&self, node: Node<'a>) -> Node<'a> {
+        let node = unwrap_expr(node);
+        match node.kind() {
+            "identifier" => self.locals.get(self.text(node)).copied().unwrap_or(node),
+            _ => node,
+        }
+    }
+
+    /// The constants an expression holds: one, or those of a list, a set or a map's keys.
+    pub fn constants(&self, node: Node<'a>) -> Vec<String> {
+        self.constants_within(node, DEPTH)
+    }
+
+    fn constants_within(&self, node: Node<'a>, depth: u32) -> Vec<String> {
+        let Some(depth) = depth.checked_sub(1) else {
+            return Vec::new();
+        };
+        let written = unwrap_expr(node);
+        // `=== ADMIN_TOKEN`
+        if matches!(written.kind(), "identifier" | "member_expression")
+            && is_secret_name(self.text(written))
+        {
+            return Vec::new();
+        }
+        let node = self.local(written);
+        if let Some(text) = self.literal(node) {
+            return vec![text];
+        }
+        let first = || {
+            let args = field(node, "arguments").map(named).unwrap_or_default();
+            args.first().copied()
+        };
+        match node.kind() {
+            "array" => named(node)
+                .into_iter()
+                .take(MAX_LISTED)
+                .flat_map(|item| self.constants_within(item, depth))
+                .take(MAX_LISTED)
+                .collect(),
+            "object" => named(node)
+                .into_iter()
+                .filter_map(|pair| field(pair, "key"))
+                .map(|key| self.text(key).trim_matches(['"', '\'']).to_owned())
+                .take(MAX_LISTED)
+                .collect(),
+            "new_expression" => {
+                let made = field(node, "constructor").map_or("", |c| self.text(c));
+                match (made, first()) {
+                    ("Set", Some(list)) => self.constants_within(list, depth),
+                    ("Map", Some(list)) => {
+                        let pairs = named(self.local(list));
+                        let keys = pairs.into_iter().filter_map(|p| named(p).first().copied());
+                        keys.take(MAX_LISTED)
+                            .flat_map(|key| self.constants_within(key, depth))
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            "call_expression" => match (field(node, "function"), first()) {
+                (Some(callee), Some(of)) => match self.text(callee) {
+                    "Object.keys" | "Object.freeze" => self.constants_within(of, depth),
+                    "Object.values" => self.object_values(of),
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            },
+            _ => self.listed(&self.value(node)),
+        }
+    }
+
+    /// The keys of a table that values are looked up in.
+    pub fn keys(&self, table: Node<'a>) -> Vec<String> {
+        let table = self.local(table);
+        let known = table.kind() == "object" || matches!(self.value(table), Value::Obj(_));
+        if known {
+            self.constants(table)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn listed(&self, value: &Value<'a>) -> Vec<String> {
+        match value {
+            Value::Str(text) => vec![text.to_string()],
+            Value::Num(text) => number(text).into_iter().collect(),
+            Value::Array(list) => list
+                .items
+                .iter()
+                .take(MAX_LISTED)
+                .filter_map(|item| match &item.value {
+                    // The key of a map's entry.
+                    Value::Array(pair) => self.single(&pair.items.first()?.value),
+                    value => self.single(value),
+                })
+                .collect(),
+            Value::Obj(id) => match &self.interp.objects[*id] {
+                Object::Plain(map) => map
+                    .keys()
+                    .take(MAX_LISTED)
+                    .map(|k| (*k).to_owned())
+                    .collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    fn single(&self, value: &Value<'a>) -> Option<String> {
+        match value {
+            Value::Str(text) => Some(text.to_string()),
+            Value::Num(text) => number(text),
+            _ => None,
+        }
+    }
+
+    fn object_values(&self, node: Node<'a>) -> Vec<String> {
+        let node = self.local(node);
+        if node.kind() == "object" {
+            let values = named(node).into_iter().filter_map(|p| field(p, "value"));
+            return values
+                .take(MAX_LISTED)
+                .filter_map(|v| self.literal(v))
+                .collect();
+        }
+        match self.value(node) {
+            Value::Obj(id) => match &self.interp.objects[id] {
+                Object::Plain(map) => map
+                    .values()
+                    .take(MAX_LISTED)
+                    .filter_map(|v| self.single(v))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// The ids in `users.find((u) => u.id === ..)`: `member` is `u.id`.
+    pub fn looked_up(&self, member: Node<'a>) -> Vec<String> {
+        let member = unwrap_expr(member);
+        let (record, property) = match member.kind() {
+            "member_expression" => match (field(member, "object"), field(member, "property")) {
+                (Some(o), Some(p)) if o.kind() == "identifier" => (Some(self.text(o)), p),
+                _ => return Vec::new(),
+            },
+            // `({ id }) => id === ..`
+            "identifier" => (None, member),
+            _ => return Vec::new(),
+        };
+        let property = self.text(property);
+        if is_secret_name(property) {
+            return Vec::new();
+        }
+        let mut node = member;
+        while let Some(parent) = node.parent() {
+            node = parent;
+            if !is_function_kind(node.kind()) {
+                continue;
+            }
+            let Some(first) = crate::interp::param_patterns(node).first().copied() else {
+                continue;
+            };
+            let binds = match record {
+                Some(record) => self.text(first) == record,
+                None => {
+                    first.kind() == "object_pattern"
+                        && named(first).iter().any(|p| self.text(*p) == property)
+                }
+            };
+            if !binds {
+                continue;
+            }
+            return self.records(node, property).unwrap_or_default();
+        }
+        Vec::new()
+    }
+
+    /// `property` of every record in the list that `callback` is handed to.
+    fn records(&self, callback: Node<'a>, property: &str) -> Option<Vec<String>> {
+        let callee = field(callback.parent()?.parent()?, "function")?;
+        let method = self.text(field(callee, "property")?);
+        if !matches!(
+            method,
+            "find" | "filter" | "some" | "findIndex" | "findLast"
+        ) {
+            return None;
+        }
+        let list = self.local(field(callee, "object")?);
+        if list.kind() == "array" {
+            let of = |record: Node<'a>| {
+                named(unwrap_expr(record)).into_iter().find_map(|pair| {
+                    let key = self.text(field(pair, "key")?).trim_matches(['"', '\'']);
+                    (key == property).then(|| self.literal(field(pair, "value")?))?
+                })
+            };
+            let records = named(list).into_iter().take(MAX_LISTED);
+            return Some(records.filter_map(of).collect());
+        }
+        let Value::Array(list) = self.value(list) else {
+            return None;
+        };
+        let records = list.items.iter().take(MAX_LISTED);
+        let of = |item: &crate::interp::Item<'a>| {
+            self.property(&item.value, property)
+                .and_then(|value| self.single(&value))
+        };
+        Some(records.filter_map(of).collect())
+    }
+
+    /// A text that a regular expression matches as a whole or in part.
+    pub fn matching(&self, node: Node<'a>) -> Option<String> {
+        let node = self.local(node);
+        if node.kind() == "regex" {
+            return matching(self.text(field(node, "pattern")?));
+        }
+        match self.value(node) {
+            Value::Source(file, node, _) if node.kind() == "regex" => {
+                let pattern = field(node, "pattern")?;
+                let files = self.interp.files;
+                matching(files[file].source.get(pattern.byte_range())?)
+            }
+            _ => None,
+        }
+    }
+
+    /// What a validator says of `prefix` and the fields under it.
+    pub fn schema(&self, node: Node<'a>, prefix: &str, out: &mut dyn FnMut(&str, Rank, String)) {
+        self.schema_within(node, prefix, out, DEPTH);
+    }
+
+    fn schema_within(
+        &self,
+        node: Node<'a>,
+        prefix: &str,
+        out: &mut dyn FnMut(&str, Rank, String),
+        depth: u32,
+    ) {
+        let Some(depth) = depth.checked_sub(1) else {
+            return;
+        };
+        let mut at = self.local(node);
+        if let Value::Source(file, node, scope) = self.value(at) {
+            let none = HashMap::new();
+            let there = Reader {
+                interp: self.interp,
+                file,
+                scope,
+                locals: &none,
+            };
+            return there.schema_within(node, prefix, out, depth);
+        }
+        // `z.string().min(3)`, from the last call to the first.
+        let mut calls: Vec<(&str, Vec<Node<'a>>)> = Vec::new();
+        while at.kind() == "call_expression" && calls.len() < 32 {
+            let (Some(callee), Some(args)) = (field(at, "function"), field(at, "arguments")) else {
+                break;
+            };
+            match (field(callee, "object"), field(callee, "property")) {
+                (Some(object), Some(property)) => {
+                    calls.push((self.text(property), named(args)));
+                    at = unwrap_expr(object);
+                }
+                _ => {
+                    // `body('page')` names the input, and is read by `validated`.
+                    calls.push((self.text(callee), Vec::new()));
+                    break;
+                }
+            }
+        }
+        // `Base.extend({ .. })`
+        if at.kind() == "identifier" && matches!(self.value(at), Value::Source(..)) {
+            self.schema_within(at, prefix, out, depth);
+        }
+        calls.reverse();
+        let mut kind = None;
+        for (method, args) in &calls {
+            let first = args.first().copied();
+            match *method {
+                "object" | "strictObject" | "looseObject" | "keys" | "extend" | "append" => {
+                    let Some(shape) = first.map(|a| self.local(a)) else {
+                        continue;
+                    };
+                    for pair in named(shape).into_iter().take(100) {
+                        let (key, value) = match pair.kind() {
+                            "shorthand_property_identifier" => (pair, pair),
+                            _ => match (field(pair, "key"), field(pair, "value")) {
+                                (Some(k), Some(v)) => (k, v),
+                                _ => continue,
+                            },
+                        };
+                        let key = self.text(key).trim_matches(['"', '\'']);
+                        let name = match prefix {
+                            "" => key.to_owned(),
+                            _ => format!("{prefix}.{key}"),
+                        };
+                        self.schema_within(value, &name, out, depth);
+                    }
+                    return;
+                }
+                // An element is not the value of the input.
+                "array" | "tuple" | "record" | "map" | "set" => return,
+                _ => {}
+            }
+            let number_in = |node: Node<'a>| self.constants(node).first()?.parse::<i64>().ok();
+            match *method {
+                "enum" | "nativeEnum" | "valid" | "allow" | "oneOf" | "equal" | "equals"
+                | "literal" | "isIn" => {
+                    // Only the list itself; what follows is a message or an option.
+                    let count = match *method {
+                        "valid" | "allow" | "equal" => args.len(),
+                        _ => 1,
+                    };
+                    for text in args.iter().take(count).flat_map(|a| self.constants(*a)) {
+                        out(prefix, Rank::Listed, text);
+                    }
+                }
+                "default" => {
+                    for text in first.iter().flat_map(|a| self.constants(*a)).take(1) {
+                        out(prefix, Rank::Default, text);
+                    }
+                }
+                "regex" | "pattern" | "matches" => {
+                    if let Some(text) = first.and_then(|a| self.matching(a)) {
+                        out(prefix, Rank::Listed, text);
+                    }
+                }
+                "number" | "int" | "isInt" | "isNumeric" | "isFloat" | "isDecimal" | "positive"
+                | "integer" => {
+                    let option = first.filter(|a| a.kind() == "object").and_then(|o| {
+                        let pairs = named(o);
+                        let limit = |name: &str| {
+                            pairs.iter().find_map(|p| {
+                                (self.text(field(*p, "key")?) == name)
+                                    .then(|| number_in(field(*p, "value")?))?
+                            })
+                        };
+                        limit("min").or_else(|| limit("max").map(|max| max.min(1)))
+                    });
+                    match (kind, option) {
+                        (_, Some(n)) => kind = Some(Kind::Number(n)),
+                        (Some(Kind::Number(_)), None) => {}
+                        _ => kind = Some(Kind::Number(1)),
+                    }
+                }
+                "min" | "gte" | "gt" | "max" | "lte" | "lt" | "length" | "isLength" => {
+                    let Some(limit) = first.and_then(number_in) else {
+                        continue;
+                    };
+                    let lower = matches!(*method, "min" | "gte" | "gt" | "length");
+                    let limit = limit.saturating_add(match *method {
+                        "gt" => 1,
+                        "lt" => -1,
+                        _ => 0,
+                    });
+                    kind = match kind {
+                        Some(Kind::Number(n)) if lower => Some(Kind::Number(n.max(limit))),
+                        Some(Kind::Number(n)) => Some(Kind::Number(n.min(limit))),
+                        Some(Kind::Text(n)) if lower => Some(Kind::Text(n.max(limit))),
+                        other => other,
+                    };
+                }
+                "string" | "isString" if kind.is_none() => kind = Some(Kind::Text(1)),
+                "email" | "isEmail" => kind = Some(Kind::Known("user@example.com")),
+                "url" | "uri" | "isURL" => kind = Some(Kind::Known("https://example.com/")),
+                "uuid" | "guid" | "isUUID" => {
+                    kind = Some(Kind::Known("3f2504e0-4f89-41d3-9a0c-0305e82c3301"));
+                }
+                "boolean" | "isBoolean" => kind = Some(Kind::Known("true")),
+                "date" | "isISO8601" | "isDate" => kind = Some(Kind::Known("2024-01-01")),
+                "datetime" => kind = Some(Kind::Known("2024-01-01T00:00:00Z")),
+                _ => {}
+            }
+        }
+        match kind {
+            Some(Kind::Number(n)) => out(prefix, Rank::Kind, n.to_string()),
+            // One letter is not worth telling: only a length that is asked for.
+            Some(Kind::Text(n)) if (2..=32).contains(&n) => {
+                out(prefix, Rank::Kind, "a".repeat(n as usize));
+            }
+            Some(Kind::Known(text)) => out(prefix, Rank::Kind, text.to_owned()),
+            _ => {}
+        }
+    }
+
+    /// `body('role').isIn([..])` as middleware: the input it names, and its values.
+    pub fn validated(
+        &self,
+        node: Node<'a>,
+        out: &mut dyn FnMut(ParamLocation, &str, Rank, String),
+    ) -> Option<()> {
+        let mut root = unwrap_expr(node);
+        while let Some(callee) = field(root, "function") {
+            match field(callee, "object") {
+                Some(object) if object.kind() == "call_expression" => root = object,
+                _ => break,
+            }
+        }
+        let callee = field(root, "function")?;
+        let location = match self.text(field(callee, "property").unwrap_or(callee)) {
+            "body" => ParamLocation::Body,
+            "query" => ParamLocation::Query,
+            "param" => ParamLocation::Path,
+            "header" => ParamLocation::Header,
+            _ => return None,
+        };
+        let name = self.literal(*named(field(root, "arguments")?).first()?)?;
+        self.schema(node, "", &mut |field, rank, text| {
+            if field.is_empty() {
+                out(location, &name, rank, text);
+            }
+        });
+        Some(())
+    }
+
+    /// Whether `node`, a part of a condition, is to hold for a request to be served, and
+    /// whether the other outcome is refused. `None` if the source does not say.
+    pub fn wanted(&self, node: Node<'a>) -> Option<(bool, bool)> {
+        let mut holds = true;
+        let mut node = node;
+        while let Some(parent) = node.parent() {
+            match parent.kind() {
+                "parenthesized_expression" => {}
+                "unary_expression" if self.text(parent).starts_with('!') => holds = !holds,
+                "binary_expression"
+                    if field(parent, "operator")
+                        .is_some_and(|op| matches!(op.kind(), "&&" | "||")) => {}
+                "if_statement" if field(parent, "condition") == Some(node) => {
+                    let branch = |name| field(parent, name).map_or("", |b| self.text(b));
+                    let then = branch("consequence");
+                    return if refuses(then) {
+                        Some((!holds, true))
+                    } else if holds {
+                        Some((true, refuses(branch("alternative"))))
+                    } else {
+                        // `if (x !== 'a') return ..` goes on with `a`.
+                        then.contains("return").then_some((true, false))
+                    };
+                }
+                _ => break,
+            }
+            node = parent;
+        }
+        holds.then_some((true, false))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Number(i64),
+    Text(i64),
+    Known(&'static str),
+}
+
+/// Whether code answers with an error.
+fn refuses(code: &str) -> bool {
+    static REFUSAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b(status|sendStatus|writeHead|code)\(\s*[45]\d\d|\bstatusCode\s*=\s*[45]\d\d|\bthrow\b|\bnext\(\s*[^\s)]|\breject\(",
+        )
+        .expect("a valid pattern")
+    });
+    code.len() <= MAX_BRANCH && REFUSAL.is_match(code)
+}
+
+fn number(text: &str) -> Option<String> {
+    let text = text.replace('_', "");
+    let plain = text.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    (plain && text.parse::<f64>().is_ok()).then_some(text)
+}
+
+/// A short text that `pattern` matches, checked against it. One that may start anywhere says
+/// too little of the whole value.
+fn matching(pattern: &str) -> Option<String> {
+    if pattern.len() > 200 || !pattern.starts_with('^') {
+        return None;
+    }
+    let hir = regex_syntax::parse(pattern).ok()?;
+    let mut out = String::new();
+    write_match(&hir, &mut out)?;
+    let limited = regex::RegexBuilder::new(pattern)
+        .size_limit(1 << 18)
+        .build()
+        .ok()?;
+    (!out.is_empty() && limited.is_match(&out)).then_some(out)
+}
+
+fn write_match(hir: &Hir, out: &mut String) -> Option<()> {
+    if out.len() > MAX_LENGTH {
+        return None;
+    }
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => {}
+        HirKind::Literal(literal) => out.push_str(std::str::from_utf8(&literal.0).ok()?),
+        HirKind::Class(Class::Unicode(class)) => {
+            let holds = |c: char| {
+                class
+                    .ranges()
+                    .iter()
+                    .any(|r| r.start() <= c && c <= r.end())
+            };
+            let usual = "1aA"
+                .chars()
+                .chain('b'..='z')
+                .chain('B'..='Z')
+                .chain('0'..='9');
+            let any = usual.chain('!'..='~').find(|c| holds(*c))?;
+            out.push(any);
+        }
+        HirKind::Class(Class::Bytes(_)) => return None,
+        HirKind::Repetition(repeated) => {
+            // `.*` alone matches nothing at all, which is no use as a value.
+            let times = match repeated.min {
+                0 if repeated.max == Some(1) => 0,
+                min => min.max(1),
+            };
+            for _ in 0..times {
+                write_match(&repeated.sub, out)?;
+            }
+        }
+        HirKind::Capture(group) => write_match(&group.sub, out)?,
+        HirKind::Concat(parts) => parts.iter().try_for_each(|part| write_match(part, out))?,
+        HirKind::Alternation(parts) => write_match(parts.first()?, out)?,
+    }
+    Some(())
+}
+
+/// The whole number next to a limit that satisfies, or fails, `value <op> limit`.
+pub(crate) fn beside(op: &str, limit: &str, holds: bool) -> Option<String> {
+    let limit: i64 = limit.parse().ok()?;
+    let value = match (op, holds) {
+        (">", true) | ("<=", false) => limit.checked_add(1)?,
+        ("<", true) | (">=", false) => limit.checked_sub(1)?,
+        _ => limit,
+    };
+    (value >= 0).then(|| value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_made_from_a_pattern() {
+        for (pattern, text) in [
+            (r"^\d+$", "1"),
+            (r"^[a-z]{3}-\d{2}$", "aaa-11"),
+            (r"^(asc|desc)$", "asc"),
+            (r"^https?:\/\/", "http://"),
+            (r"^[\w.+-]+@\w+\.com$", "1@1.com"),
+        ] {
+            assert_eq!(matching(pattern).as_deref(), Some(text), "{pattern}");
+        }
+        // Not known to Rust's engine, or without end.
+        assert_eq!(matching(r"^(?!admin)\w+$"), None);
+        assert_eq!(matching(r"^a{100000}$"), None);
+        assert_eq!(matching(r"solve/.*side"), None);
+    }
+
+    #[test]
+    fn secrets_are_told_by_their_name_and_their_look() {
+        for name in [
+            "password",
+            "resetToken",
+            "x-api-key",
+            "key",
+            "otpCode",
+            "code",
+            "userPass",
+        ] {
+            assert!(is_secret_name(name), "{name}");
+        }
+        for name in [
+            "sortKey",
+            "countryCode",
+            "passenger",
+            "keyword",
+            "pinned",
+            "author",
+        ] {
+            assert!(!is_secret_name(name), "{name}");
+        }
+        for text in [
+            "tRy1H4rd3rN0thIng",
+            "sk_live_1",
+            "eyJhbGciOi",
+            "0123456789abcdef0123",
+            "<b>",
+            "null",
+            " ",
+        ] {
+            assert!(!is_plain(text), "{text}");
+        }
+        for text in [
+            "wallet",
+            "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+            "https://example.com/Path1",
+            "user1@Example.com",
+        ] {
+            assert!(is_plain(text), "{text}");
+        }
+    }
+}

@@ -1,5 +1,6 @@
 //! Turns the registered layers into endpoints with full paths and middleware.
 
+use crate::examples::Examples;
 use crate::interp::{
     FileId, Func, Interp, Item, Layer, MAX_PATH, ObjId, Object, Value, param_patterns,
 };
@@ -301,6 +302,7 @@ impl<'a> Walk<'_, 'a> {
             .collect();
         let mut functions = Vec::new();
         let mut form = params::Form::default();
+        let mut examples = Examples::default();
         let funcs: Vec<Func<'a>> = std::iter::once(handler)
             .chain(middlewares)
             .flat_map(Item::funcs)
@@ -308,9 +310,17 @@ impl<'a> Walk<'_, 'a> {
         for func in funcs {
             chain_files.insert(func.file);
             functions.push(span(func.file, with_factory(func.node)));
-            params::collect(self.interp, func, &mut read, &mut form, &mut self.scan);
+            params::collect(
+                self.interp,
+                func,
+                &mut read,
+                &mut form,
+                &mut examples,
+                &mut self.scan,
+            );
         }
         let items: Vec<&Item<'a>> = std::iter::once(handler).chain(middlewares).collect();
+        params::validators(self.interp, &items, &mut examples);
         params::uploads(method, &items, form, self.interp.files, &mut read);
 
         let mut all: Vec<Param> = path_params(path)
@@ -332,6 +342,9 @@ impl<'a> Walk<'_, 'a> {
             read.into_iter()
                 .filter(|p| p.location != ParamLocation::Path),
         );
+        for param in &mut all {
+            param.examples = examples.best(param.location, &param.name);
+        }
 
         // Where the function the handler is named after is written. Wrappers come first.
         let funcs = handler.funcs();

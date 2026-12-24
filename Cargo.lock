@@ -1418,6 +1418,7 @@ dependencies = [
  "pc-core",
  "pc-js",
  "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "tempfile",

@@ -1,5 +1,6 @@
 //! Which request inputs a handler reads.
 
+use crate::examples::{Examples, Rank, Reader, beside};
 use crate::interp::{
     ANY_FILE, FORM, Func, Interp, Item, MAX_NAME, MULTER, NAMES, NO_FILE, Value, field,
     is_function_kind, named, param_patterns, unwrap_expr,
@@ -20,6 +21,9 @@ enum Alias {
     /// `req.body`, or `req.body.address` with `address` as the prefix.
     Part(ParamLocation, String),
 }
+
+/// One input: where it is, and its name.
+type Input = (ParamLocation, String);
 
 /// What is known of the multipart form a route takes, from the code that reads it.
 #[derive(Default)]
@@ -146,6 +150,7 @@ pub(crate) fn collect<'a>(
     func: Func<'a>,
     out: &mut Vec<Param>,
     form: &mut Form,
+    examples: &mut Examples,
     budget: &mut usize,
 ) {
     let patterns = param_patterns(func.node);
@@ -156,13 +161,34 @@ pub(crate) fn collect<'a>(
         interp,
         func,
         aliases: HashMap::new(),
+        values: HashMap::new(),
+        locals: HashMap::new(),
         out,
         form,
+        examples,
         budget,
         follow: FOLLOW,
     };
     scan.bind(*first, &Alias::Request);
     scan.body();
+}
+
+/// Adds the values that validators in the chain (`body('role').isIn([..])`) name.
+pub(crate) fn validators<'a>(interp: &Interp<'a>, items: &[&Item<'a>], examples: &mut Examples) {
+    let locals = HashMap::new();
+    for item in items {
+        if let Value::Source(file, node, scope) = item.value {
+            let reader = Reader {
+                interp,
+                file,
+                scope,
+                locals: &locals,
+            };
+            reader.validated(node, &mut |location, name, rank, text| {
+                examples.add(location, name, rank, text);
+            });
+        }
+    }
 }
 
 fn location_of(property: &str) -> Option<ParamLocation> {
@@ -192,8 +218,13 @@ struct Scan<'i, 'a, 'o> {
     interp: &'i Interp<'a>,
     func: Func<'a>,
     aliases: HashMap<&'a str, Alias>,
+    /// Names that hold the value of one input: `const page = Number(req.query.page)`.
+    values: HashMap<&'a str, Input>,
+    /// What the names declared in the function stand for.
+    locals: HashMap<&'a str, Node<'a>>,
     out: &'o mut Vec<Param>,
     form: &'o mut Form,
+    examples: &'o mut Examples,
     budget: &'o mut usize,
     follow: u32,
 }
@@ -255,9 +286,16 @@ impl<'a> Scan<'_, 'a, '_> {
                 "variable_declarator" => {
                     if let (Some(pattern), Some(value)) =
                         (field(node, "name"), field(node, "value"))
-                        && let Some(alias) = self.resolve(value)
                     {
-                        self.bind(pattern, &alias);
+                        if pattern.kind() == "identifier" {
+                            self.locals.insert(self.text(pattern), value);
+                            if let Some(input) = self.input(value) {
+                                self.values.insert(self.text(pattern), input);
+                            }
+                        }
+                        if let Some(alias) = self.resolve(value) {
+                            self.bind(pattern, &alias);
+                        }
                     }
                 }
                 "assignment_expression" => {
@@ -275,7 +313,222 @@ impl<'a> Scan<'_, 'a, '_> {
                 "call_expression" => self.call(node),
                 _ => {}
             }
+            self.example(node);
         }
+    }
+
+    /// The input whose value an expression is, as it was sent or converted.
+    fn input(&self, node: Node<'a>) -> Option<Input> {
+        let mut node = unwrap_expr(node);
+        for _ in 0..16 {
+            if let Some(Alias::Part(location, name)) = self.resolve(node)
+                && !name.is_empty()
+            {
+                return Some((location, name));
+            }
+            let inner = match node.kind() {
+                "identifier" => return self.values.get(self.text(node)).cloned(),
+                "binary_expression" => match field(node, "operator")?.kind() {
+                    "||" | "??" => field(node, "left")?,
+                    _ => return None,
+                },
+                "unary_expression" if self.text(node).starts_with('+') => field(node, "argument")?,
+                "call_expression" => {
+                    let callee = field(node, "function")?;
+                    match (field(callee, "object"), field(callee, "property")) {
+                        (Some(object), Some(property)) => match self.text(property) {
+                            "trim" | "toLowerCase" | "toUpperCase" | "toString" => object,
+                            "parseInt" | "parseFloat" => self.argument(node)?,
+                            "get" | "header"
+                                if matches!(self.resolve(object), Some(Alias::Request)) =>
+                            {
+                                let source = &self.interp.files[self.func.file];
+                                let name = pc_js::string_value(source, self.argument(node)?)?;
+                                return Some((ParamLocation::Header, name));
+                            }
+                            _ => return None,
+                        },
+                        _ => match self.text(callee) {
+                            "String" | "Number" | "parseInt" | "parseFloat" | "BigInt" => {
+                                self.argument(node)?
+                            }
+                            _ => return None,
+                        },
+                    }
+                }
+                _ => return None,
+            };
+            node = unwrap_expr(inner);
+        }
+        None
+    }
+
+    fn argument(&self, call: Node<'a>) -> Option<Node<'a>> {
+        named(field(call, "arguments")?).first().copied()
+    }
+
+    /// Notes the values that one piece of code says an input may have.
+    fn example(&mut self, node: Node<'a>) {
+        let mut found: Vec<(Input, Rank, String)> = Vec::new();
+        self.examples_in(node, &mut found);
+        for ((location, name), rank, text) in found {
+            self.examples.add(location, &name, rank, text);
+        }
+    }
+
+    fn examples_in(&self, node: Node<'a>, found: &mut Vec<(Input, Rank, String)>) -> Option<()> {
+        let reader = Reader {
+            interp: self.interp,
+            file: self.func.file,
+            scope: self.func.scope,
+            locals: &self.locals,
+        };
+        // Whether `node` is to be true, and how sure that makes of its values.
+        let wanted = || {
+            let (holds, sure) = reader.wanted(node)?;
+            Some((holds, if sure { Rank::Listed } else { Rank::Compared }))
+        };
+        let mut put = |input: &Input, rank, texts: Vec<String>| {
+            found.extend(texts.into_iter().map(|text| (input.clone(), rank, text)));
+        };
+        match node.kind() {
+            "binary_expression" => {
+                let (left, right) = (field(node, "left")?, field(node, "right")?);
+                let op = field(node, "operator")?.kind();
+                match op {
+                    "||" | "??" => put(&self.input(left)?, Rank::Default, reader.constants(right)),
+                    "in" => {
+                        let (true, rank) = wanted()? else {
+                            return None;
+                        };
+                        put(&self.input(left)?, rank, reader.constants(right));
+                    }
+                    "===" | "==" | "!==" | "!=" => {
+                        let (input, other) = match self.input(left) {
+                            Some(input) => (input, right),
+                            None => (self.input(right)?, left),
+                        };
+                        let looked_up = reader.looked_up(other);
+                        if !looked_up.is_empty() {
+                            put(&input, Rank::Listed, looked_up);
+                            return None;
+                        }
+                        let (holds, rank) = wanted()?;
+                        if holds == op.starts_with('=') {
+                            put(&input, rank, reader.constants(other));
+                        }
+                    }
+                    "<" | "<=" | ">" | ">=" => {
+                        let (input, other, op) = match self.input(left) {
+                            Some(input) => (input, right, op),
+                            None => {
+                                let turned = match op {
+                                    "<" => ">",
+                                    "<=" => ">=",
+                                    ">" => "<",
+                                    _ => "<=",
+                                };
+                                (self.input(right)?, left, turned)
+                            }
+                        };
+                        let limit = reader.constants(other);
+                        let (holds, _) = wanted()?;
+                        let value = beside(op, limit.first()?, holds);
+                        put(&input, Rank::Kind, value.into_iter().collect());
+                    }
+                    _ => {}
+                }
+            }
+            "switch_statement" => {
+                let input = self.input(field(node, "value")?)?;
+                for case in named(field(node, "body")?) {
+                    if let Some(value) = field(case, "value") {
+                        put(&input, Rank::Compared, reader.constants(value));
+                    }
+                }
+            }
+            // `COLUMNS[req.query.sort]`
+            "subscript_expression" => {
+                let input = self.input(field(node, "index")?)?;
+                let table = field(node, "object")?;
+                if self.resolve(table).is_none() && !is_written(node) {
+                    put(&input, Rank::Compared, reader.keys(table));
+                }
+            }
+            "unary_expression" if self.text(node).starts_with('+') => {
+                put(&self.input(node)?, Rank::Kind, vec!["1".to_owned()]);
+            }
+            // `{ page = 1 }` and `{ page: p = 1 }`
+            "object_assignment_pattern" | "assignment_pattern" => {
+                let name = field(node, "left")?;
+                let Some(Alias::Part(location, name)) = self.aliases.get(self.text(name)) else {
+                    return None;
+                };
+                let default = reader.constants(field(node, "right")?);
+                put(&(*location, name.clone()), Rank::Default, default);
+            }
+            "call_expression" => {
+                let callee = field(node, "function")?;
+                let first = self.argument(node);
+                let Some(property) = field(callee, "property") else {
+                    if matches!(self.text(callee), "Number" | "parseInt" | "parseFloat") {
+                        put(&self.input(first?)?, Rank::Kind, vec!["1".to_owned()]);
+                    }
+                    return None;
+                };
+                let object = field(callee, "object")?;
+                match self.text(property) {
+                    "includes" | "has" | "hasOwnProperty" | "hasOwn" | "test" | "match"
+                    | "startsWith" | "endsWith" => {
+                        let (true, rank) = wanted()? else {
+                            return None;
+                        };
+                        match self.text(property) {
+                            "includes" | "has" | "hasOwnProperty"
+                                if self.input(object).is_none() =>
+                            {
+                                put(&self.input(first?)?, rank, reader.constants(object));
+                            }
+                            "hasOwn" => {
+                                let args = named(field(node, "arguments")?);
+                                let input = self.input(*args.get(1)?)?;
+                                put(&input, rank, reader.keys(first?));
+                            }
+                            "test" => {
+                                let text = reader.matching(object).into_iter().collect();
+                                put(&self.input(first?)?, rank, text);
+                            }
+                            "match" => {
+                                let text = reader.matching(first?).into_iter().collect();
+                                put(&self.input(object)?, rank, text);
+                            }
+                            // The value holds the text.
+                            _ => put(&self.input(object)?, rank, reader.constants(first?)),
+                        }
+                    }
+                    "parseInt" | "parseFloat" | "isInteger" if self.text(object) == "Number" => {
+                        put(&self.input(first?)?, Rank::Kind, vec!["1".to_owned()]);
+                    }
+                    // `USERS.get(id)`
+                    "get" => {
+                        let input = self.input(first?)?;
+                        put(&input, Rank::Compared, reader.constants(object));
+                    }
+                    "parse" | "safeParse" | "parseAsync" | "safeParseAsync" | "validate"
+                    | "validateAsync" | "validateSync" => {
+                        let Some(Alias::Part(location, prefix)) = self.resolve(first?) else {
+                            return None;
+                        };
+                        reader.schema(object, &prefix, &mut |name, rank, text| {
+                            put(&(location, name.to_owned()), rank, vec![text]);
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Some(())
     }
 
     /// `req.file`, which an upload middleware sets. Its field is named by the middleware.
@@ -436,7 +689,12 @@ impl<'a> Scan<'_, 'a, '_> {
             .enumerate()
             .filter_map(|(i, a)| Some((i, self.resolve(*a)?)))
             .collect();
-        if passed.is_empty() {
+        let values: Vec<(usize, Input)> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| Some((i, self.input(*a)?)))
+            .collect();
+        if passed.is_empty() && values.is_empty() {
             return;
         }
         let Some(target) = self.callee(callee) else {
@@ -450,14 +708,22 @@ impl<'a> Scan<'_, 'a, '_> {
             interp: self.interp,
             func: target,
             aliases: HashMap::new(),
+            values: HashMap::new(),
+            locals: HashMap::new(),
             out: self.out,
             form: self.form,
+            examples: self.examples,
             budget: self.budget,
             follow: self.follow - 1,
         };
         for (i, alias) in &passed {
             if let Some(pattern) = patterns.get(*i) {
                 scan.bind(*pattern, alias);
+            }
+        }
+        for (i, input) in values {
+            if let Some(name) = patterns.get(i).filter(|p| p.kind() == "identifier") {
+                scan.values.insert(scan.text(*name), input);
             }
         }
         scan.body();
@@ -552,6 +818,12 @@ impl<'a> Scan<'_, 'a, '_> {
             _ => {}
         }
     }
+}
+
+/// `table[key] = ..`
+fn is_written(node: Node<'_>) -> bool {
+    node.parent()
+        .is_some_and(|p| p.kind() == "assignment_expression" && field(p, "left") == Some(node))
 }
 
 fn is_callee(node: Node<'_>) -> bool {

@@ -53,6 +53,10 @@ pub(crate) struct Func<'a> {
 pub(crate) enum Value<'a> {
     Unknown,
     Str(Rc<str>),
+    /// A number as it is written.
+    Num(&'a str),
+    /// A regular expression or a validator (`z.object({ .. })`), kept as its source.
+    Source(FileId, Node<'a>, ScopeId),
     Array(Rc<List<'a>>),
     Obj(ObjId),
     Func(Func<'a>),
@@ -956,6 +960,8 @@ impl<'a> Interp<'a> {
                 Some(text) => self.string(&text),
                 None => Value::Unknown,
             },
+            "number" => Value::Num(self.text(file, node)),
+            "regex" => Value::Source(file, node, scope),
             "template_string" => {
                 let mut out = String::new();
                 let mut at = node.start_byte() + 1;
@@ -1147,6 +1153,13 @@ impl<'a> Interp<'a> {
                         self.construct(class, args)
                     }
                     Value::Package(p) if is_router_factory(&p) => self.new_router(file, false),
+                    // As the list it is made from.
+                    Value::Unknown if matches!(self.text(file, constructor), "Set" | "Map") => {
+                        match args.first() {
+                            Some(list) => self.eval(file, *list, scope),
+                            None => Value::Unknown,
+                        }
+                    }
                     _ => Value::Unknown,
                 }
             }
@@ -1237,7 +1250,18 @@ impl<'a> Interp<'a> {
                 }
                 Value::Package(p) => {
                     let target = self.property(&Value::Package(p), method);
-                    return self.apply(file, target, &args, scope);
+                    return self.call_package(file, node, target, &args, scope);
+                }
+                // The next call of a validator's chain.
+                Value::Source(_, of, _) if of.kind() == "call_expression" => {
+                    self.apply(file, Value::Unknown, &args, scope);
+                    return Value::Source(file, node, scope);
+                }
+                Value::Unknown if self.text(file, callee) == "Object.freeze" => {
+                    return match args.first() {
+                        Some(of) => self.eval(file, *of, scope),
+                        None => Value::Unknown,
+                    };
                 }
                 // e.g. `db.connect().then(start)`
                 _ => return self.apply(file, Value::Unknown, &args, scope),
@@ -1245,7 +1269,23 @@ impl<'a> Interp<'a> {
         }
 
         let target = self.eval(file, callee, scope);
-        self.apply(file, target, &args, scope)
+        self.call_package(file, node, target, &args, scope)
+    }
+
+    /// `apply`, which keeps the source of a validator.
+    fn call_package(
+        &mut self,
+        file: FileId,
+        node: Node<'a>,
+        target: Value<'a>,
+        args: &[Node<'a>],
+        scope: ScopeId,
+    ) -> Value<'a> {
+        let validator = matches!(&target, Value::Package(p) if is_validator(p));
+        match self.apply(file, target, args, scope) {
+            Value::Unknown if validator => Value::Source(file, node, scope),
+            value => value,
+        }
     }
 
     fn apply(
@@ -1652,6 +1692,15 @@ const ERROR_WRAPPERS: [&str; 14] = [
 fn is_wrapper(name: &str) -> bool {
     let last = name.rsplit('.').next().unwrap_or(name).to_lowercase();
     ERROR_WRAPPERS.contains(&last.as_str())
+}
+
+fn is_validator(package: &str) -> bool {
+    ["zod", "joi", "@hapi/joi", "yup", "express-validator"]
+        .iter()
+        .any(|name| {
+            let rest = package.strip_prefix(name);
+            rest.is_some_and(|r| r.is_empty() || r.starts_with(['.', '/']))
+        })
 }
 
 fn is_router_factory(package: &str) -> bool {

@@ -6,6 +6,7 @@ mod analysis;
 mod bindings;
 mod config;
 mod deps;
+mod examples;
 mod graph;
 mod hosts;
 mod interp;
@@ -15,6 +16,8 @@ mod params;
 mod routes;
 mod select;
 
+#[cfg(test)]
+mod examples_tests;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
