@@ -24,20 +24,21 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
 
 ## C. Current work
-Workers started at 10:02: engine 2 on the image leak, ui 2 on the visible tour of the real application, scanners 1 on finding an
-ordinary request that works. Nothing of the lead's own is half done. Worktree at `41ff6e0` or one commit later (this file). Not committed on purpose:
-`overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs` (logs of earlier sessions, kept). Running: the
-watcher (its own tab). No servers or tests of mine.
+Contracts are done (`d6795b5`) and the workers were told at 10:13 to merge `build/proofcell` after their present task: engine 2 on the image
+leak, ui 2 on the visible tour, scanners 1 on finding an ordinary request that works. Nothing of the lead's own is half done. Worktree at
+`71a3227`. Not committed on purpose: `overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs` (logs of
+earlier sessions, kept). Running: the watcher in its own tab. It was gone at 10:08 without a trace (tab closed or killed, not known); lead 2
+started it again at 10:13. No servers or tests of mine.
 
 ## D. Verification
-On `ab512a2` (no code changed since): fast Rust tests 294 passed, clippy and fmt clean, `pnpm check` 84/84 and build, `pnpm e2e` 51/51.
-On `2f23abe`: sandbox Docker suite 27/27, image tests 7/7, live detectors 12/12. On `aa7a4f6`: `e2e.mjs` (24 runs) and `controls.mjs` passed.
-Not run on HEAD: the Docker suites and the two scripts; about 77 lines of core, server and scanner code changed since. Names and
-results: `.proofcell/test-names.txt`. Not tested of the team tool: a real usage limit, and the 95% stop (read from the same
-figures, but never reached).
+On `d6795b5`: `cargo test -p pc-core -p pc-server` 101 passed (62 + 19 + 20), clippy and fmt of the whole workspace clean, UI `tsc` clean. Not run on it: tests of
+the other crates, UI tests, every Docker suite, `e2e.mjs`, `controls.mjs`, the samples API against a real server.
+On `ab512a2`: fast Rust tests 294 passed, `pnpm check` 84/84 and build, `pnpm e2e` 51/51. On `2f23abe`: sandbox Docker suite 27/27, image tests 7/7, live
+detectors 12/12. On `aa7a4f6`: `e2e.mjs` (24 runs) and `controls.mjs` passed. Names and results: `.proofcell/test-names.txt`. Not tested of the team tool: a
+real usage limit, the 95% stop, the two changes of `71a3227` beyond starting the watcher.
 
 ## E. Outstanding
-- The "Lead" list in `OVERNIGHT_TASKS.md`; first the two contracts, because engine 2 and ui 2 will need them.
+- The "Lead" list in `OVERNIGHT_TASKS.md`, from 2.
 - Budget: weekly limit 81% used at 10:00, resets Tuesday 2026-12-29 03:30; the status line shows it. At 90%: start nothing new,
   finish, merge, run the final regression, write the final report. The tool starts nothing from 95% on.
 - Engine runs on Opus because the user chose that model in the engine's tab at 09:52; the others on Sonnet.
@@ -50,14 +51,9 @@ figures, but never reached).
 ## F. Next actions
 1. Start `node "C:/Projects/cybersec project/overnight/team/team.mjs" wait` in the background (run_in_background). It returns when a worker is
    idle, in trouble or replaced; deal with it, then start it again. The Stop hook insists on it.
-2. Do the contracts: (a) `Param.examples: Vec<String>` in `crates/pc-core/src/model.rs` (line 69; `#[serde(default, skip_serializing_if = "Vec::is_empty")]`,
-   as neighbouring fields do), filled by the engine, used by the scanners. (b) `GET`, `PUT` and `DELETE /api/projects/{id}/samples?endpoint=<id>`:
-   PUT takes a `Sample`, writes it under `samples` into the settings text Proofcell keeps, leaves everything else in it as it is,
-   validates like `PUT /settings` and is written to the audit log. Tests in `crates/pc-server/tests/lifecycle.rs`; `cargo test -p pc-core` writes the UI
-   types; describe both in `API.md`. Commit, then tell engine, scanners and ui to merge `build/proofcell`.
-3. Review and merge what workers report (`git diff build/proofcell...claude/<branch>`), run targeted tests on the merged commit, hand out the
+2. Review and merge what workers report (`git diff build/proofcell...claude/<branch>`), run targeted tests on the merged commit, hand out the
    next task. For the image removal and samples: one targeted review by the `project-security` agent.
-4. When the lists are done: every suite on one commit (fast tests, both Docker suites, detectors, `e2e.mjs`, `controls.mjs`, UI check and
+3. When the lists are done: every suite on one commit (fast tests, both Docker suites, detectors, `e2e.mjs`, `controls.mjs`, UI check and
    browser tests, visible tour, start from a clean copy), then the final report.
 
 ## G. Constraints
@@ -77,3 +73,6 @@ The user's rules, all still in force:
   no extension of the live NoSQL check.
 - Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. Heavy commands through `overnight/heavy.mjs`; long suites in parts that
   finish in minutes; never overload the machine (about 2 GB free).
+
+---
+Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack lead --code 68db80 --next "<your first action, in your own words>"`
