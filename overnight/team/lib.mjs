@@ -9,11 +9,12 @@ export const STATE = join(ROOT, ".proofcell/team");
 export const HANDOFFS = join(ROOT, "overnight/handoffs");
 mkdirSync(STATE, { recursive: true });
 
-/** Who works where. `window` is only the fallback for a session that does not report its own. */
+/** Who works where. `window` is the auto-compact window of the model, against which Claude Code counts the percentage; only
+ * a fallback for a session that does not report its own figure. */
 export const ROLES = {
-  lead: { tree: ".", model: "opus", effort: "high", window: 1_000_000 },
+  lead: { tree: ".", model: "opus", effort: "high", window: 500_000 },
   // Set to Opus by the user in the engine tab on 2026-12-24.
-  engine: { tree: ".claude/worktrees/engine-ac21cc", model: "opus", effort: "high", window: 1_000_000 },
+  engine: { tree: ".claude/worktrees/engine-ac21cc", model: "opus", effort: "high", window: 500_000 },
   scanners: { tree: ".claude/worktrees/scanners", model: "sonnet", effort: "high", window: 400_000 },
   ui: { tree: ".claude/worktrees/ui-51aae2", model: "sonnet", effort: "high", window: 400_000 },
   // Only for testing the rollover itself, with thresholds it reaches at once.
@@ -26,6 +27,7 @@ export const read = (file, fallback = null) => { try { return JSON.parse(readFil
 export const write = (file, value) => { const part = `${file}.${process.pid}.part`; writeFileSync(part, JSON.stringify(value, null, 1)); renameSync(part, file); };
 export const teamFile = join(STATE, "team.json");
 export const contextFile = (session) => join(STATE, `context-${session}.json`);
+export const waitFile = join(STATE, "waiting.json");
 export const readyFile = (role) => join(STATE, `ready-${role}.json`);
 export const handoff = (role) => join(HANDOFFS, `${role}.md`);
 export const tree = (role) => resolve(ROOT, ROLES[role].tree);

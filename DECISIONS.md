@@ -35,3 +35,4 @@
 | A source finding inside a handler belongs to the endpoint of that handler, wherever the handler is written | Endpoints that only load the same file were blamed for it. A handler that serves two endpoints names neither |
 | No check passes on an endpoint whose ordinary request never succeeded, unless one of its own requests did | On Juice Shop `/redirect` answered 406 to everything, and "open redirect: passed" stood next to a real open redirect |
 | A lockfile that no longer matches `package.json` stops the build | npm would quietly install other versions, and the run would test something the project does not run. What cannot be judged for certain, such as tags and prereleases, is left to npm |
+| A sample request is spliced into the settings text instead of writing the whole file anew | The user's own order and layout stay. The audit log names the endpoint only, because a request can hold a password |

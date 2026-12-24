@@ -1,0 +1,5 @@
+{
+  "entry": "server.js",
+  "port": 3000,
+  "identities": [{ "role": "anonymous" }]
+}

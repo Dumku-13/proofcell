@@ -108,6 +108,11 @@ impl Guard {
         self.write("-", action, true, Some(what.to_owned()))
     }
 
+    /// Notes a change the user made that decides what later runs send. Call before making it.
+    pub fn record(&self, action: &str, what: &str) -> Result<(), GuardError> {
+        self.write("-", action, true, Some(what.to_owned()))
+    }
+
     fn set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
         self.inner
             .sandboxes

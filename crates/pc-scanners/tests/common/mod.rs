@@ -74,6 +74,7 @@ pub fn endpoint(
                     },
                     file: file.into(),
                     line: 1,
+                    examples: vec![],
                 }
             })
             .collect(),
