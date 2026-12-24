@@ -29,8 +29,8 @@ Start: `powershell -ExecutionPolicy Bypass -File start.ps1`
 
 | Suite | Commit | Result |
 |---|---|---|
-| Fast Rust tests, whole workspace | `d6208cb` with the fixes of `2f23abe` | 292 passed. Later changes: the tests of the crates they touch, all passed |
-| Lint and format | `633ea75` | clean |
+| Fast Rust tests, whole workspace | `5242b33` | 294 passed |
+| Lint and format | `5242b33` | clean |
 | Sandbox isolation, limits, clean-up (Docker) | `2f23abe` | 27 of 27 |
 | Image building (Docker) | `2f23abe` | 7 of 7 |
 | Live detectors (Docker) | `2f23abe` | 12 of 12 |
