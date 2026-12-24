@@ -926,3 +926,36 @@ app.post("/b", {second}.single("f"), (req, res) => res.end());
     assert_eq!(owner("other").as_deref(), Some("POST /a"));
     assert_eq!(owner("keep"), None);
 }
+
+#[test]
+fn a_secret_one_route_reads_belongs_to_that_route() {
+    let owner = |declare: &str, after: &str| {
+        let source = format!(
+            r#"const express = require("express"); const jwt = require("jsonwebtoken");
+const app = express();
+{declare}
+app.post("/a", (req, res) => res.send(jwt.sign({{}}, KEY_SECRET)));
+app.get("/b", (req, res) => res.send("b"));
+{after}
+"#
+        );
+        let found = scan(&[("app.js", &source)]);
+        let found = found
+            .iter()
+            .find(|f| f.rule_id.starts_with("static.secret."));
+        found.unwrap().endpoint_id.clone()
+    };
+    let constant = r#"const KEY_SECRET = "dev-signing-value-1";"#;
+    assert_eq!(owner(constant, "").as_deref(), Some("POST /a"));
+    // Handed on, or read by something that is not a route: every route of the file keeps it.
+    for after in [
+        "module.exports = { KEY_SECRET };",
+        "exports.key = KEY_SECRET;",
+        "app.use(check(KEY_SECRET));",
+        "export { KEY_SECRET };",
+    ] {
+        assert_eq!(owner(constant, after), None, "{after}");
+    }
+    let exported = format!("export {constant}");
+    assert_eq!(owner(&exported, ""), None);
+}
