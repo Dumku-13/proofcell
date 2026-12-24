@@ -1,7 +1,7 @@
 //! Which request inputs a handler reads.
 
-use crate::examples::{Examples, Rank, Reader, beside, is_id};
-use crate::guards::{Code, Fate};
+use crate::examples::{Basis, Examples, Rank, Reader, beside, is_id};
+use crate::guards::{Code, Place};
 use crate::interp::{
     ANY_FILE, FORM, Func, Interp, Item, MAX_NAME, MULTER, NAMES, NO_FILE, Value, field,
     is_function_kind, named, param_patterns, unwrap_expr,
@@ -45,7 +45,7 @@ pub(crate) fn uploads(
     read: &mut Vec<Param>,
 ) {
     let written = |item: &&Item<'_>| {
-        let (id, node) = item.source?;
+        let (id, node, _) = item.source?;
         let kind = match &item.value {
             Value::Package(value) => value.strip_prefix(FORM)?.to_owned(),
             // `const upload = multer()` written further down than the code that uses it.
@@ -99,7 +99,7 @@ pub(crate) fn uploads(
         read.push(file("file", &at));
     } else if form.reads_file && !none {
         let first = items.first().and_then(|i| i.source);
-        if let Some((id, node)) = first {
+        if let Some((id, node, _)) = first {
             let at = (files[id].path.clone(), node.start_position().row as u32 + 1);
             read.push(file("file", &at));
         }
@@ -151,7 +151,7 @@ pub(crate) fn collect<'a>(
     func: Func<'a>,
     out: &mut Vec<Param>,
     form: &mut Form,
-    examples: &mut Examples,
+    examples: &mut Examples<'a>,
     budget: &mut usize,
 ) {
     let patterns = param_patterns(func.node);
@@ -175,15 +175,15 @@ pub(crate) fn collect<'a>(
     scan.body();
 }
 
-/// Adds the values that validators in the chain (`body('role').isIn([..])`) name, unless their
-/// outcome may decide over a 401 or a 403. The functions of the chain were read before.
-pub(crate) fn validators<'a>(interp: &Interp<'a>, items: &[&Item<'a>], examples: &mut Examples) {
-    let fate = match examples.validated {
-        Some(fate) => fate,
-        // It is not seen who asks for it.
-        None if examples.closed => return,
-        None => Fate::Ended,
-    };
+/// Adds the values that validators in the chain (`body('role').isIn([..])`) name. The
+/// functions of the chain, which may ask for the outcome, were read before.
+pub(crate) fn validators<'a>(
+    interp: &Interp<'a>,
+    items: &[&Item<'a>],
+    examples: &mut Examples<'a>,
+) {
+    let asked: Option<Vec<_>> = std::mem::take(&mut examples.asked).into_iter().collect();
+    let asked = asked.filter(|places| !places.is_empty());
     let (locals, code) = (HashMap::new(), Code::default());
     let mut found = Vec::new();
     for item in items {
@@ -196,13 +196,30 @@ pub(crate) fn validators<'a>(interp: &Interp<'a>, items: &[&Item<'a>], examples:
                 code: &code,
                 steps: &examples.steps,
             };
+            let registered = item
+                .source
+                .map(|(f, n, _)| (f, n.start_byte(), n.end_byte()));
+            let mut spans = vec![(file, node.start_byte(), node.end_byte())];
+            spans.extend(registered);
+            let place = |spans| {
+                Basis::of(Some(Place {
+                    spans,
+                    names: vec![],
+                }))
+            };
+            let refused = asked.as_ref().map_or(Basis::Condition, |asked| {
+                let answers = asked.iter().flat_map(|p| p.spans.clone());
+                place(answers.chain(spans.clone()).collect())
+            });
+            let written = place(spans);
             reader.validated(node, &mut |location, name, rank, text| {
-                found.push((location, name.to_owned(), rank, text));
+                let basis = Basis::validated(rank, &text, &written, &refused);
+                found.push((location, name.to_owned(), rank, text, basis));
             });
         }
     }
-    for (location, name, rank, text) in found {
-        examples.add(location, &name, rank, text, fate);
+    for (location, name, rank, text, basis) in found {
+        examples.add((location, &name), rank, text, basis);
     }
 }
 
@@ -240,7 +257,7 @@ struct Scan<'i, 'a, 'o> {
     code: Code<'a>,
     out: &'o mut Vec<Param>,
     form: &'o mut Form,
-    examples: &'o mut Examples,
+    examples: &'o mut Examples<'a>,
     budget: &'o mut usize,
     follow: u32,
 }
@@ -298,7 +315,7 @@ impl<'a> Scan<'_, 'a, '_> {
         let files = self.interp.files;
         let source = &files[self.func.file].source;
         let nodes = self.code.read(self.func.node, body, source);
-        self.examples.closed |= self.code.is_closed_to_some();
+        self.examples.closed |= self.code.too_large;
         *self.budget = self.budget.saturating_sub(nodes.len());
         for node in nodes {
             match node.kind() {
@@ -339,21 +356,12 @@ impl<'a> Scan<'_, 'a, '_> {
         }
     }
 
-    /// Notes what becomes of `validationResult(req)`.
+    /// Notes whether a failure in `validationResult(req)` is refused plainly.
     fn validation(&mut self, node: Node<'a>) {
         let callee = field(node, "function").map_or("", |f| self.text(f));
         if callee.rsplit('.').next() == Some("validationResult") {
-            let fate = self.fate(node);
-            let known = &mut self.examples.validated;
-            *known = Some(known.map_or(fate, |known| known.max(fate)));
-        }
-    }
-
-    fn fate(&self, node: Node<'a>) -> Fate {
-        if self.code.is_readable() {
-            self.reader().fate(node)
-        } else {
-            Fate::Opens
+            let place = self.reader().outcome(node, node);
+            self.examples.asked.push(place);
         }
     }
 
@@ -428,22 +436,13 @@ impl<'a> Scan<'_, 'a, '_> {
                 | "assignment_pattern"
                 | "call_expression"
         );
-        if !of_interest || !self.code.is_readable() || !self.examples.steps.spend(1) {
+        if !of_interest || self.code.too_large || !self.examples.steps.spend(1) {
             return;
         }
-        let mut found: Vec<(Input, Rank, String)> = Vec::new();
+        let mut found = Vec::new();
         self.examples_in(node, &mut found);
-        // That it is a number says nothing of which one.
-        let telling = found
-            .iter()
-            .any(|(_, rank, text)| *rank < Rank::Default || (*rank == Rank::Kind && text != "1"));
-        let fate = if telling {
-            self.fate(node)
-        } else {
-            Fate::Ended
-        };
-        for ((location, name), rank, text) in found {
-            self.examples.add(location, &name, rank, text, fate);
+        for ((location, name), rank, text, basis) in found {
+            self.examples.add((location, &name), rank, text, basis);
         }
     }
 
@@ -458,7 +457,11 @@ impl<'a> Scan<'_, 'a, '_> {
         }
     }
 
-    fn examples_in(&self, node: Node<'a>, found: &mut Vec<(Input, Rank, String)>) -> Option<()> {
+    fn examples_in(
+        &self,
+        node: Node<'a>,
+        found: &mut Vec<(Input, Rank, String, Basis<'a>)>,
+    ) -> Option<()> {
         let reader = self.reader();
         // Whether `node` is to be true, and how sure that makes of its values.
         let wanted = || {
@@ -470,20 +473,27 @@ impl<'a> Scan<'_, 'a, '_> {
             true => Rank::Stored,
             false => Rank::Compared,
         };
-        let mut put = |input: &Input, rank, texts: Vec<String>| {
-            found.extend(texts.into_iter().map(|text| (input.clone(), rank, text)));
+        let mut put = |input: &Input, rank, texts: Vec<String>, basis: Basis<'a>| {
+            let texts = texts.into_iter();
+            found.extend(texts.map(|text| (input.clone(), rank, text, basis.clone())));
         };
+        let default = |value| Basis::of(Some(reader.place(&[node], value)));
+        let no = Basis::Condition;
         match node.kind() {
             "binary_expression" => {
                 let (left, right) = (field(node, "left")?, field(node, "right")?);
                 let op = field(node, "operator")?.kind();
                 match op {
-                    "||" | "??" => put(&self.input(left)?, Rank::Default, reader.constants(right)),
+                    "||" | "??" => {
+                        let input = self.input(left)?;
+                        let texts = reader.constants(right);
+                        put(&input, Rank::Default, texts, default(right));
+                    }
                     "in" => {
                         let (true, rank) = wanted()? else {
                             return None;
                         };
-                        put(&self.input(left)?, rank, reader.constants(right));
+                        put(&self.input(left)?, rank, reader.constants(right), no);
                     }
                     "===" | "==" | "!==" | "!=" => {
                         let (input, other) = match self.input(left) {
@@ -492,12 +502,14 @@ impl<'a> Scan<'_, 'a, '_> {
                         };
                         let (rank, looked_up) = reader.looked_up(other);
                         if !looked_up.is_empty() {
-                            put(&input, rank, looked_up);
+                            let place = (rank == Rank::Stored).then(|| reader.record(node));
+                            put(&input, rank, looked_up, Basis::of(place.flatten()));
                             return None;
                         }
                         let (holds, rank) = wanted()?;
                         if holds == op.starts_with('=') {
-                            put(&input, rank, reader.constants(other));
+                            let texts = reader.constants(other);
+                            put(&input, rank, texts, Basis::of(reader.refusal(node, other)));
                         }
                     }
                     "<" | "<=" | ">" | ">=" => {
@@ -516,7 +528,7 @@ impl<'a> Scan<'_, 'a, '_> {
                         let limit = reader.constants(other);
                         let (holds, _) = wanted()?;
                         let value = beside(op, limit.first()?, holds);
-                        put(&input, Rank::Kind, value.into_iter().collect());
+                        put(&input, Rank::Kind, value.into_iter().collect(), no);
                     }
                     _ => {}
                 }
@@ -524,7 +536,7 @@ impl<'a> Scan<'_, 'a, '_> {
             "switch_statement" => {
                 let input = self.input(field(node, "value")?)?;
                 for value in reader.accepted_cases(node) {
-                    put(&input, Rank::Compared, reader.constants(value));
+                    put(&input, Rank::Compared, reader.constants(value), no.clone());
                 }
             }
             // `COLUMNS[req.query.sort]`
@@ -532,11 +544,16 @@ impl<'a> Scan<'_, 'a, '_> {
                 let input = self.input(field(node, "index")?)?;
                 let table = field(node, "object")?;
                 if self.resolve(table).is_none() && !reader.is_written(node) {
-                    put(&input, entry(&input), reader.keys(table));
+                    put(&input, entry(&input), reader.keys(table), no);
                 }
             }
             "unary_expression" if self.text(node).starts_with('+') => {
-                put(&self.input(node)?, Rank::Kind, vec!["1".to_owned()]);
+                put(
+                    &self.input(node)?,
+                    Rank::Kind,
+                    vec!["1".to_owned()],
+                    Basis::Free,
+                );
             }
             // `{ page = 1 }` and `{ page: p = 1 }`
             "object_assignment_pattern" | "assignment_pattern" => {
@@ -544,15 +561,22 @@ impl<'a> Scan<'_, 'a, '_> {
                 let Some(Alias::Part(location, name)) = self.aliases.get(self.text(name)) else {
                     return None;
                 };
-                let default = reader.constants(field(node, "right")?);
-                put(&(*location, name.clone()), Rank::Default, default);
+                let value = field(node, "right")?;
+                let input = (*location, name.clone());
+                put(
+                    &input,
+                    Rank::Default,
+                    reader.constants(value),
+                    default(value),
+                );
             }
             "call_expression" => {
                 let callee = field(node, "function")?;
                 let first = self.argument(node);
                 let Some(property) = field(callee, "property") else {
                     if matches!(self.text(callee), "Number" | "parseInt" | "parseFloat") {
-                        put(&self.input(first?)?, Rank::Kind, vec!["1".to_owned()]);
+                        let input = self.input(first?)?;
+                        put(&input, Rank::Kind, vec!["1".to_owned()], Basis::Free);
                     }
                     return None;
                 };
@@ -567,40 +591,47 @@ impl<'a> Scan<'_, 'a, '_> {
                             "includes" | "has" | "hasOwnProperty"
                                 if self.input(object).is_none() =>
                             {
-                                put(&self.input(first?)?, rank, reader.constants(object));
+                                let place = (self.text(property) == "includes")
+                                    .then(|| reader.refusal(node, object));
+                                let basis = Basis::of(place.flatten());
+                                put(&self.input(first?)?, rank, reader.constants(object), basis);
                             }
                             "hasOwn" => {
                                 let args = named(field(node, "arguments")?);
                                 let input = self.input(*args.get(1)?)?;
-                                put(&input, rank, reader.keys(first?));
+                                put(&input, rank, reader.keys(first?), no);
                             }
                             "test" => {
                                 let text = reader.matching(object).into_iter().collect();
-                                put(&self.input(first?)?, rank, text);
+                                put(&self.input(first?)?, rank, text, no);
                             }
                             "match" => {
                                 let text = reader.matching(first?).into_iter().collect();
-                                put(&self.input(object)?, rank, text);
+                                put(&self.input(object)?, rank, text, no);
                             }
                             // The value holds the text.
-                            _ => put(&self.input(object)?, rank, reader.constants(first?)),
+                            _ => put(&self.input(object)?, rank, reader.constants(first?), no),
                         }
                     }
                     "parseInt" | "parseFloat" | "isInteger" if self.text(object) == "Number" => {
-                        put(&self.input(first?)?, Rank::Kind, vec!["1".to_owned()]);
+                        let input = self.input(first?)?;
+                        put(&input, Rank::Kind, vec!["1".to_owned()], Basis::Free);
                     }
                     // `USERS.get(id)`
                     "get" => {
                         let input = self.input(first?)?;
-                        put(&input, entry(&input), reader.constants(object));
+                        put(&input, entry(&input), reader.constants(object), no);
                     }
                     "parse" | "safeParse" | "parseAsync" | "safeParseAsync" | "validate"
                     | "validateAsync" | "validateSync" => {
                         let Some(Alias::Part(location, prefix)) = self.resolve(first?) else {
                             return None;
                         };
+                        let written = default(object);
+                        let refused = Basis::of(reader.outcome(node, object));
                         reader.schema(object, &prefix, &mut |name, rank, text| {
-                            put(&(location, name.to_owned()), rank, vec![text]);
+                            let basis = Basis::validated(rank, &text, &written, &refused);
+                            put(&(location, name.to_owned()), rank, vec![text], basis);
                         });
                     }
                     _ => {}
@@ -622,7 +653,8 @@ impl<'a> Scan<'_, 'a, '_> {
 
     /// `upload.single('x')(req, res, next)` and the like, and the hand-written readers of a
     /// form: `form.parse(req, (err, fields, files) => ..)` and `parser.on('file', ..)`.
-    fn reads_form(&mut self, node: Node<'a>, callee: Node<'a>, args: &[Node<'a>]) {
+    /// Returns whether it is one.
+    fn reads_form(&mut self, node: Node<'a>, callee: Node<'a>, args: &[Node<'a>]) -> bool {
         let source = &self.interp.files[self.func.file];
         let text = |n: Option<&Node<'a>>| n.and_then(|a| pc_js::string_value(source, *a));
         let member = (field(callee, "object"), field(callee, "property"));
@@ -631,13 +663,13 @@ impl<'a> Scan<'_, 'a, '_> {
             && text(args.first()).is_some_and(|event| event == "file")
         {
             self.form.reads_file = true;
-            return;
+            return true;
         }
         let takes_request = args
             .first()
             .is_some_and(|a| matches!(self.resolve(*a), Some(Alias::Request)));
         if !takes_request {
-            return;
+            return false;
         }
         if let (Some(_), Some(property)) = member
             && self.text(property) == "parse"
@@ -648,7 +680,7 @@ impl<'a> Scan<'_, 'a, '_> {
             self.bind(fields, &Alias::Part(ParamLocation::Body, String::new()));
             self.bind(files, &Alias::Part(ParamLocation::File, String::new()));
             self.form.reads_file = true;
-            return;
+            return true;
         }
         let at = Some((source.path.clone(), node.start_position().row as u32 + 1));
         let kept = match callee.kind() {
@@ -674,9 +706,29 @@ impl<'a> Scan<'_, 'a, '_> {
             }
             _ => None,
         };
-        if let Some(kind) = kept {
-            self.form.called.push((kind, at));
-        }
+        let is_form = kept.is_some();
+        self.form.called.extend(kept.map(|kind| (kind, at)));
+        is_form
+    }
+
+    /// Whether a call may hand the request itself to code that is not read.
+    fn loses_request(&self, callee: Node<'a>, args: &[Node<'a>]) -> bool {
+        let is_request = |node: Node<'a>| matches!(self.resolve(node), Some(Alias::Request));
+        let hands = |arg: &Node<'a>| match arg.kind() {
+            "object" => named(*arg).into_iter().any(|part| {
+                let kept = self.aliases.get(self.text(part));
+                matches!(kept, Some(Alias::Request)) || field(part, "value").is_some_and(is_request)
+            }),
+            _ => is_request(*arg),
+        };
+        let name = self.text(callee);
+        let harmless = matches!(
+            name.rsplit('.').next(),
+            Some("validationResult" | "matchedData")
+        ) || name.starts_with("console.")
+            || name.starts_with("Object.");
+        let read = |func: Func<'a>| self.follow > 0 && is_function_kind(func.node.kind());
+        args.iter().any(hands) && !harmless && !self.callee(callee).is_some_and(read)
     }
 
     /// What an expression refers to, if it is the request or a part of it.
@@ -764,7 +816,8 @@ impl<'a> Scan<'_, 'a, '_> {
             }
             return;
         }
-        self.reads_form(node, callee, &args);
+        let is_form = self.reads_form(node, callee, &args);
+        self.examples.closed |= !is_form && self.loses_request(callee, &args);
         if self.follow == 0 {
             return;
         }
@@ -788,7 +841,6 @@ impl<'a> Scan<'_, 'a, '_> {
             return;
         }
         let patterns = param_patterns(target.node);
-        let fate = self.fate(node);
         let decided = self.reader().decided(node);
         let mut scan = Scan {
             interp: self.interp,
@@ -796,7 +848,7 @@ impl<'a> Scan<'_, 'a, '_> {
             aliases: HashMap::new(),
             values: HashMap::new(),
             locals: HashMap::new(),
-            code: Code::called(fate, decided),
+            code: Code::called(decided),
             out: self.out,
             form: self.form,
             examples: self.examples,

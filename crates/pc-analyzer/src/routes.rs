@@ -74,6 +74,8 @@ struct Walk<'i, 'a> {
     example_steps: usize,
     /// What no example may be, read once there are any.
     secrets: Option<HashSet<String>>,
+    /// Whether a router has more middleware than is remembered.
+    cut: bool,
 }
 
 #[derive(Clone)]
@@ -94,6 +96,7 @@ pub(crate) fn flatten(interp: &Interp<'_>) -> Vec<Route> {
         scan: MAX_SCANNED,
         example_steps: ALL_STEPS,
         secrets: None,
+        cut: false,
     };
     for (id, object) in interp.objects.iter().enumerate() {
         if let Object::Router(r) = object
@@ -229,6 +232,7 @@ impl<'a> Walk<'_, 'a> {
                         if local_files.len() < MAX_LOCAL {
                             local_files.push((path.clone(), *file));
                         }
+                        self.cut |= local.len() + here.len() > MAX_LOCAL;
                         here.truncate(MAX_LOCAL.saturating_sub(local.len()));
                         local.extend(here.into_iter().map(|item| Mw {
                             item,
@@ -302,7 +306,7 @@ impl<'a> Walk<'_, 'a> {
         }
         let path_file = self.interp.files[file].path.clone();
         let mut read = Vec::new();
-        let written = |item: &Item<'a>| item.source.map(|(file, node)| span(file, node));
+        let written = |item: &Item<'a>| item.source.map(|(file, node, _)| span(file, node));
         let registrations = std::iter::once(handler)
             .chain(middlewares)
             .filter_map(written)
@@ -329,7 +333,8 @@ impl<'a> Walk<'_, 'a> {
         }
         let items: Vec<&Item<'a>> = std::iter::once(handler).chain(middlewares).collect();
         params::validators(self.interp, &items, &mut examples);
-        examples.all_read();
+        examples.closed |= self.cut || middlewares.len() >= MAX_MIDDLEWARES;
+        self.example_steps -= examples.settle(self.interp, &items, self.example_steps);
         params::uploads(method, &items, form, self.interp.files, &mut read);
 
         let mut all: Vec<Param> = path_params(path)
@@ -351,7 +356,8 @@ impl<'a> Walk<'_, 'a> {
             read.into_iter()
                 .filter(|p| p.location != ParamLocation::Path),
         );
-        self.example_steps -= steps - examples.steps.left();
+        let steps = steps - examples.steps.left();
+        self.example_steps = self.example_steps.saturating_sub(steps);
         if !examples.is_empty() {
             let files = self.interp.files;
             let secrets = self.secrets.get_or_insert_with(|| secret_values(files));
@@ -364,7 +370,7 @@ impl<'a> Walk<'_, 'a> {
         let funcs = handler.funcs();
         let around = handler
             .source
-            .map_or(0, |(file, node)| self.interp.wrappers_around(file, node));
+            .map_or(0, |(file, node, _)| self.interp.wrappers_around(file, node));
         let location = funcs
             .get(around.min(funcs.len().saturating_sub(1)))
             .map(|func| {

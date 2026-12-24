@@ -1,12 +1,16 @@
 //! Values the source says an input takes, for forming an ordinary request: from comparisons,
 //! lists, validators and the data an id is looked up in. Never a secret.
 
-use crate::guards::{Code, Fate, Steps};
-use crate::interp::{Interp, MAX_NAME, Object, Value, field, is_function_kind, named, unwrap_expr};
+use crate::chain::Chain;
+use crate::guards::{Code, Place, Steps};
+use crate::interp::{
+    Interp, Item, MAX_NAME, Object, Value, field, is_function_kind, named, unwrap_expr,
+};
 use crate::secrets::is_secret_name;
 use pc_core::ParamLocation;
 use regex_syntax::hir::{Class, Hir, HirKind};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// Kept for one input.
@@ -20,6 +24,16 @@ const DEPTH: u32 = 16;
 const STEPS: usize = 50_000;
 pub(crate) const ALL_STEPS: usize = 10_000_000;
 
+/// Values that only show of what kind an input is.
+const SHAPES: [&str; 6] = [
+    "user@example.com",
+    "https://example.com/",
+    "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+    "true",
+    "2024-01-01",
+    "2024-01-01T00:00:00Z",
+];
+
 /// How sure it is that a value is accepted. The surest come first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Rank {
@@ -27,6 +41,8 @@ pub(crate) enum Rank {
     Stored,
     /// Anything else is refused, or a validator lists it.
     Listed,
+    /// It is made from a pattern that a validator asks for.
+    Matched,
     /// The code has a case for it.
     Compared,
     /// What the code uses when nothing is sent.
@@ -35,48 +51,77 @@ pub(crate) enum Rank {
     Kind,
 }
 
+/// Whether a value may be told of an endpoint that is closed to some.
+#[derive(Clone)]
+pub(crate) enum Basis<'a> {
+    /// It says only of what kind the input is.
+    Free,
+    /// Something hangs on it, which may be what opens a closed door.
+    Condition,
+    /// Everything else is refused plainly there, so it may be told unless the code speaks of
+    /// it anywhere else.
+    Allowed(Rc<Place<'a>>),
+}
+
+impl<'a> Basis<'a> {
+    pub fn of(place: Option<Place<'a>>) -> Self {
+        place.map_or(Self::Condition, |place| Self::Allowed(Rc::new(place)))
+    }
+
+    /// That of a value which a validator names: `written` is where that stands, `refused`
+    /// where its failure is refused plainly.
+    pub fn validated(rank: Rank, text: &str, written: &Self, refused: &Self) -> Self {
+        match rank {
+            Rank::Kind if text == "1" || SHAPES.contains(&text) => Self::Free,
+            Rank::Default => written.clone(),
+            Rank::Matched => Self::Condition,
+            _ => refused.clone(),
+        }
+    }
+}
+
+struct Found<'a> {
+    location: ParamLocation,
+    name: String,
+    rank: Rank,
+    text: String,
+    basis: Basis<'a>,
+}
+
 /// What was found for the inputs of one endpoint.
-pub(crate) struct Examples {
-    found: Vec<(ParamLocation, String, Rank, String)>,
-    /// Those on which something hangs that is noted for others to ask.
-    noted: Vec<(ParamLocation, String, Rank, String)>,
-    /// Whether a function of the endpoint answers 401 or 403, or was not read.
+pub(crate) struct Examples<'a> {
+    found: Vec<Found<'a>>,
+    /// Whether the endpoint is closed to some: a function of it answers 401 or 403, or was
+    /// not read.
     pub closed: bool,
-    /// What becomes of the outcome of all validators, once something asks for it.
-    pub validated: Option<Fate>,
+    /// For each time that the outcome of all validators is asked for, where failure is
+    /// refused plainly, if it is.
+    pub asked: Vec<Option<Place<'a>>>,
     /// Inputs that go by the name of a secret somewhere.
     hidden: HashSet<(ParamLocation, String)>,
     pub steps: Steps,
 }
 
-impl Examples {
+impl<'a> Examples<'a> {
     /// `left` is what all endpoints together may still spend.
     pub fn new(left: usize) -> Self {
         Self {
             found: Vec::new(),
-            noted: Vec::new(),
             closed: false,
-            validated: None,
+            asked: Vec::new(),
             hidden: HashSet::new(),
             steps: Steps::new(STEPS.min(left)),
         }
     }
 
-    /// `fate` is that of the condition which names the value.
     pub fn add(
         &mut self,
-        location: ParamLocation,
-        name: &str,
+        (location, name): (ParamLocation, &str),
         rank: Rank,
         text: String,
-        fate: Fate,
+        basis: Basis<'a>,
     ) {
-        let list = match fate {
-            Fate::Ended => &mut self.found,
-            Fate::Noted => &mut self.noted,
-            Fate::Lost | Fate::Opens => return,
-        };
-        if list.len() < MAX_COLLECTED
+        if self.found.len() < MAX_COLLECTED
             && !matches!(location, ParamLocation::Cookie | ParamLocation::File)
             && !(location == ParamLocation::Header && is_set_by_the_sender(name))
             && !is_secret_name(name)
@@ -84,17 +129,32 @@ impl Examples {
             // A key may be made like an id.
             && (!is_uuid(&text) || matches!(rank, Rank::Stored | Rank::Kind))
         {
-            list.push((location, name.to_owned(), rank, text));
+            self.found.push(Found {
+                location,
+                name: name.to_owned(),
+                rank,
+                text,
+                basis,
+            });
         }
     }
 
-    /// To be called when all functions of the endpoint were read: keeps what was noted for
-    /// others if none of them can have been asked to open anything.
-    pub fn all_read(&mut self) {
-        let noted = std::mem::take(&mut self.noted);
-        if !self.closed {
-            self.found.extend(noted);
+    /// To be called when all functions of the endpoint were read: if it is closed to some,
+    /// keeps only what may be told of it. Returns the work done, at most `left`.
+    pub fn settle(&mut self, interp: &Interp<'a>, items: &[&Item<'a>], left: usize) -> usize {
+        let is_free = |found: &Found<'_>| matches!(found.basis, Basis::Free);
+        if self.found.iter().all(is_free) {
+            return 0;
         }
+        let chain = Chain::read(interp, items, left);
+        if self.closed || chain.closed {
+            self.found.retain(|found| match &found.basis {
+                Basis::Free => true,
+                Basis::Condition => false,
+                Basis::Allowed(place) => !chain.mentions(&found.text, place),
+            });
+        }
+        chain.spent(left)
     }
 
     /// Nothing is told of an input that the code keeps under the name `kept_as`, if that is
@@ -123,14 +183,16 @@ impl Examples {
         if self.is_empty() || self.hidden.iter().any(|(l, n)| *l == location && same(n)) {
             return Vec::new();
         }
-        let of_input = |(l, n, rank, text): &&(ParamLocation, String, Rank, String)| {
-            *l == location && same(n) && (*rank == Rank::Kind || !secrets.contains(text))
+        let of_input = |f: &&Found<'_>| {
+            f.location == location
+                && same(&f.name)
+                && (f.rank == Rank::Kind || !secrets.contains(&f.text))
         };
         let mut found: Vec<_> = self.found.iter().filter(of_input).collect();
         // Stable, so equally sure ones stay as the source has them.
-        found.sort_by_key(|(_, _, rank, _)| *rank);
+        found.sort_by_key(|f| f.rank);
         let mut out: Vec<String> = Vec::new();
-        for (.., text) in found {
+        for Found { text, .. } in found {
             if out.len() < MAX_EXAMPLES && !out.contains(text) {
                 out.push(text.clone());
             }
@@ -643,7 +705,7 @@ impl<'a> Reader<'_, 'a> {
                 }
                 "regex" | "pattern" | "matches" => {
                     if let Some(text) = first.and_then(|a| self.matching(a)) {
-                        out(prefix, Rank::Listed, text);
+                        out(prefix, Rank::Matched, text);
                     }
                 }
                 "number" | "int" | "isInt" | "isNumeric" | "isFloat" | "isDecimal" | "positive"
@@ -682,14 +744,12 @@ impl<'a> Reader<'_, 'a> {
                     };
                 }
                 "string" | "isString" if kind.is_none() => kind = Some(Kind::Text(1)),
-                "email" | "isEmail" => kind = Some(Kind::Known("user@example.com")),
-                "url" | "uri" | "isURL" => kind = Some(Kind::Known("https://example.com/")),
-                "uuid" | "guid" | "isUUID" => {
-                    kind = Some(Kind::Known("3f2504e0-4f89-41d3-9a0c-0305e82c3301"));
-                }
-                "boolean" | "isBoolean" => kind = Some(Kind::Known("true")),
-                "date" | "isISO8601" | "isDate" => kind = Some(Kind::Known("2024-01-01")),
-                "datetime" => kind = Some(Kind::Known("2024-01-01T00:00:00Z")),
+                "email" | "isEmail" => kind = Some(Kind::Known(SHAPES[0])),
+                "url" | "uri" | "isURL" => kind = Some(Kind::Known(SHAPES[1])),
+                "uuid" | "guid" | "isUUID" => kind = Some(Kind::Known(SHAPES[2])),
+                "boolean" | "isBoolean" => kind = Some(Kind::Known(SHAPES[3])),
+                "date" | "isISO8601" | "isDate" => kind = Some(Kind::Known(SHAPES[4])),
+                "datetime" => kind = Some(Kind::Known(SHAPES[5])),
                 _ => {}
             }
         }

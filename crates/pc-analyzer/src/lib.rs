@@ -4,6 +4,7 @@
 mod aliases;
 mod analysis;
 mod bindings;
+mod chain;
 mod config;
 mod deps;
 mod examples;

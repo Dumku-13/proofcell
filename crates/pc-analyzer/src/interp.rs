@@ -75,6 +75,8 @@ pub(crate) const FORM: &str = "form:";
 pub(crate) const ANY_FILE: &str = "any";
 pub(crate) const NO_FILE: &str = "none";
 pub(crate) const NAMES: char = '\u{1f}';
+/// Middleware of a package that lets every request through, or refuses it whoever sends it.
+const PLAIN: &str = "plain:";
 /// What `multer(..)` returns.
 pub(crate) const MULTER: &str = "multer()";
 
@@ -91,8 +93,8 @@ pub(crate) struct List<'a> {
 pub(crate) struct Item<'a> {
     pub name: Option<Rc<str>>,
     pub value: Value<'a>,
-    /// The argument it was written as.
-    pub source: Option<(FileId, Node<'a>)>,
+    /// The argument it was written as, and where its names are looked up.
+    pub source: Option<(FileId, Node<'a>, ScopeId)>,
 }
 
 impl<'a> Item<'a> {
@@ -155,6 +157,8 @@ pub(crate) struct Interp<'a> {
     /// The `module` object of every module that has started.
     modules: HashMap<FileId, ObjId>,
     invoked: HashSet<(FileId, usize)>,
+    /// Functions that were handed to something of which it is not known what it makes of them.
+    wrapped: HashSet<(FileId, usize)>,
     depth: u32,
     calls: u32,
     steps: usize,
@@ -246,6 +250,7 @@ impl<'a> Interp<'a> {
             scopes: Vec::new(),
             modules: HashMap::new(),
             invoked: HashSet::new(),
+            wrapped: HashSet::new(),
             depth: 0,
             calls: 0,
             steps: 0,
@@ -931,7 +936,7 @@ impl<'a> Interp<'a> {
             out.push(Item {
                 name,
                 value,
-                source: Some((file, *arg)),
+                source: Some((file, *arg, scope)),
             });
         }
         out
@@ -1291,11 +1296,30 @@ impl<'a> Interp<'a> {
         scope: ScopeId,
     ) -> Value<'a> {
         let validator = matches!(&target, Value::Package(p) if is_validator(p));
+        let harmless = matches!(&target, Value::Package(p) if is_harmless(p));
         match self.apply(file, target, args, scope) {
             value @ (Value::Unknown | Value::Wrapped(_)) if validator => {
                 self.validator((file, node, scope), &[], &value)
             }
+            Value::Unknown if harmless => self.package(PLAIN),
             value => value,
+        }
+    }
+
+    /// Whether `args` are those of `asyncHandler(..)` or the like.
+    fn is_wrapped_for_errors(&self, file: FileId, args: &[Node<'a>]) -> bool {
+        let call = args.first().and_then(Node::parent).and_then(|a| a.parent());
+        let callee = call.and_then(|call| field(call, "function"));
+        callee.is_some_and(|callee| is_wrapper(self.text(file, callee)))
+    }
+
+    /// Whether something runs for `item` that is not known to be harmless, and not read.
+    pub fn is_unread(&self, item: &Item<'a>) -> bool {
+        match &item.value {
+            Value::Func(_) | Value::Source(..) => false,
+            Value::Wrapped(funcs) => funcs.iter().any(|f| self.wrapped.contains(&key_of(f))),
+            Value::Package(name) => **name != *PLAIN && !name.starts_with(FORM),
+            _ => true,
         }
     }
 
@@ -1345,6 +1369,7 @@ impl<'a> Interp<'a> {
                 return form.map_or(Value::Unknown, |form| self.package(&form));
             }
         }
+        let is_harmless = matches!(&target, Value::Package(p) if is_harmless(p));
         let result = match target {
             Value::Func(f) => self.invoke(f, values),
             Value::Wrapped(fs) | Value::Source(.., fs) => match fs.first() {
@@ -1369,7 +1394,12 @@ impl<'a> Interp<'a> {
             Value::Wrapped(fs) | Value::Source(.., fs) => {
                 fs.iter().copied().chain(handed).collect()
             }
-            Value::Unknown | Value::Num(_) => handed,
+            Value::Unknown | Value::Num(_) => {
+                if !is_harmless && !self.is_wrapped_for_errors(file, args) {
+                    self.wrapped.extend(handed.iter().map(key_of));
+                }
+                handed
+            }
             other => return other,
         };
         let funcs: Vec<Func<'a>> = funcs.into_iter().take(MAX_WRAPPED).collect();
@@ -1734,6 +1764,32 @@ fn is_validator(package: &str) -> bool {
             let rest = package.strip_prefix(name);
             rest.is_some_and(|r| r.is_empty() || r.starts_with(['.', '/']))
         })
+}
+
+/// Packages whose middleware does not ask who sends the request.
+fn is_harmless(package: &str) -> bool {
+    [
+        "express.json",
+        "express.urlencoded",
+        "express.text",
+        "express.raw",
+        "express.static",
+        "body-parser",
+        "compression",
+        "cookie-parser",
+        "cookie-session",
+        "cors",
+        "express-rate-limit",
+        "express-session",
+        "helmet",
+        "morgan",
+        "serve-static",
+    ]
+    .iter()
+    .any(|name| {
+        let rest = package.strip_prefix(name);
+        rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
+    })
 }
 
 fn is_router_factory(package: &str) -> bool {

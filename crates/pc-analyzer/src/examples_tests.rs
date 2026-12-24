@@ -471,7 +471,7 @@ fn what_opens_a_closed_door_is_not_an_example() {
         "if (!known(req.query.v)) return res.status(401).end();",
         "if (!asks(req)) return res.status(401).end();",
     ];
-    // Where the outcome goes is not followed, and the handler answers 401 or 403.
+    // None of these refuses the others plainly.
     let lost = [
         "req.isAdmin = req.query.v === 'k-1'; if (!req.isAdmin) return res.status(403).end();",
         "if (req.query.v === 'k-1') { req.isAdmin = true; } if (!req.isAdmin) return res.status(403).end();",
@@ -495,7 +495,7 @@ fn what_opens_a_closed_door_is_not_an_example() {
         let code = code.replace("401", "400").replace("403", "400");
         assert_eq!(told(helpers, &code, "v"), ["k-1"], "{code}");
     }
-    // A door elsewhere in the handler says nothing of this input.
+    // What is refused plainly, next to a door that something else opens.
     let elsewhere = [
         (
             "if (!req.user) return res.status(401).end(); if (!['a', 'b'].includes(req.query.v)) return res.status(400).end();",
@@ -518,16 +518,20 @@ fn what_opens_a_closed_door_is_not_an_example() {
             "a",
         ),
         (
-            "const r = z.object({ v: z.enum(['a', 'b']) }).safeParse(req.query); use(req.query.v); if (!r.success) return res.status(400).json(r.error); if (!may(req.user, r.data)) return res.status(403).end();",
+            "const r = z.object({ v: z.enum(['a', 'b']) }).safeParse(req.query); if (!r.success) return res.status(400).json(r.error); use(req.query.v); if (!may(req.user, r.data)) return res.status(403).end();",
             "a,b",
         ),
         (
+            "const r = z.object({ v: z.enum(['a', 'b']) }).safeParse(req.query); use(r); if (!r.success) return res.status(400).json(r.error); if (!req.user) return res.status(403).end(); res.json(req.query.v);",
+            "",
+        ),
+        (
             "if (!req.user) return res.status(401).end(); if (req.query.v !== 'a') return next(new Error('x'));",
-            "a",
+            "",
         ),
         (
             "const ok = req.query.v === 'a'; if (!ok) return res.status(400).end(); use(ok); if (!req.user) return res.status(401).end();",
-            "a",
+            "",
         ),
     ];
     for (code, expected) in elsewhere {
@@ -574,8 +578,10 @@ fn a_validator_that_opens_a_closed_door_tells_nothing() {
     ];
     for written in closed {
         assert_eq!(chain(&written, "x-v"), Vec::<String>::new(), "{written}");
+        // It is the closed door that hides them, or code that may be one.
         let open = written.replace("401", "400").replace("403", "400");
-        assert_eq!(chain(&open, "x-v"), ["k-1"], "{open}");
+        let expected: &[&str] = if open.contains("bad(") { &[] } else { &["k-1"] };
+        assert_eq!(chain(&open, "x-v"), expected, "{open}");
     }
     let open = [
         format!("{validator}, (req, res) => {read}"),
@@ -657,7 +663,7 @@ fn refused_values_are_not_examples_and_accepted_ones_are() {
             "read",
         ),
         (
-            "switch (req.body.v) { case 'read': case 'list': read(); break; case 'delete': case 'drop': return res.status(403).end(); }",
+            "switch (req.body.v) { case 'read': case 'list': read(); break; case 'delete': case 'drop': return res.status(400).end(); }",
             "read,list",
         ),
         (
@@ -715,7 +721,6 @@ fn refused_values_are_not_examples_and_accepted_ones_are() {
 const DOOR: &str = "(req, res) => { if (!req.isAdmin) return res.status(403).end(); res.json(1); }";
 
 #[test]
-#[ignore = "not built yet: 16 of its 21 cases fail until the rule for closed endpoints is in"]
 fn an_endpoint_that_is_closed_to_some_tells_only_what_a_plain_refusal_lists() {
     // Per chain, with what stands before it, and what is told of `v`.
     let cases = [
@@ -835,6 +840,11 @@ fn an_endpoint_that_is_closed_to_some_tells_only_what_a_plain_refusal_lists() {
             "a",
         ),
     ];
+    check(&cases);
+}
+
+/// Compares what is told of `v` for each chain, with what stands before it.
+fn check(cases: &[(&str, &str, &str)]) {
     let mut wrong = Vec::new();
     for (before, written, expected) in cases {
         let written = written
@@ -849,9 +859,183 @@ fn an_endpoint_that_is_closed_to_some_tells_only_what_a_plain_refusal_lists() {
         );
         let dir = project(&[("package.json", "{}"), ("server.js", &app)]);
         let found = of(&crate::list_endpoints(dir.path()).unwrap(), "v").join(",");
-        if found != expected {
+        if found != *expected {
             wrong.push(format!("[{found}] not [{expected}]: {before} {written}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_closed_endpoint_speaks_of_a_value_in_many_ways() {
+    // `admin` is what the 403 asks for; `user` is only listed.
+    let list = "if (!['user', 'admin'].includes(req.query.v)) return res.status(400).end();";
+    let deny = "return res.status(403).end();";
+    let doors = [
+        ("", "if (req.query.v !== 'ADMIN'.toLowerCase()) DENY"),
+        ("", "if (!req.query.v.startsWith('adm')) DENY"),
+        ("", "if (req.query.v.slice(0, 3) !== 'adm') DENY"),
+        ("", "if (!/^ad/.test(req.query.v)) DENY"),
+        (
+            "",
+            "if (!'admin,root'.split(',').includes(req.query.v)) DENY",
+        ),
+        ("", "if (!{ admin: 1 }[req.query.v]) DENY"),
+        ("", "if (!{ admin() {} }[req.query.v]) DENY"),
+        (
+            "",
+            "switch (req.query.v) { case 'admin': break; default: DENY }",
+        ),
+        (
+            "const C = { roles: { top: 'admin' } };",
+            "if (req.query.v !== C.roles.top) DENY",
+        ),
+        (
+            "const C = { roles: { top: 'admin' } };",
+            "const { roles } = C; if (req.query.v !== roles.top) DENY",
+        ),
+        (
+            "const TOP = ['admin'];",
+            "if (!TOP.includes(req.query.v)) DENY",
+        ),
+        (
+            "const TOP = new Map([['admin', 1]]);",
+            "if (!TOP.has(req.query.v)) DENY",
+        ),
+        (
+            "const isTop = (x) => x === 'admin';",
+            "if (!isTop(req.query.v)) DENY",
+        ),
+        (
+            "const isTop = (x) => x === 'admin'; const may = (x) => isTop(x);",
+            "const q = req.query.v; if (![q].every(may)) DENY",
+        ),
+        (
+            "class Roles { top(x) { return x === 'admin'; } } const roles = new Roles();",
+            "if (!roles.top(req.query.v)) DENY",
+        ),
+        (
+            "const S = z.enum(['admin']);",
+            "if (!S.safeParse(req.query.v).success) DENY",
+        ),
+    ];
+    for (before, door) in doors {
+        let door = door.replace("DENY", deny);
+        let written = format!("(req, res) => {{ {list} {door} res.json(1); }}");
+        // The `Map` and the class are read where they are written, if they can be.
+        check(&[(before, &written, "user")]);
+        let swapped = format!(
+            "(req, res, next) => {{ {list} next(); }}, (req, res) => {{ {door} res.json(1); }}"
+        );
+        check(&[(before, &swapped, "user")]);
+    }
+    check(&[
+        // Named where the middleware is registered.
+        (
+            "const only = (role) => (req, res, next) => { if (req.query.v !== role) return res.status(403).end(); next(); };",
+            "only('admin'), (req, res) => { if (!['user', 'admin'].includes(req.query.v)) return res.status(400).end(); res.json(1); }",
+            "user",
+        ),
+        (
+            "const only = (role) => (req, res, next) => { if (req.query.v !== role) return res.status(403).end(); next(); }; const top = only('admin');",
+            "top, (req, res) => { if (!['user', 'admin'].includes(req.query.v)) return res.status(400).end(); res.json(1); }",
+            "user",
+        ),
+        (
+            "const guard = require('some-guard'); const TOP = 'admin';",
+            "guard(TOP), (req, res) => { if (!['user', 'admin'].includes(req.query.v)) return res.status(400).end(); res.json(1); }",
+            "user",
+        ),
+        // A list declared in the function, or a schema, that is asked twice.
+        (
+            "",
+            "(req, res) => { const all = ['a', 'b']; if (!all.includes(req.query.v)) return res.status(400).end(); if (all.indexOf(req.query.v) > 0) return res.status(403).end(); res.json(1); }",
+            "",
+        ),
+        (
+            "const S = z.object({ v: z.enum(['a', 'b']) });",
+            "(req, res) => { const r = S.safeParse(req.query); if (!r.success) return res.status(400).end(); if (!S.strict().safeParse(req.query).success) return res.status(403).end(); res.json(req.query.v); }",
+            "",
+        ),
+        // The default of an input, and an id, that are asked for again.
+        (
+            "",
+            "DOOR2, (req, res) => { const v = req.query.v || 'a'; res.json(v); }",
+            "a",
+        ),
+        (
+            "",
+            "(req, res) => { const v = req.query.v || 'a'; if (v !== 'a') return res.status(403).end(); res.json(v); }",
+            "",
+        ),
+        (
+            "const all = [{ id: 'a' }, { id: 'b' }];",
+            "(req, res) => { const x = all.find((o) => o.id === req.query.v); if (!x) return res.status(404).end(); if (x.id !== 'b') return res.status(403).end(); res.json(x); }",
+            "a",
+        ),
+        // What answers 401 is called by what is called, or wraps the handler.
+        (
+            "const fail = (res) => res.status(401).end(); const end = (res) => fail(res);",
+            "(req, res) => { if (req.query.v === 'k-1') go(); else return end(res); res.json(1); }",
+            "",
+        ),
+        (
+            "const { guarded } = require('some-guard');",
+            "guarded((req, res) => { if (req.query.v === 'k-1') go(); res.json(1); })",
+            "",
+        ),
+        (
+            "const { guarded } = require('some-guard'); const h = guarded((req, res) => { if (req.query.v === 'k-1') go(); res.json(1); });",
+            "h",
+            "",
+        ),
+        (
+            "",
+            "(req, res) => { if (req.query.v === 'k-1') go(); if (!unknown({ req, res })) return; res.json(1); }",
+            "",
+        ),
+        // Not plain: more is done, or it is not the only answer.
+        (
+            "",
+            "DOOR2, (req, res) => { if (!['a'].includes(req.query.v)) { return req.query.w ? go() : res.status(400).end(); } res.json(1); }",
+            "",
+        ),
+        (
+            "",
+            "DOOR2, (req, res) => { if (!['a'].includes(req.query.v)) { return later(() => res.status(400).end()); } res.json(1); }",
+            "",
+        ),
+        (
+            "",
+            "DOOR2, (req, res) => { if (!['a'].includes(req.query.v)) res.status(400).end(); else go(); res.json(1); }",
+            "",
+        ),
+        (
+            "",
+            "DOOR2, (req, res) => { if (!(['a'].includes(req.query.v) || req.query.w)) return res.status(400).end(); res.json(1); }",
+            "",
+        ),
+        // Plain, in other words.
+        (
+            "const ALL = ['a', 'b'];",
+            "DOOR2, (req, res) => { if (!req.query.v || !ALL.includes(req.query.v)) { res.status(400).json({ allowed: ALL }); return; } res.json(1); }",
+            "a,b",
+        ),
+        (
+            "",
+            "DOOR2, (req, res) => { const { success } = z.object({ v: z.enum(['a', 'b']) }).safeParse(req.query); if (!success) return res.status(400).end(); res.json(req.query.v); }",
+            "a,b",
+        ),
+        (
+            "",
+            "DOOR2, (req, res) => { if (!z.object({ v: z.enum(['a', 'b']) }).safeParse(req.query).success) return res.status(400).end(); res.json(req.query.v); }",
+            "a,b",
+        ),
+        // Open: what is known not to ask who it is, and what only wraps for errors.
+        (
+            "const cors = require('cors'); const helmet = require('helmet'); const asyncHandler = require('express-async-handler');",
+            "cors(), helmet(), asyncHandler(async (req, res) => { if (req.query.v === 'a') go(); res.json(1); })",
+            "a",
+        ),
+    ]);
 }
