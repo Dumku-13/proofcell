@@ -38,4 +38,6 @@ export default tseslint.config(
     },
   },
   { files: ["dev/**/*.mjs", "eslint.config.js"], languageOptions: { globals: globals.node } },
+  // Drives a browser from Node: its page functions run in the page.
+  { files: ["e2e-real/**/*.mjs"], languageOptions: { globals: { ...globals.node, ...globals.browser } } },
 );

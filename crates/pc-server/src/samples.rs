@@ -37,11 +37,11 @@ async fn sample(
 ) -> ApiResult<Json<Value>> {
     let _hold = s.use_project(id).ok_or_else(in_use)?;
     let project = find_project(&s, id).await?;
-    let mut config = match settings_text(&project).await? {
-        Some(text) => serde_json::from_str::<ProjectConfig>(without_bom(&text)).map_err(bad)?,
-        None => ProjectConfig::default(),
+    let sample = match settings_text(&project).await? {
+        Some(text) => sample_in(&text, &endpoint).map_err(bad)?,
+        None => None,
     };
-    Ok(Json(json!({ "sample": config.samples.remove(&endpoint) })))
+    Ok(Json(json!({ "sample": sample })))
 }
 
 async fn save_sample(
@@ -96,6 +96,13 @@ async fn change(
     })
     .await
     .map_err(bad)?
+}
+
+/// Read as runs read it: of a key that is there twice, the last one counts.
+fn sample_in(text: &str, endpoint: &str) -> serde_json::Result<Option<Sample>> {
+    let value: Value = serde_json::from_str(without_bom(text))?;
+    let mut config: ProjectConfig = serde_json::from_value(value)?;
+    Ok(config.samples.remove(endpoint))
 }
 
 fn without_bom(text: &str) -> &str {
@@ -203,6 +210,19 @@ mod tests {
         let new = set("{\n  \"port\": 81\n}\n", "1");
         assert!(new.starts_with("{\n  \"port\": 81,\n  \"samples\": {\n    \"GET /a/:id\": {"));
         assert!(new.ends_with("}\n  }\n}\n"), "{new}");
+    }
+
+    #[test]
+    fn of_a_list_that_is_there_twice_the_last_one_counts() {
+        let list = |id: &str| format!(r#""samples":{{"GET /a/:id":{{"params":{{"id":"{id}"}}}}}}"#);
+        let text = format!("\u{feff}{{{},{}}}", list("1"), list("2"));
+        let id = |text: &str| {
+            let sample = sample_in(text, "GET /a/:id").unwrap().unwrap();
+            sample.params["id"].clone()
+        };
+        assert_eq!(id(&text), "2");
+        let new = with_sample(&text, "GET /a/:id", Some(&sample("3")));
+        assert_eq!(id(&new.unwrap().unwrap()), "3");
     }
 
     #[test]

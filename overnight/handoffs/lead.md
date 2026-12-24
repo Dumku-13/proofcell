@@ -24,14 +24,23 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
 
 ## C. Current work
-`claude/scanners-2` `d97087d` is reviewed: merge it once the worker reports `Param.examples` used and its tests.
-Contracts are done (`d6795b5`) and the workers were told at 10:13 to merge `build/proofcell` after their present task: engine 2 on the image
-leak, ui 2 on the visible tour, scanners 1 on finding an ordinary request that works. Nothing of the lead's own is half done. Worktree at `9e16200` or later (handoff commits);
-last code change `71a3227`. Not committed on purpose: `.claude/launch.json` (appeared 10:24, not made by the lead: leave it), `overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs` (logs of
-earlier sessions, kept). Running: the watcher in its own tab. It was gone at 10:08 without a trace (tab closed or killed, not known); lead 2
-started it again at 10:13. No servers or tests of mine.
+- Merged: contracts (`d6795b5`), scanners task 1 (`d130845`, the current commit; last code change; results in section D).
+- `target/debug/pc-server.exe` was locked: the Claude Desktop app runs it since 10:25 on port 7878 (pid 21188, from `launch.json`), probably for the
+  user. Do not stop it. The lead renamed the file to `pc-server.in-use-21188.exe` and cargo writes a new one; delete the renamed file once
+  that server has ended. Pipe cargo with `set -o pipefail`: the failed build looked like exit 0.
+- scanners 1: replay for `redirect.open`, `header.injection`, `ssti.computed` (asked 10:55), then task 2 (measured accuracy).
+- ui 3: took over at 10:54. Has to change `rmSync(out)` in `ui/e2e-real/tour.mjs` first (it would wipe the folder PROOFCELL_TOUR names); then merge
+  `claude/ui-51aae2`. After that UI tasks 2, 3, 4. Phone pictures of the tour are not looked at yet.
+- engine 2: image leak committed as `e80e226`, read by the lead and found good, Docker suite was running 10:55. Merge after its report and the
+  security review (a `project-security` agent of lead 2, covers `e80e226` and `d6795b5`; if its result is lost, run it again). Then engine task 2.
+- Not committed on purpose: `.claude/launch.json` (appeared 10:24, not made by the lead: leave it), `overnight/engine.md`, `overnight/ui.md`,
+  `overnight/tester.md`, `overnight/tester-settings.mjs` (logs of earlier sessions, kept).
+- Running: the watcher in its own tab (was gone at 10:08 without a trace, started again 10:13). Memory is short: at 10:50 Claude Code stopped
+  a background command of the lead for it.
 
 ## D. Verification
+On `82061c4` (code as in `d130845`): `cargo test -p pc-scanners -p pc-server` 124 passed (66 + 13 + 6 + 19 + 20), fmt clean. The 12 live detector tests were
+not run on it; scanners ran them on `d97087d` (12/12), before the examples change.
 On `d6795b5`: `cargo test -p pc-core -p pc-server` 101 passed (62 + 19 + 20), clippy and fmt of the whole workspace clean, UI `tsc` clean. Not run on it: tests of
 the other crates, UI tests, every Docker suite, `e2e.mjs`, `controls.mjs`. The samples API also passed by hand on a real server with one sandbox run (10:25).
 On `ab512a2`: fast Rust tests 294 passed, `pnpm check` 84/84 and build, `pnpm e2e` 51/51. On `2f23abe`: sandbox Docker suite 27/27, image tests 7/7, live
