@@ -10,6 +10,7 @@ import { handlerPlace, registeredElsewhere } from "../../lib/endpoint";
 import { formatAgo, SUITES, paramPlace } from "../../lib/format";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import { useTitle } from "../../lib/useTitle";
+import { doubtOf } from "../../lib/verdict";
 import { FileView } from "../project/FileBrowser";
 import { DependencyView } from "./DependencyMap";
 import { Switcher } from "./Switcher";
@@ -225,7 +226,7 @@ function LastRun({ projectId, endpointId }: { projectId: string; endpointId: str
         Last run {formatAgo(last.created_at)}
       </SessionLink>
       <StatusTag status={last.status} />
-      <SeveritySummary counts={last.counts} empty={last.status === "completed" ? "No findings" : ""} />
+      <SeveritySummary counts={last.counts} empty={doubtOf(last) ?? (last.status === "completed" ? "No findings" : "")} />
     </p>
   );
 }

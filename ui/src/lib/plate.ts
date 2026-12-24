@@ -4,21 +4,25 @@
  * from the endpoint and session lists only.
  *
  * Nothing here may read as better than it is: an endpoint that was never tested,
- * one whose run failed and one that was only read from source each have a state
- * of their own, none of which is "nothing found".
+ * one whose run failed, one whose checks mostly could not tell and one that was
+ * only read from source each have a state of their own, none of which is "nothing
+ * found".
  */
-import type { Endpoint, Session, Severity, SeverityCounts, Suite } from "../api/types";
+import type { Endpoint, Session, Severity, SeverityCounts } from "../api/types";
 import { segmentOf } from "./endpoint";
 import { isFinal, plural, SUITES } from "./format";
 import { SEVERITIES, SEVERITY_LABEL, total } from "./severity";
+import { doubtOf, onlyRead } from "./verdict";
 
 export type WellState =
   /** No run at all. */
   | "untested"
   /** The last completed run has findings. */
   | "found"
-  /** The last completed run sent requests and found nothing. */
+  /** The last completed run sent requests, found nothing and could tell. */
   | "clear"
+  /** It found nothing, but that says little: see `doubtOf`. */
+  | "unproven"
   /** The last completed run only read the source; no request was sent. */
   | "read"
   /** Runs exist, but none completed. */
@@ -54,8 +58,6 @@ export function worst(counts: SeverityCounts): Severity | null {
   return SEVERITIES.find((s) => counts[s] > 0) ?? null;
 }
 
-const onlyRead = (suites: Suite[]) => suites.length > 0 && suites.every((s) => s === "static");
-
 function wellOf(endpoint: Endpoint, runs: Session[], copiedAt: number): Well {
   // Newest first, whatever order they came in.
   const ordered = [...runs].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
@@ -74,7 +76,9 @@ function wellOf(endpoint: Endpoint, runs: Session[], copiedAt: number): Well {
         ? "found"
         : onlyRead(completed.suites)
           ? "read"
-          : "clear"
+          : doubtOf(completed)
+            ? "unproven"
+            : "clear"
       : latest
         ? "unfinished"
         : "untested";
@@ -99,7 +103,7 @@ export function buildPlate(endpoints: Endpoint[], sessions: Session[], copiedAt?
   }
   const copied = copiedAt ? Date.parse(copiedAt) : 0;
   const rows = new Map<string, Well[]>();
-  const states: Plate["states"] = { untested: 0, found: 0, clear: 0, read: 0, unfinished: 0, running: 0 };
+  const states: Plate["states"] = { untested: 0, found: 0, clear: 0, unproven: 0, read: 0, unfinished: 0, running: 0 };
   for (const endpoint of endpoints) {
     const well = wellOf(endpoint, runs.get(endpoint.id) ?? [], copied);
     states[well.state] += 1;
@@ -147,6 +151,12 @@ export function wellName(well: Well): string {
     case "clear":
       text = `nothing found in the last completed run, ${completed ? suites(completed) : ""}`;
       break;
+    case "unproven":
+      text =
+        completed && doubtOf(completed) === "Mostly inconclusive"
+          ? `mostly inconclusive in the last completed run, not a clean result, ${suites(completed)}`
+          : "how the checks of the last completed run ended is not recorded";
+      break;
   }
   if (well.later) text += `; a later run ${well.later === "failed" ? "failed" : "was cancelled"}`;
   if (well.stale) text += "; the code was copied again since";
@@ -166,6 +176,8 @@ export function wellResult(well: Well): string {
       return "Source read, never run";
     case "clear":
       return "Nothing found";
+    case "unproven":
+      return (well.completed && doubtOf(well.completed)) ?? "Mostly inconclusive";
     case "found": {
       const counts = well.completed?.counts;
       return counts && well.severity ? `${SEVERITY_LABEL[well.severity]}, ${plural(total(counts), "finding")}` : "Findings";
@@ -180,6 +192,7 @@ export function coverage(plate: Plate): string {
   const tested = states.found + states.clear;
   const parts = [`${tested} of ${plural(all, "endpoint")} tested`];
   if (states.untested) parts.push(`${states.untested} never tested`);
+  if (states.unproven) parts.push(`${states.unproven} inconclusive or not recorded`);
   if (states.read) parts.push(`${states.read} only read from source`);
   if (states.unfinished) parts.push(`${states.unfinished} with no completed run`);
   if (states.running) parts.push(`${states.running} running now`);

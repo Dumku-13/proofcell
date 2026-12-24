@@ -3,6 +3,7 @@ import type { Project, Session } from "../api/types";
 import { errorHeadline } from "../lib/text";
 import { formatAgo, formatDateTime, isFinal } from "../lib/format";
 import { describeWarning } from "../lib/failure";
+import { doubtOf } from "../lib/verdict";
 import { Prose, SeveritySummary, StatusTag } from "./ui";
 
 export function SessionLink({ session, children, className }: { session: Session; children: React.ReactNode; className?: string }) {
@@ -52,7 +53,7 @@ export function SessionTable({ sessions, projects, showProject = true }: { sessi
                 <StatusTag status={session.status} />
               </td>
               <td className="[&>span]:flex-nowrap">
-                <SeveritySummary counts={session.counts} empty={session.status === "completed" ? "None" : "-"} />
+                <SeveritySummary counts={session.counts} empty={doubtOf(session) ?? (session.status === "completed" ? "None" : "-")} />
               </td>
               <td className="hidden whitespace-nowrap text-ink-3 sm:table-cell">
                 <time dateTime={session.created_at} title={formatDateTime(session.created_at)}>

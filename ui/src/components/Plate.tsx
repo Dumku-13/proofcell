@@ -47,6 +47,13 @@ export function WellGlyph({ well, className }: { well: Mark; className?: string 
           <circle cx="14" cy="14" r="2.5" fill="var(--color-ink-3)" />
         </>
       )}
+      {state === "unproven" && (
+        <>
+          <circle cx="14" cy="14" r="10" fill="none" stroke="var(--color-medium)" strokeWidth="1.5" />
+          {/* A question mark, drawn. */}
+          <path d="M11.25 11.5a2.75 2.75 0 1 1 3.9 2.5c-.8.4-1.15.95-1.15 1.9v.35M14 19v.5" fill="none" stroke="var(--color-medium)" strokeWidth="2" strokeLinecap="round" />
+        </>
+      )}
       {state === "read" && (
         <>
           <circle cx="14" cy="14" r="9.5" fill="none" stroke="var(--color-ink-3)" strokeWidth="1.5" />
@@ -250,6 +257,7 @@ const KEY: { label: string; mark: Mark; shown: (well: Well) => boolean }[] = [
     shown: (w: Well) => w.state === "found" && w.severity === severity,
   })),
   { label: "Tested, nothing found", mark: state("clear"), shown: (w) => w.state === "clear" },
+  { label: "Inconclusive or not recorded", mark: state("unproven"), shown: (w) => w.state === "unproven" },
   { label: "Source read, never run", mark: state("read"), shown: (w) => w.state === "read" },
   { label: "No run completed", mark: state("unfinished"), shown: (w) => w.state === "unfinished" },
   { label: "Running", mark: state("running"), shown: (w) => w.state === "running" },

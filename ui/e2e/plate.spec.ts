@@ -54,3 +54,26 @@ test("a large project is bare wells that are still named, readable and easy to h
     expect(await smallTargets(page)).toEqual([]);
   }
 });
+
+test("a run that mostly could not tell is not clear on the plate or in any list", async ({ page }) => {
+  await reset(page, { refused: true });
+  const project = await firstProject(page);
+  const id = await finishedRun(page, "GET /users/search");
+
+  await page.goto("/");
+  const well = page.getByRole("link", { name: /^GET \/users\/search: mostly inconclusive/ });
+  await expect(well).toHaveAttribute("data-state", "unproven");
+  await expect(page.locator('[data-plate] a[data-state="clear"]')).toHaveCount(0);
+  await expect(page.getByText("0 of 7 endpoints tested, 6 never tested, 1 inconclusive or not recorded")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Key to the plate" })).toContainText("Inconclusive or not recorded");
+  const recent = page.getByRole("region", { name: "Recent runs" });
+  await expect(recent).toContainText("Mostly inconclusive");
+  await expect(recent).not.toContainText("No findings");
+  await expectNoViolations(page);
+
+  await page.goto("/history");
+  await expect(page.getByRole("row").filter({ hasText: "GET /users/search" })).toContainText("Mostly inconclusive");
+
+  await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /users/search")}`);
+  await expect(page.getByRole("paragraph").filter({ has: page.locator(`a[href*="${id}"]`) })).toContainText("Mostly inconclusive");
+});
