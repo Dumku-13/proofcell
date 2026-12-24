@@ -5,11 +5,31 @@
 //! look gone just because the sandbox changed underneath it, not because
 //! the application was fixed.
 
-use crate::dynamic::{sql_error, stack_trace};
+use crate::dynamic::{redirects_to_our_host, sql_error, stack_trace};
 use pc_core::{Finding, HttpResponse};
 
 fn ok(status: u16) -> bool {
     (200..300).contains(&status)
+}
+
+/// An answer that may only mean the request never reached the code: no sign-in, a rate
+/// limit, or being sent to sign in.
+fn turned_away(response: &HttpResponse) -> bool {
+    matches!(response.status, 401 | 403 | 429)
+        || location(response).to_ascii_lowercase().contains("login")
+}
+
+fn location(response: &HttpResponse) -> &str {
+    response.headers.get("location").map_or("", String::as_str)
+}
+
+/// The proof is there; or the app answered without it; or it never got that far.
+fn still(proof: bool, response: &HttpResponse) -> Option<bool> {
+    if proof {
+        Some(true)
+    } else {
+        (!turned_away(response)).then_some(false)
+    }
 }
 
 /// Every highlight is present, and was present in the finding's own stored
@@ -61,8 +81,23 @@ pub fn reproduces(finding: &Finding, response: &HttpResponse) -> Option<bool> {
         // valid evidence: unlike a canary, this does not depend on a fresh
         // per-sandbox secret -- provided the original proof was itself in
         // the response body, which highlights_in confirms independently.
-        r if r.starts_with("cmdi") || r.starts_with("xss") => {
-            highlights_in(finding, &response.body)
+        r if r.starts_with("cmdi") || r.starts_with("xss") || r == "ssti.computed" => {
+            still(highlights_in(finding, &response.body)?, response)
+        }
+        "redirect.open" => {
+            let redirected = matches!(response.status, 301 | 302 | 303 | 307 | 308)
+                && redirects_to_our_host(location(response));
+            still(redirected, response)
+        }
+        // The proof is in a header of the response, not in its body.
+        "header.injection" => {
+            let proof = &finding.evidence.highlights;
+            let has_it = |value: &String| proof.iter().all(|h| value.contains(h));
+            if proof.is_empty() {
+                None
+            } else {
+                still(response.headers.values().any(has_it), response)
+            }
         }
         r if r.starts_with("path") => {
             // The planted file's *content* differs in a fresh sandbox (the
@@ -167,6 +202,51 @@ mod tests {
             body: body.into(),
             ..Default::default()
         }
+    }
+
+    fn with_header(status: u16, name: &str, value: &str) -> HttpResponse {
+        HttpResponse {
+            status,
+            headers: [(name.to_owned(), value.to_owned())].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_there_gone_or_cannot_be_told() {
+        let found = finding("redirect.open", Some(302), "", &[]);
+        let to = |location: &str| reproduces(&found, &with_header(302, "location", location));
+        let foreign = "//pc-redirect.invalid/x";
+        assert_eq!(to(foreign), Some(true));
+        assert_eq!(to("/home"), Some(false));
+        assert_eq!(
+            reproduces(&found, &response(400, "unknown target")),
+            Some(false)
+        );
+        assert_eq!(to("/login?next=x"), None);
+        assert_eq!(reproduces(&found, &response(401, "sign in")), None);
+        assert_eq!(reproduces(&found, &response(500, "oops")), None);
+    }
+
+    #[test]
+    fn an_injected_header_is_there_gone_or_cannot_be_told() {
+        let found = finding("header.injection", Some(200), "", &["; pchdr1=1"]);
+        let cookie = |value| reproduces(&found, &with_header(200, "set-cookie", value));
+        assert_eq!(cookie("theme=a; pchdr1=1; Path=/"), Some(true));
+        assert_eq!(cookie("theme=a%3B%20pchdr1%3D1; Path=/"), Some(false));
+        assert_eq!(reproduces(&found, &response(401, "sign in")), None);
+    }
+
+    #[test]
+    fn a_computed_template_result_is_there_gone_or_cannot_be_told() {
+        let found = finding("ssti.computed", Some(200), "total 391", &["391"]);
+        assert_eq!(reproduces(&found, &response(200, "total 391")), Some(true));
+        assert_eq!(
+            reproduces(&found, &response(200, "total {{17*23}}")),
+            Some(false)
+        );
+        assert_eq!(reproduces(&found, &response(401, "sign in")), None);
+        assert_eq!(reproduces(&found, &response(502, "oops")), None);
     }
 
     #[test]

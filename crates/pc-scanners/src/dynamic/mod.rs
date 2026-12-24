@@ -16,6 +16,7 @@ mod values;
 use pc_core::{Endpoint, EventSink, Finding, ProjectConfig, Suite, Target};
 use uuid::Uuid;
 
+pub(crate) use extras::redirects_to_our_host;
 pub(crate) use response::{sql_error, stack_trace};
 use runner::{Runner, Stop};
 
