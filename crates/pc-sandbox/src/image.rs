@@ -1669,10 +1669,25 @@ mod tests {
             .filters(&filters)
             .build();
         for image in docker.list_images(Some(options)).await.unwrap() {
+            // The first steps are shared with the builds of other tests. Not queued for the
+            // lock, which would hold up every build that comes after.
+            let _alone = loop {
+                match BUILDS.try_write() {
+                    Ok(alone) => break alone,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+                }
+            };
             // A parent cannot go before its child, which takes it along.
             let options = None::<bollard::query_parameters::RemoveImageOptions>;
             let _ = docker.remove_image(&image.id, options, None).await;
         }
+    }
+
+    /// One image, while no other test removes the steps it is built on, as in `build`.
+    async fn build_one(docker: &Docker, image: Image, limits: BuildLimits) -> Result<bool> {
+        let _building = BUILDS.read().await;
+        let sink = pc_core::NullSink;
+        build_within(docker, image, &guard(), &sink, limits, "reused").await
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1740,9 +1755,7 @@ mod tests {
 
     async fn try_build(mark: &str, run: &str, limits: BuildLimits) -> Result<bool> {
         let docker = crate::docker::connect().unwrap();
-        let context = one_step(mark, run);
-        let sink = pc_core::NullSink;
-        build_within(&docker, context, &guard(), &sink, limits, "reused").await
+        build_one(&docker, one_step(mark, run), limits).await
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2030,10 +2043,8 @@ mod tests {
                 tar: archive(&BTreeMap::new(), &dockerfile).unwrap(),
                 tag: format!("proofcell-test-{name}:{mark}"),
             };
-            let (tag, sink) = (image.tag.clone(), pc_core::NullSink);
-            build_within(&docker, image, &guard(), &sink, BUILD_LIMITS, "reused")
-                .await
-                .unwrap();
+            let tag = image.tag.clone();
+            build_one(&docker, image, BUILD_LIMITS).await.unwrap();
             tag
         };
         let below = async |image: &str| under(&docker, image).await.unwrap().unwrap();
@@ -2132,10 +2143,7 @@ mod tests {
             tar: archive(&BTreeMap::new(), &dockerfile).unwrap(),
             tag: tag.clone(),
         };
-        let sink = pc_core::NullSink;
-        build_within(docker, image, &guard(), &sink, BUILD_LIMITS, "reused")
-            .await
-            .unwrap();
+        build_one(docker, image, BUILD_LIMITS).await.unwrap();
         // Times of use are told apart to well under this.
         tokio::time::sleep(Duration::from_millis(20)).await;
         tag
