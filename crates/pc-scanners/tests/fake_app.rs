@@ -239,6 +239,11 @@ async fn an_endpoint_that_always_fails_passes_nothing_and_blames_no_input() {
     )];
     let run = run(app, &endpoints, json!({})).await;
     assert_eq!(claimed(&run), Vec::<&str>::new());
+    // A crash says nothing about whether anyone is let in.
+    let anonymous = run.check("access.probe");
+    assert_eq!(anonymous.outcome, CheckOutcome::Inconclusive);
+    let note = anonymous.note.as_deref().unwrap();
+    assert!(note.contains("server error"), "{note}");
     let baseline = run.check("baseline").note.as_deref().unwrap();
     assert!(baseline.contains("`dist/en.json`"), "{baseline}");
     // That it shows its insides is true; that `q` causes it is not.
