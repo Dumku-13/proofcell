@@ -133,6 +133,9 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
     {
         Ok(reply) => {
             r.mark_exercised();
+            if undecided(&reply) {
+                r.inconclusive("the anonymous request ended in a server error, a rate limit or no reply, which does not show whether it was let in");
+            }
             r.finish(Ok(()))?;
             reply
         }
