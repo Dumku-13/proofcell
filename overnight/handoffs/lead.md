@@ -24,15 +24,16 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
 
 ## C. Current work
+`claude/scanners-2` `d97087d` is reviewed: merge it once the worker reports `Param.examples` used and its tests.
 Contracts are done (`d6795b5`) and the workers were told at 10:13 to merge `build/proofcell` after their present task: engine 2 on the image
-leak, ui 2 on the visible tour, scanners 1 on finding an ordinary request that works. Nothing of the lead's own is half done. Worktree at
-`71a3227`. Not committed on purpose: `overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs` (logs of
+leak, ui 2 on the visible tour, scanners 1 on finding an ordinary request that works. Nothing of the lead's own is half done. Worktree at `9e16200` or later (handoff commits);
+last code change `71a3227`. Not committed on purpose: `.claude/launch.json` (appeared 10:24, not made by the lead: leave it), `overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs` (logs of
 earlier sessions, kept). Running: the watcher in its own tab. It was gone at 10:08 without a trace (tab closed or killed, not known); lead 2
 started it again at 10:13. No servers or tests of mine.
 
 ## D. Verification
 On `d6795b5`: `cargo test -p pc-core -p pc-server` 101 passed (62 + 19 + 20), clippy and fmt of the whole workspace clean, UI `tsc` clean. Not run on it: tests of
-the other crates, UI tests, every Docker suite, `e2e.mjs`, `controls.mjs`, the samples API against a real server.
+the other crates, UI tests, every Docker suite, `e2e.mjs`, `controls.mjs`. The samples API also passed by hand on a real server with one sandbox run (10:25).
 On `ab512a2`: fast Rust tests 294 passed, `pnpm check` 84/84 and build, `pnpm e2e` 51/51. On `2f23abe`: sandbox Docker suite 27/27, image tests 7/7, live
 detectors 12/12. On `aa7a4f6`: `e2e.mjs` (24 runs) and `controls.mjs` passed. Names and results: `.proofcell/test-names.txt`. Not tested of the team tool: a
 real usage limit, the 95% stop, the two changes of `71a3227` beyond starting the watcher.
