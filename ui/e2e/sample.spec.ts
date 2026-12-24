@@ -17,6 +17,8 @@ test("a refused run offers the request it sent, and tests again with a better on
 
   const dialog = page.getByRole("dialog", { name: "A request that works" });
   await expect(dialog).toContainText("answered with status 406");
+  // A paragraph may not hold a dialog or a form.
+  await expect(page.locator("p dialog, p form")).toHaveCount(0);
   await expect(dialog).toContainText("Use made-up credentials only.");
   await expect(dialog).toContainText("take the place of the project's own proofcell.json");
   await expect(dialog).toContainText("The source names: 7, 8");

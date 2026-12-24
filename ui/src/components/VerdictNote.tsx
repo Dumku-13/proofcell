@@ -29,12 +29,12 @@ export function VerdictNote({
               <Prose text={verdict.reason} />
             </p>
           )}
-          <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
             {action}
             <Link to="/projects/$projectId" params={{ projectId }} search={{ tab: "settings" }} className="link link-target">
               Open the project settings
             </Link>
-          </p>
+          </div>
         </>
       )}
     </div>
