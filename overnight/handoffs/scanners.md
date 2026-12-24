@@ -15,10 +15,13 @@ found) and `fixtures/accuracy.{mjs,json}`. Worktree `.claude/worktrees/scanners`
   login uses pin 4242); 306f46e + 67a26d4 + 74e4d44 accuracy expectations and judging corrected.
 
 ## C. Current work
-Nothing; scanners 2 checked the state and waits (no file changed, nothing run). Worktree HEAD 67a26d4 (1 commit ahead of build/proofcell: the accuracy expectations), clean, no process, container or build of mine. Lead 6 ("Proofcell lead 6") is in charge
-and asked: report, handoff, end the turn; start NO Docker run or build (the final regression needs the machine).
+Done for lead 6: access.probe is inconclusive on a 5xx (e571333), a 429 and no reply (291f5f8). Reported to the lead; nothing
+open. Worktree HEAD 291f5f8, clean, no process, container or build of mine. No Docker runs: the lead does them.
 
 ## D. Verification
+- 291f5f8: 429 and no-reply tests failed before the fix, pass after; fmt, clippy -p pc-scanners clean, fast tests 71 + 17 + 6
+  passed. 12 Docker tests, e2e, controls, accuracy not run on e571333 or 291f5f8.
+- e571333: new assertion failed before the fix, passes after; fmt, clippy -p pc-scanners clean, fast tests 71 + 15 + 6 passed. Docker not run.
 - 306f46e: Docker detector tests 12/12. Accuracy twins (306f46e) and try-* (c8bad5a, same code), 64 endpoints: 55 right,
   7 open (all with a note in accuracy.json), 0 missed, 3 source only, 2 reported false (both true by source, expectations
   fixed in 67a26d4, not re-run); replays 30 confirmed, 7 not judged, 0 said gone; 0 left behind.

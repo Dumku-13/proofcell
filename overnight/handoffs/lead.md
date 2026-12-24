@@ -24,27 +24,17 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
 
 ## C. Current work
-State 2026-12-24 18:55, written by lead 5. The user asked at 17:35: finish the rest with several sessions; sandbox and attack tests must work well; no UI work (the user takes it up later); no session above 60%.
-- ALL WORK IS MERGED. The candidate is `d7be87b` on `build/proofcell` (plus commits that touch handoffs only). No worker branch holds a commit that it lacks. Merged in this round: request form no longer inside a
-  paragraph (UI), a redirect never passes an access check (was a real false "passed"), corrected accuracy expectations, `Param.examples` with an allow list for closed endpoints, the map names files the project
-  lacks, the sandbox logs files the running app did not find, a `.json` stand-in is `{}`.
-- engine: list done, session stopped by the lead at 18:55 to free memory; needed only if a fault shows. ui: off on purpose.
-- scanners 1: still running `accuracy.mjs` on the try-* apps (its worktree has the scanner code of the candidate, but not the last analyzer and sandbox commits). Last part running since 18:44: try-routers, try-sqlite,
-  try-ssrf; then the rest and repeats of the routes declared public in `c8bad5a`. Results: `.claude/worktrees/scanners/.proofcell/accuracy/try*.log`.
-- In work: the final regression (F). `cargo test --workspace` was stopped at 18:50 while compiling, for lack of memory, beside the scanners' Docker run. No result, no failure.
-- Not mine: `pc-server` pid 21188 on port 7878 (Desktop app), seven idle Desktop sessions of the user.
-- Uncommitted: `overnight/handoffs/scanners.md` (scanners write it) and the files named in E.
+Written by lead 6, 2026-12-24 about 19:55. Candidate: `d916aa4` (merge of scanners' `67a26d4`; Rust and UI code the same as `d7be87b`). All worker branches are merged.
+Engine and ui are not running; scanners 2 is idle with nothing to do. Remaining: F.
+The user's old images are safe: all 2,694 unnamed ones from before the fix are still there; what the scanners saw go was the package cache (`evict`), which the product manages.
 
 ## D. Verification
-On the candidate `d7be87b`: `cargo fmt --check` passed. EVERYTHING ELSE IS NOT RUN ON IT YET.
-Before it:
-- `c996ef3` (engine): workspace 342 passed, clippy and fmt clean; maps of 200 endpoints the same apart from examples and the new missing files. Lead's own 16 unseen denial forms on `f99f3b1`: 15 told nothing, the
-  16th ("Invalid token" with 400) closed in `c996ef3` with 18 wordings tested.
-- `306f46e` (scanners): accuracy vuln-express 13 right of 13, replays 13 confirmed, 4 not judged by design; fixed-express 10 right, 2 open for an honest reason, 0 false; nothing left behind. Live detectors 12/12 on `cce1413`;
-  on `306f46e` not reported to the lead.
-- try-* so far: try1 (8 routes) 3 right, 4 open (declared since), 1 "missed" that was the script's fault (`74e4d44`); try2 (12) 8 right, 2 source only, 2 open. 0 false.
-- UI on `53992a6` (no UI source changed since): typecheck, lint, 95 unit tests, 45 browser tests; dependencies 12 just before it. `pnpm build` to be repeated.
-- Sandbox suites: last on `42dbb25`. `image.rs`, `watch.rs` and `lib.rs` changed since: they must run again. The `{}` stand-in and the new log line were never seen in a real sandbox.
+On `d916aa4` (logs in `.proofcell/final/`, one line each in `results.txt`):
+- Passed on `d653dd8`, same code: `cargo test --workspace` 344 passed, 0 failed; build, clippy without warnings, fmt; `pnpm check` and `pnpm build`.
+- Passed: sandbox image 11, suite1 14, suite2 13, nothing left behind; detectors 12 of 12; `e2e.mjs` OK; `controls.mjs` OK.
+- Passed, by hand in a real sandbox: a missing `dist/en.json` is named once in the log and in the ordinary request's note; with `placeholders` the app reads `{}` and the run is labelled mocked.
+- Accuracy (scanners, code the same): 64 endpoints, 55 right, 0 missed, 7 open and 3 found in the source only, each with a written reason; two "false" were true findings, expectations mended in `67a26d4`.
+- Not run yet: Playwright suite on this commit, the tour, the two mended accuracy routes.
 
 ## E. Outstanding
 - Final regression and final report (`OVERNIGHT_TASKS.md`, lead 2 and 4); bring `OVERNIGHT_STATUS.md`, `PROGRESS.md`, `DECISIONS.md` up to date.
@@ -55,14 +45,9 @@ Before it:
   Desktop sessions; merging into `master`; adding a remote, pushing.
 
 ## F. Next actions
-1. Tell scanners by SendMessage that you are the lead ("Proofcell scanners 1", `notify_when_idle`). Wait until its accuracy run has ended: a build and a Docker run side by side do not fit into memory (both of the lead's
-   background commands were stopped by Claude Code for that). From then on ONE heavy thing at a time, more than 1.8 GB free first. Long commands in the foreground in parts under ten minutes: those are not stopped.
-2. Build part, `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only`, each through `node overnight/heavy.mjs`, logs in `.proofcell/final/`: `cargo test -j3 --workspace`, `cargo build -j3 -p pc-server`,
-   `cargo clippy -j3 --workspace --all-targets`; in `ui/`: `pnpm build`.
-3. Docker part, one name per call: `node .proofcell/final/docker-part.mjs image`, then `suite1`, `suite2`, `detectors`, `e2e`, `controls`. It gates on memory, writes `results.txt` with commit and exit code.
-4. Real check of the two new things: a small temporary app that reads `dist/en.json` with `JSON.parse`, once without and once with `placeholders` (`node scripts/try.mjs <folder> "GET /path"`).
-5. `node ui/e2e-real/tour.mjs` (visible Chrome). Then stop the scanners session if its list is done.
-6. Mend only what fails; then `OVERNIGHT_STATUS.md`, `PROGRESS.md`, `OVERNIGHT_TASKS.md`, and the final report to the user: plain, short, evidence, known limits (engine handoff E, scanners handoff E).
+1. `node fixtures/accuracy.mjs try-ts` and `try-upload` through heavy.mjs: expect 0 false.
+2. In `ui/`: `node ../overnight/heavy.mjs pnpm e2e`, then `node ui/e2e-real/tour.mjs` (visible Chrome).
+3. `OVERNIGHT_STATUS.md` and `OVERNIGHT_TASKS.md`, then the final report to the user: plain, short, evidence, known limits.
 
 ## G. Constraints
 The user's rules, all still in force:
@@ -83,4 +68,4 @@ The user's rules, all still in force:
   finish in minutes; never overload the machine (about 2 GB free).
 
 ---
-Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack lead --code b3cacb --next "<your first action, in your own words>"`
+Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack lead --code c69ad0 --next "<your first action, in your own words>"`
