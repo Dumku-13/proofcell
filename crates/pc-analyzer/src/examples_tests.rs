@@ -246,3 +246,332 @@ fn a_long_list_is_cut_and_endless_code_ends() {
     let handler = "(req, res) => { const a = b; const b = a; if (req.body.v === a) res.end(); }";
     assert_eq!(found("", handler, "v"), Vec::<String>::new());
 }
+
+/// Runs on a thread of its own, so that code without end fails the test and not the run.
+fn within(seconds: u64, work: impl FnOnce() -> Vec<String> + Send + 'static) -> Vec<String> {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(work()));
+    let limit = std::time::Duration::from_secs(seconds);
+    wait.recv_timeout(limit).expect("it takes too long")
+}
+
+/// What `code` in the handler tells of the input `name`.
+fn told(before: &str, code: &str, name: &str) -> Vec<String> {
+    let handler = format!("(req, res, next) => {{ {code} res.end(); }}");
+    found(before, &handler, name)
+}
+
+/// A handler that checks `sort` in the ordinary way after something made to be endless.
+const SORT: &str = "if (!['asc', 'desc'].includes(req.query.sort)) return res.status(400).end();";
+
+#[test]
+fn a_list_or_schema_inside_itself_ends() {
+    let own = format!("const a = [{}];", vec!["a"; 20].join(","));
+    let code = format!("{own} if (a.includes(req.query.v)) return res.end();");
+    assert!(within(20, move || told("", &code, "v")).is_empty());
+
+    let fields: Vec<String> = (0..20).map(|n| format!("f{n}: s")).collect();
+    let schema = format!(
+        "const s = z.object({{ {} }}); s.parse(req.body);",
+        fields.join(",")
+    );
+    let zod = "const { z } = require('zod');";
+    let read = format!("{schema} res.json(req.body.f1);");
+    assert!(within(20, move || told(zod, &read, "f1")).is_empty());
+
+    // The work is shared: once it is used up, the endpoint has no examples at all.
+    let both = format!("{schema} {SORT}");
+    assert!(within(20, move || told(zod, &both, "sort")).is_empty());
+}
+
+#[test]
+fn a_pattern_that_repeats_nothing_ends() {
+    let code =
+        "if (!/^(?:(?:a?){100000}){100000}/.test(req.query.v)) return res.status(400).end();";
+    assert!(within(20, move || told("", code, "v")).is_empty());
+}
+
+#[test]
+fn a_very_long_chain_ends() {
+    for links in [200, 20_000] {
+        let code = format!(
+            "if (req.query.v === a{}) return res.end();",
+            ".a".repeat(links)
+        );
+        assert!(within(30, move || told("const a = {};", &code, "v")).is_empty());
+    }
+    let terms: Vec<String> = (0..3_000)
+        .map(|n| format!("req.query.v === 'a{n}'"))
+        .collect();
+    let code = format!("if ({}) return res.end();", terms.join(" || "));
+    within(30, move || told("", &code, "v"));
+}
+
+#[test]
+fn a_secret_is_known_by_every_name_it_goes_by() {
+    let cases = [
+        // More than one, and other words for it.
+        (
+            "const API_KEYS = ['k-1'];",
+            "if (API_KEYS.includes(req.query.v)) use();",
+            "v",
+        ),
+        (
+            "const VALID_KEYS = new Set(['k-1']);",
+            "if (VALID_KEYS.has(req.query.v)) use();",
+            "v",
+        ),
+        (
+            "",
+            "if (req.get('x-api-keys') === 'k-1') use();",
+            "x-api-keys",
+        ),
+        ("", "if (req.body.passcode === 'k-1') use();", "passcode"),
+        ("", "if (req.body.pw === 'k-1') use();", "pw"),
+        ("", "if (req.body.pincode === 'k-1') use();", "pincode"),
+        ("", "if (req.body.sessionid === 'k-1') use();", "sessionid"),
+        ("", "if (req.body.accesskey === 'k-1') use();", "accesskey"),
+        ("", "if (req.body.authkey === 'k-1') use();", "authkey"),
+        // The name of the table.
+        (
+            "const tokens = { abc123: 'alice' };",
+            "const who = tokens[req.query.v];",
+            "v",
+        ),
+        (
+            "",
+            "const tokens = { abc123: 'alice' }; const who = tokens[req.query.v];",
+            "v",
+        ),
+        (
+            "const tokens = { abc123: 1 };",
+            "if (Object.hasOwn(tokens, req.query.v)) use();",
+            "v",
+        ),
+        (
+            "const tokens = { abc123: 1 };",
+            "if (req.query.v in tokens) use();",
+            "v",
+        ),
+        (
+            "const tokens = new Map([['abc123', 1]]);",
+            "const who = tokens.get(req.query.v);",
+            "v",
+        ),
+        (
+            "const SECRETS = { a: 'k-1' };",
+            "if (Object.values(SECRETS).includes(req.query.v)) use();",
+            "v",
+        ),
+        (
+            "const SECRETS = { 'k-1': 1 };",
+            "if (Object.keys(SECRETS).includes(req.query.v)) use();",
+            "v",
+        ),
+        (
+            "const apiKeys = [{ value: 'k-1' }];",
+            "const k = apiKeys.find((x) => x.value === req.query.v);",
+            "v",
+        ),
+        // One name after the other.
+        (
+            "const ADMIN_TOKEN = 'k-1';",
+            "const expected = ADMIN_TOKEN; if (req.query.v === expected) use();",
+            "v",
+        ),
+        (
+            "const ADMIN_TOKEN = 'k-1'; const expected = ADMIN_TOKEN;",
+            "if (req.query.v === expected) use();",
+            "v",
+        ),
+        (
+            "const ADMIN_TOKEN = 'k-1'; const config = { admin: ADMIN_TOKEN };",
+            "if (req.query.v === config.admin) use();",
+            "v",
+        ),
+        (
+            "const c = { token: 'k-1' }; const { token: x } = c;",
+            "if (req.query.v === x) use();",
+            "v",
+        ),
+        (
+            "const ADMIN_TOKEN = process.env.T || 'k-1'; const all = ['k-1', 'k-1'];",
+            "if (all.includes(req.query.v)) use();",
+            "v",
+        ),
+        (
+            "",
+            "const token = 'k-1'; const all = [token]; if (all.includes(req.query.v)) use();",
+            "v",
+        ),
+        // The name of what holds the input.
+        (
+            "",
+            "const token = req.query.v; if (token === 'k-1') use();",
+            "v",
+        ),
+        (
+            "",
+            "const { v: password } = req.query; if (password === 'k-1') use();",
+            "v",
+        ),
+        (
+            "const check = (apiKey) => { if (apiKey === 'k-1') use(); };",
+            "check(String(req.query.v));",
+            "v",
+        ),
+        // A secret may look like an id.
+        (
+            "",
+            "if (req.query.v === '3f2504e0-4f89-41d3-9a0c-0305e82c3399') use();",
+            "v",
+        ),
+        (
+            "const all = ['3f2504e0-4f89-41d3-9a0c-0305e82c3399'];",
+            "if (all.includes(req.query.v)) use();",
+            "v",
+        ),
+    ];
+    for (before, code, name) in cases {
+        assert_eq!(
+            told(before, code, name),
+            Vec::<String>::new(),
+            "{before} {code}"
+        );
+    }
+    // Ids of stored records are what a request needs.
+    let id = "3f2504e0-4f89-41d3-9a0c-0305e82c3399";
+    let users = format!("const users = [{{ id: '{id}' }}]; const byId = {{ '{id}': 1 }};");
+    let code = "const u = users.find((x) => x.id === req.params.id);";
+    assert_eq!(told(&users, code, "id"), [id]);
+    assert_eq!(told(&users, "const u = byId[req.params.id];", "id"), [id]);
+}
+
+#[test]
+fn what_opens_a_closed_door_is_not_an_example() {
+    let cases = [
+        "if (req.query.v !== 'k-1') return res.status(401).end();",
+        "if (req.query.v !== 'k-1') return res.sendStatus(403);",
+        "if (req.query.v !== 'k-1') { return next(new UnauthorizedError()); }",
+        "if (req.query.v === 'k-1') return next(); res.status(401).end();",
+        "if (req.query.v === 'k-1') { res.json(1); } else { res.status(403).end(); }",
+        "const ok = req.query.v === 'k-1'; if (!ok) return res.status(401).end();",
+        "const a = req.query.v === 'k-1'; const ok = a && more; if (!ok) return res.status(401).end();",
+        "let ok = false; if (req.query.v === 'k-1') ok = true; if (!ok) return res.status(401).end();",
+        "const r = { ok: req.query.v === 'k-1' }; if (!r.ok) return res.status(401).end();",
+        "return req.query.v === 'k-1' ? res.json(1) : res.status(403).end();",
+        "req.query.v === 'k-1' || res.status(403).end();",
+        "if (!['k-1'].includes(req.query.v)) return res.status(401).end();",
+        "if (!['k-1'].some((k) => k === req.query.v)) return res.status(401).end();",
+        "const all = { 'k-1': 1 }; const who = all[req.query.v]; if (!who) return res.status(401).end();",
+        "const all = [{ id: 'k-1' }]; const who = all.find((x) => x.id === req.query.v); if (!who) return res.status(401).end();",
+        "if (!/^k-1$/.test(req.query.v)) return res.status(403).end();",
+        "switch (req.query.v) { case 'k-1': return next(); default: return res.status(401).end(); }",
+        "switch (req.query.v) { case 'k-1': return next(); } res.status(401).end();",
+        "if (!known(req.query.v)) return res.status(401).end();",
+        "if (!asks(req)) return res.status(401).end();",
+    ];
+    let helpers =
+        "const known = (x) => x === 'k-1'; function asks(req) { return req.query.v === 'k-1'; }";
+    for code in cases {
+        assert_eq!(told(helpers, code, "v"), Vec::<String>::new(), "{code}");
+    }
+    // A door elsewhere in the handler says nothing of this input.
+    let elsewhere = [
+        (
+            "if (!req.user) return res.status(401).end(); if (!['a', 'b'].includes(req.query.v)) return res.status(400).end();",
+            "a,b",
+        ),
+        (
+            "if (!['a', 'b'].includes(req.query.v)) return res.status(400).end(); if (!req.user) return res.status(403).end();",
+            "a,b",
+        ),
+        (
+            "const all = [{ id: 'a' }]; const x = all.find((o) => o.id === req.query.v); if (!x) return res.status(404).end(); if (x.owner !== me) return res.status(403).end();",
+            "a",
+        ),
+    ];
+    for (code, expected) in elsewhere {
+        assert_eq!(told("", code, "v").join(","), expected, "{code}");
+    }
+}
+
+#[test]
+fn a_part_of_a_sum_is_not_the_input() {
+    let cases = [
+        (
+            "if (req.body.user + ':' + req.body.password === 'admin:k-1') use();",
+            "user",
+        ),
+        (
+            "const all = req.body.user + ':' + req.body.password; if (all === 'admin:k-1') use();",
+            "user",
+        ),
+        (
+            "const v = req.body.user && req.body.password; if (v === 'k-1') use();",
+            "user",
+        ),
+        (
+            "if (req.body.price * req.body.count > 1000) use();",
+            "price",
+        ),
+        ("if (req.body.price - 5 === 1000) use();", "price"),
+    ];
+    for (code, name) in cases {
+        assert_eq!(told("", code, name), Vec::<String>::new(), "{code}");
+    }
+    assert_eq!(
+        told("", "if ((req.body.user || '') === 'ann') use();", "user"),
+        ["ann", ""].map(str::to_owned)[..1]
+    );
+}
+
+#[test]
+fn refused_values_are_not_examples_and_accepted_ones_are() {
+    let cases = [
+        (
+            "const no = ['root'].includes(req.body.v); if (no) return res.status(400).end();",
+            "",
+        ),
+        (
+            "const no = req.body.v === 'root'; if (no) throw new Error('x');",
+            "",
+        ),
+        (
+            "const ok = ['a', 'b'].includes(req.body.v); if (!ok) return res.status(400).end();",
+            "a,b",
+        ),
+        (
+            "switch (req.body.v) { case 'read': read(); break; case 'delete': return res.status(400).end(); }",
+            "read",
+        ),
+        (
+            "switch (req.body.v) { case 'read': case 'list': read(); break; case 'delete': case 'drop': return res.status(403).end(); }",
+            "read,list",
+        ),
+        // Refused for another reason than this value.
+        (
+            "if (req.body.v === 'card') { if (!req.body.number) return res.status(400).end(); pay(); }",
+            "card",
+        ),
+        (
+            "if (req.body.v === 'card') { if (!req.body.number) { return res.status(400).end(); } pay(); } else { return res.status(400).end(); }",
+            "card",
+        ),
+    ];
+    for (code, expected) in cases {
+        assert_eq!(told("", code, "v").join(","), expected, "{code}");
+    }
+
+    let validator = "const { body } = require('express-validator');";
+    let app = |chain: &str| {
+        let text = format!(
+            "const app = require('express')(); {validator}\n\
+             app.post('/x', {chain}, (req, res) => res.json(req.body.role)); app.listen(3000);"
+        );
+        let dir = project(&[("package.json", "{}"), ("server.js", &text)]);
+        of(&crate::list_endpoints(dir.path()).unwrap(), "role")
+    };
+    assert!(app("body('role').not().isIn(['root'])").is_empty());
+    assert_eq!(app("body('role').not().isEmpty().isIn(['user'])"), ["user"]);
+}

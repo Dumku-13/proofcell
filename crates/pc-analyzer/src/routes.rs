@@ -1,12 +1,13 @@
 //! Turns the registered layers into endpoints with full paths and middleware.
 
-use crate::examples::Examples;
+use crate::examples::{ALL_STEPS, Examples};
 use crate::interp::{
     FileId, Func, Interp, Item, Layer, MAX_PATH, ObjId, Object, Value, param_patterns,
 };
 use crate::params;
+use crate::secrets::secret_values;
 use pc_core::{Endpoint, Param, ParamLocation};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 // Limits that keep generated or hostile route tables from costing too much.
 const MAX_ROUTES: usize = 2_000;
@@ -69,6 +70,10 @@ struct Walk<'i, 'a> {
     work: usize,
     /// Syntax nodes that may still be read for request inputs.
     scan: usize,
+    /// Work that may still be done to find examples.
+    example_steps: usize,
+    /// What no example may be, read once there are any.
+    secrets: Option<HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -87,6 +92,8 @@ pub(crate) fn flatten(interp: &Interp<'_>) -> Vec<Route> {
         visits: 0,
         work: 0,
         scan: MAX_SCANNED,
+        example_steps: ALL_STEPS,
+        secrets: None,
     };
     for (id, object) in interp.objects.iter().enumerate() {
         if let Object::Router(r) = object
@@ -302,7 +309,8 @@ impl<'a> Walk<'_, 'a> {
             .collect();
         let mut functions = Vec::new();
         let mut form = params::Form::default();
-        let mut examples = Examples::default();
+        let mut examples = Examples::new(self.example_steps);
+        let steps = examples.steps.left();
         let funcs: Vec<Func<'a>> = std::iter::once(handler)
             .chain(middlewares)
             .flat_map(Item::funcs)
@@ -342,8 +350,13 @@ impl<'a> Walk<'_, 'a> {
             read.into_iter()
                 .filter(|p| p.location != ParamLocation::Path),
         );
-        for param in &mut all {
-            param.examples = examples.best(param.location, &param.name);
+        self.example_steps -= steps - examples.steps.left();
+        if !examples.is_empty() {
+            let files = self.interp.files;
+            let secrets = self.secrets.get_or_insert_with(|| secret_values(files));
+            for param in &mut all {
+                param.examples = examples.best(param.location, &param.name, secrets);
+            }
         }
 
         // Where the function the handler is named after is written. Wrappers come first.

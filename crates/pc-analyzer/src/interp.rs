@@ -55,8 +55,9 @@ pub(crate) enum Value<'a> {
     Str(Rc<str>),
     /// A number as it is written.
     Num(&'a str),
-    /// A regular expression or a validator (`z.object({ .. })`), kept as its source.
-    Source(FileId, Node<'a>, ScopeId),
+    /// A regular expression or a validator (`z.object({ .. })`), kept as its source, with the
+    /// functions it was handed: `body('mail').custom(fn)`.
+    Source(FileId, Node<'a>, ScopeId, Rc<[Func<'a>]>),
     Array(Rc<List<'a>>),
     Obj(ObjId),
     Func(Func<'a>),
@@ -99,7 +100,7 @@ impl<'a> Item<'a> {
     pub fn funcs(&self) -> Vec<Func<'a>> {
         match &self.value {
             Value::Func(f) => vec![*f],
-            Value::Wrapped(fs) => fs.to_vec(),
+            Value::Wrapped(fs) | Value::Source(.., fs) => fs.to_vec(),
             _ => Vec::new(),
         }
     }
@@ -694,7 +695,15 @@ impl<'a> Interp<'a> {
             "return_statement" => {
                 if let Some(expr) = named(node).first() {
                     let value = self.eval(file, *expr, scope);
-                    if ret.as_ref().is_none_or(|r| matches!(r, Value::Unknown)) {
+                    // What serves no request must not hide what does.
+                    let idle = |v: &Value<'_>| match v {
+                        Value::Unknown | Value::Num(_) => true,
+                        Value::Source(.., fs) => fs.is_empty(),
+                        _ => false,
+                    };
+                    let better =
+                        |r: &Value<'_>| matches!(r, Value::Unknown) || (idle(r) && !idle(&value));
+                    if ret.as_ref().is_none_or(better) {
                         *ret = Some(value);
                     }
                 }
@@ -961,7 +970,7 @@ impl<'a> Interp<'a> {
                 None => Value::Unknown,
             },
             "number" => Value::Num(self.text(file, node)),
-            "regex" => Value::Source(file, node, scope),
+            "regex" => Value::Source(file, node, scope, Rc::default()),
             "template_string" => {
                 let mut out = String::new();
                 let mut at = node.start_byte() + 1;
@@ -1253,9 +1262,9 @@ impl<'a> Interp<'a> {
                     return self.call_package(file, node, target, &args, scope);
                 }
                 // The next call of a validator's chain.
-                Value::Source(_, of, _) if of.kind() == "call_expression" => {
-                    self.apply(file, Value::Unknown, &args, scope);
-                    return Value::Source(file, node, scope);
+                Value::Source(_, of, _, before) if of.kind() == "call_expression" => {
+                    let handed = self.apply(file, Value::Unknown, &args, scope);
+                    return self.validator((file, node, scope), &before, &handed);
                 }
                 Value::Unknown if self.text(file, callee) == "Object.freeze" => {
                     return match args.first() {
@@ -1283,9 +1292,31 @@ impl<'a> Interp<'a> {
     ) -> Value<'a> {
         let validator = matches!(&target, Value::Package(p) if is_validator(p));
         match self.apply(file, target, args, scope) {
-            Value::Unknown if validator => Value::Source(file, node, scope),
+            value @ (Value::Unknown | Value::Wrapped(_)) if validator => {
+                self.validator((file, node, scope), &[], &value)
+            }
             value => value,
         }
+    }
+
+    /// The validator written at `node`, with the functions of the calls before it and those
+    /// that its own call was handed.
+    fn validator(
+        &mut self,
+        (file, node, scope): (FileId, Node<'a>, ScopeId),
+        before: &[Func<'a>],
+        handed: &Value<'a>,
+    ) -> Value<'a> {
+        let handed: &[Func<'a>] = match handed {
+            Value::Wrapped(fs) => fs,
+            _ => &[],
+        };
+        let all = before.iter().chain(handed).copied().take(MAX_WRAPPED);
+        let funcs: Rc<[Func<'a>]> = all.collect();
+        if !self.charge(funcs.len() * size_of::<Func<'_>>()) {
+            return Value::Unknown;
+        }
+        Value::Source(file, node, scope, funcs)
     }
 
     fn apply(
@@ -1316,7 +1347,7 @@ impl<'a> Interp<'a> {
         }
         let result = match target {
             Value::Func(f) => self.invoke(f, values),
-            Value::Wrapped(fs) => match fs.first() {
+            Value::Wrapped(fs) | Value::Source(.., fs) => match fs.first() {
                 Some(f) => self.invoke(*f, values),
                 None => Value::Unknown,
             },
@@ -1335,8 +1366,10 @@ impl<'a> Interp<'a> {
         }
         let funcs: Vec<Func<'a>> = match result {
             Value::Func(f) => std::iter::once(f).chain(handed).collect(),
-            Value::Wrapped(fs) => fs.iter().copied().chain(handed).collect(),
-            Value::Unknown => handed,
+            Value::Wrapped(fs) | Value::Source(.., fs) => {
+                fs.iter().copied().chain(handed).collect()
+            }
+            Value::Unknown | Value::Num(_) => handed,
             other => return other,
         };
         let funcs: Vec<Func<'a>> = funcs.into_iter().take(MAX_WRAPPED).collect();
