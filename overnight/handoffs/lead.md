@@ -24,24 +24,27 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
 
 ## C. Current work
-State 2026-12-24 18:20, lead 5 (session "Website readiness and sandbox testing", adopted as lead; it has no team hook, so it watches its own context). The user asked at 17:35: finish the rest
-with several sessions; the sandbox and the attack tests must work well; UI is fine for now, no UI work; no session above 60% context.
-- `build/proofcell` at `c93082c`: team tool `--off`, UI fix `53992a6` (form inside a paragraph), sample apps `cce1413`. Uncommitted: handoffs only, plus the old files named in E.
-- scanners (Sonnet), branch `claude/scanners-2`: `e98f1b1` (a redirect no longer passes auth.missing / auth.invalid-credentials) and `306f46e` (accuracy.json) read and APPROVED by the lead;
-  merge when it reports the live detector tests on them. It then repeats the twins and runs the try-* apps, one server at a time.
-- engine (Opus), branch `claude/engine-ac21cc`: `78e7d11`, `ace71f5`, `2803704` (Param.examples) NOT merged. The review of `2803704` found 7 forms that still show guarding values. Decision: an allow list for
-  endpoints that can answer 401/403, instead of following outcomes; the seven cases as tests (message to the engine, 18:20). If one still shows a guarding value afterwards: the feature stays out of
-  this release. Task 3 (file only a build makes) is in work in separate commits; it can go in without the examples only by cherry-pick.
-- The background command `team.mjs wait` was stopped for lack of memory at 18:08. Use SendMessage with `notify_when_idle` instead: it costs nothing.
+State 2026-12-24 18:55, written by lead 5. The user asked at 17:35: finish the rest with several sessions; sandbox and attack tests must work well; no UI work (the user takes it up later); no session above 60%.
+- ALL WORK IS MERGED. The candidate is `d7be87b` on `build/proofcell` (plus commits that touch handoffs only). No worker branch holds a commit that it lacks. Merged in this round: request form no longer inside a
+  paragraph (UI), a redirect never passes an access check (was a real false "passed"), corrected accuracy expectations, `Param.examples` with an allow list for closed endpoints, the map names files the project
+  lacks, the sandbox logs files the running app did not find, a `.json` stand-in is `{}`.
+- engine: list done, session stopped by the lead at 18:55 to free memory; needed only if a fault shows. ui: off on purpose.
+- scanners 1: still running `accuracy.mjs` on the try-* apps (its worktree has the scanner code of the candidate, but not the last analyzer and sandbox commits). Last part running since 18:44: try-routers, try-sqlite,
+  try-ssrf; then the rest and repeats of the routes declared public in `c8bad5a`. Results: `.claude/worktrees/scanners/.proofcell/accuracy/try*.log`.
+- In work: the final regression (F). `cargo test --workspace` was stopped at 18:50 while compiling, for lack of memory, beside the scanners' Docker run. No result, no failure.
 - Not mine: `pc-server` pid 21188 on port 7878 (Desktop app), seven idle Desktop sessions of the user.
+- Uncommitted: `overnight/handoffs/scanners.md` (scanners write it) and the files named in E.
 
 ## D. Verification
-- UI on `53992a6`: typecheck, lint, 95 unit tests; browser: sample 4, run 12, map 12, plate 5, screens 4, flow 8 passed. Dependencies 12 passed just before that fix. `pnpm build` passed before it: repeat.
-- `cce1413` (scanners): live detectors 12/12; accuracy of the twins: 22 right, 0 missed, 3 open, 1 "false" that is a true XSS (list corrected), replays 13 confirmed and 4 not judged by design, 0 left behind.
-- `e98f1b1` (scanners): fast tests 71 + 15 + 6, clippy clean. Live detectors: not reported yet.
-- `2803704` (engine): workspace 337 passed, clippy and fmt clean; maps of 200 endpoints unchanged apart from examples.
-- Earlier, `a87c10a`: 317 fast tests; sandbox suites 11, 14, 13 on the same sandbox code (`42dbb25`).
-- NOT RUN in this round on the merged commit: fast tests, clippy, fmt, sandbox suites, `e2e.mjs`, `controls.mjs`, tour.
+On the candidate `d7be87b`: `cargo fmt --check` passed. EVERYTHING ELSE IS NOT RUN ON IT YET.
+Before it:
+- `c996ef3` (engine): workspace 342 passed, clippy and fmt clean; maps of 200 endpoints the same apart from examples and the new missing files. Lead's own 16 unseen denial forms on `f99f3b1`: 15 told nothing, the
+  16th ("Invalid token" with 400) closed in `c996ef3` with 18 wordings tested.
+- `306f46e` (scanners): accuracy vuln-express 13 right of 13, replays 13 confirmed, 4 not judged by design; fixed-express 10 right, 2 open for an honest reason, 0 false; nothing left behind. Live detectors 12/12 on `cce1413`;
+  on `306f46e` not reported to the lead.
+- try-* so far: try1 (8 routes) 3 right, 4 open (declared since), 1 "missed" that was the script's fault (`74e4d44`); try2 (12) 8 right, 2 source only, 2 open. 0 false.
+- UI on `53992a6` (no UI source changed since): typecheck, lint, 95 unit tests, 45 browser tests; dependencies 12 just before it. `pnpm build` to be repeated.
+- Sandbox suites: last on `42dbb25`. `image.rs`, `watch.rs` and `lib.rs` changed since: they must run again. The `{}` stand-in and the new log line were never seen in a real sandbox.
 
 ## E. Outstanding
 - Final regression and final report (`OVERNIGHT_TASKS.md`, lead 2 and 4); bring `OVERNIGHT_STATUS.md`, `PROGRESS.md`, `DECISIONS.md` up to date.
@@ -52,11 +55,14 @@ with several sessions; the sandbox and the attack tests must work well; UI is fi
   Desktop sessions; merging into `master`; adding a remote, pushing.
 
 ## F. Next actions
-1. `node overnight/team/team.mjs status`, then tell engine and scanners by SendMessage that you are the lead, with `notify_when_idle`.
-2. Merge scanners' commits when the detectors passed on them. Engine: check its new commit against the seven cases, then merge or cherry-pick without examples.
-3. Final regression on ONE merged commit. Build first (`cargo build -p pc-server`, `pnpm build`), then fast tests, clippy, fmt; Docker one after the other through `heavy.mjs`: sandbox suites
-   (`.proofcell/preserved/engine-20261224/leakcheck.mjs <root> <run> image|suite1|suite2`), detectors, `e2e.mjs`, `controls.mjs`, tour in visible Chrome. More than 1.5 GB free before each.
-4. Documents, final report to the user: plain, short, with evidence and known limits.
+1. Tell scanners by SendMessage that you are the lead ("Proofcell scanners 1", `notify_when_idle`). Wait until its accuracy run has ended: a build and a Docker run side by side do not fit into memory (both of the lead's
+   background commands were stopped by Claude Code for that). From then on ONE heavy thing at a time, more than 1.8 GB free first. Long commands in the foreground in parts under ten minutes: those are not stopped.
+2. Build part, `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only`, each through `node overnight/heavy.mjs`, logs in `.proofcell/final/`: `cargo test -j3 --workspace`, `cargo build -j3 -p pc-server`,
+   `cargo clippy -j3 --workspace --all-targets`; in `ui/`: `pnpm build`.
+3. Docker part, one name per call: `node .proofcell/final/docker-part.mjs image`, then `suite1`, `suite2`, `detectors`, `e2e`, `controls`. It gates on memory, writes `results.txt` with commit and exit code.
+4. Real check of the two new things: a small temporary app that reads `dist/en.json` with `JSON.parse`, once without and once with `placeholders` (`node scripts/try.mjs <folder> "GET /path"`).
+5. `node ui/e2e-real/tour.mjs` (visible Chrome). Then stop the scanners session if its list is done.
+6. Mend only what fails; then `OVERNIGHT_STATUS.md`, `PROGRESS.md`, `OVERNIGHT_TASKS.md`, and the final report to the user: plain, short, evidence, known limits (engine handoff E, scanners handoff E).
 
 ## G. Constraints
 The user's rules, all still in force:
