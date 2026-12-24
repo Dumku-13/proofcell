@@ -248,7 +248,7 @@ function RecentRuns({ sessions, projects }: { sessions: Session[]; projects: Pro
                 <span className="block font-mono text-sm [overflow-wrap:anywhere]">{session.endpoint_id}</span>
                 <span className="flex flex-wrap items-center gap-x-3 text-xs text-ink-3">
                   <StatusTag status={session.status} />
-                  <SeveritySummary counts={session.counts} empty={doubtOf(session) ?? (session.status === "completed" ? "No findings" : "")} />
+                  <SeveritySummary counts={session.counts} doubt={doubtOf(session)} empty={session.status === "completed" ? "No findings" : ""} />
                   {session.warnings.length > 0 && (
                     <span className="font-semibold text-danger">{plural(session.warnings.length, "warning")}</span>
                   )}

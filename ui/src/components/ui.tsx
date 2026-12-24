@@ -275,13 +275,16 @@ export function SeverityMark({ severity }: { severity: Severity }) {
 export function SeveritySummary({
   counts,
   empty = "No findings",
+  doubt,
   words,
 }: {
   counts: SeverityCounts;
   empty?: string;
+  /** Said in place of "no findings", and next to findings: they are not all there is to know. */
+  doubt?: "Mostly inconclusive" | "Checks not recorded" | null;
   words?: boolean;
 }) {
-  if (!total(counts)) return <span className="text-sm text-ink-3">{empty}</span>;
+  if (!total(counts)) return <span className="text-sm text-ink-3">{doubt ?? empty}</span>;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm tabular-nums">
       {SEVERITIES.filter((s) => counts[s] > 0).map((s) => (
@@ -291,6 +294,7 @@ export function SeveritySummary({
           <span className={words ? "" : "sr-only"}>{SEVERITY_LABEL[s].toLowerCase()}</span>
         </span>
       ))}
+      {doubt === "Mostly inconclusive" && <span className="text-ink-3">{doubt}</span>}
     </span>
   );
 }

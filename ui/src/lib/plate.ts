@@ -69,10 +69,12 @@ function wellOf(endpoint: Endpoint, runs: Session[], copiedAt: number): Well {
     latest && completed && latest !== completed && (latest.status === "failed" || latest.status === "cancelled")
       ? latest.status
       : null;
+  // A note such as "no security headers" must not hide that the checks could not tell.
+  const onlyNotes = severity === "info" && !!completed && !onlyRead(completed.suites) && !!doubtOf(completed);
   const state: WellState = running
     ? "running"
     : completed
-      ? severity
+      ? severity && !onlyNotes
         ? "found"
         : onlyRead(completed.suites)
           ? "read"

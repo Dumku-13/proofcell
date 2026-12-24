@@ -226,7 +226,7 @@ function LastRun({ projectId, endpointId }: { projectId: string; endpointId: str
         Last run {formatAgo(last.created_at)}
       </SessionLink>
       <StatusTag status={last.status} />
-      <SeveritySummary counts={last.counts} empty={doubtOf(last) ?? (last.status === "completed" ? "No findings" : "")} />
+      <SeveritySummary counts={last.counts} doubt={doubtOf(last)} empty={last.status === "completed" ? "No findings" : ""} />
     </p>
   );
 }

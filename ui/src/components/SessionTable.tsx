@@ -53,7 +53,7 @@ export function SessionTable({ sessions, projects, showProject = true }: { sessi
                 <StatusTag status={session.status} />
               </td>
               <td className="[&>span]:flex-nowrap">
-                <SeveritySummary counts={session.counts} empty={doubtOf(session) ?? (session.status === "completed" ? "None" : "-")} />
+                <SeveritySummary counts={session.counts} doubt={doubtOf(session)} empty={session.status === "completed" ? "None" : "-"} />
               </td>
               <td className="hidden whitespace-nowrap text-ink-3 sm:table-cell">
                 <time dateTime={session.created_at} title={formatDateTime(session.created_at)}>

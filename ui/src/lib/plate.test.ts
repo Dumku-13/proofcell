@@ -62,6 +62,11 @@ describe("plate", () => {
     expect(doubted.state).toBe("unproven");
     expect(wellName(doubted)).toContain("mostly inconclusive");
     expect(wellResult(doubted)).toBe("Mostly inconclusive");
+    // A note does not make it a result; a problem does.
+    const stateWith = (counts: Partial<SeverityCounts>) => only([run("GET /a", "completed", { checks: checks(2, 0, 13), counts })]).state;
+    expect(stateWith({ info: 1 })).toBe("unproven");
+    expect(stateWith({ info: 1, low: 1 })).toBe("found");
+    expect(only([run("GET /a", "completed", { checks: checks(13, 0, 2), counts: { info: 1 } })]).state).toBe("found");
     // Exactly half could tell: the same line as on the result screen.
     expect(only([run("GET /a", "completed", { checks: checks(3, 1, 4) })]).state).toBe("clear");
     expect(only([run("GET /a", "completed", { checks: checks(3, 0, 4) })]).state).toBe("unproven");
