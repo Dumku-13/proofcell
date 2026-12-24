@@ -79,7 +79,7 @@ pub struct BuildPlan {
     pub packages: Vec<String>,       // npm packages the kept files need
     pub env: BTreeMap<String, String>, // fake values for every variable that is read
     pub services: Vec<ServiceSpec>,
-    pub placeholders: Vec<String>,   // files to create empty, from proofcell.json
+    pub placeholders: Vec<String>,   // files to make up, from proofcell.json: empty, a .json file holds {}
 }
 // BuildPlan is defined in pc-core so pc-sandbox does not depend on pc-analyzer.
 
