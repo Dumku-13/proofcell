@@ -262,3 +262,100 @@ async fn an_endpoint_that_only_turned_requests_away_passes_nothing() {
     let accepted = run(app, &endpoints, config).await;
     assert!(claimed(&accepted).contains(&"redirect.open"));
 }
+
+#[tokio::test]
+async fn a_refused_ordinary_request_is_tried_with_other_values() {
+    // `test`, the made-up value, is refused; a path on the site is not.
+    let app = |request: &HttpRequest| match request.path.contains("to=%2F") {
+        true => (200, json!({ "ok": true })),
+        false => (406, json!({ "message": "Unrecognized target" })),
+    };
+    let endpoints = [endpoint("GET", "/go", "server.js", &[], &["query:to"])];
+    let run = run(app, &endpoints, json!({})).await;
+    let baseline = run.check("baseline");
+    assert_eq!(baseline.outcome, CheckOutcome::Passed, "{:?}", run.checks);
+    let note = baseline.note.as_deref().unwrap();
+    assert!(note.contains("`to` = `/`"), "{note}");
+    assert!(note.contains("406"), "{note}");
+    assert!(claimed(&run).contains(&"redirect.open"), "{:?}", run.checks);
+}
+
+#[tokio::test]
+async fn a_value_given_for_the_same_name_elsewhere_is_tried() {
+    let app = |request: &HttpRequest| match request.path.contains("owner=ann") {
+        true => (200, json!({ "items": [] })),
+        false => (404, json!({ "message": "No such owner" })),
+    };
+    let endpoints = [endpoint(
+        "GET",
+        "/items",
+        "server.js",
+        &[],
+        &["query:owner"],
+    )];
+    let config = json!({ "samples": { "GET /other": { "query": { "owner": "ann" } } } });
+    let run = run(app, &endpoints, config).await;
+    let baseline = run.check("baseline");
+    assert_eq!(baseline.outcome, CheckOutcome::Passed, "{:?}", run.checks);
+}
+
+/// Accepts `1` where the made-up value is something else.
+fn takes_one(request: &HttpRequest) -> (u16, Value) {
+    let body = body(request);
+    let one = |name: &str| body[name].as_str() == Some("1");
+    match one("password") || one("name") {
+        true => (200, json!({ "ok": true })),
+        false => (400, json!({ "message": "Refused" })),
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_guessed_where_a_password_is_asked_for() {
+    for (path, params) in [
+        ("/session", ["body:name", "body:password"]),
+        ("/users/login", ["body:name", "body:note"]),
+    ] {
+        let endpoints = [endpoint("POST", path, "server.js", &[], &params)];
+        let run = run(takes_one, &endpoints, json!({})).await;
+        let baseline = run.check("baseline");
+        assert_eq!(baseline.outcome, CheckOutcome::Inconclusive, "{path}");
+        assert!(!baseline.note.as_deref().unwrap().contains("other values"));
+    }
+}
+
+#[tokio::test]
+async fn a_value_the_user_gave_is_never_replaced() {
+    let app = |request: &HttpRequest| match request.path.contains("q=1") {
+        true => (200, json!({ "ok": true })),
+        false => (400, json!({ "message": "Refused" })),
+    };
+    let endpoints = [endpoint("GET", "/find", "server.js", &[], &["query:q"])];
+    let config = json!({ "samples": { "GET /find": { "query": { "q": "mine" } } } });
+    let run = run(app, &endpoints, config).await;
+    let baseline = run.check("baseline");
+    assert_eq!(baseline.outcome, CheckOutcome::Inconclusive);
+}
+
+#[tokio::test]
+async fn the_authorization_matrix_uses_the_value_that_got_through() {
+    let app = |request: &HttpRequest| match admin_app(request, true) {
+        (200, body) if request.path.contains("page=10") => (200, body),
+        (200, _) => (400, json!({ "message": "Unknown page" })),
+        refused => refused,
+    };
+    let endpoints = [endpoint(
+        "GET",
+        "/admin/users",
+        "server.js",
+        &[],
+        &["query:page"],
+    )];
+    let who = |role: &str| {
+        let token = format!("Bearer {role}.goodsignature");
+        json!({ "role": role, "headers": { "Authorization": token } })
+    };
+    let config = json!({ "identities": [who("user"), who("admin")] });
+    let run = run(app, &endpoints, config).await;
+    let roles = run.check("authz.role-bypass");
+    assert_eq!(roles.outcome, CheckOutcome::Passed, "{:?}", run.checks);
+}

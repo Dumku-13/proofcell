@@ -3,10 +3,14 @@
 
 use super::response::{missing_file, shape};
 use super::runner::{Meta, Reply, Runner, Stop};
+use super::values::{self, Values};
 use pc_core::{Endpoint, HttpRequest, Identity, ParamLocation, ProjectConfig, Role, Sample, Suite};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The most requests spent looking for values the app accepts.
+const MAX_OTHER_REQUESTS: usize = 12;
 
 const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -112,7 +116,7 @@ fn fill_path(template: &str, values: &BTreeMap<String, String>) -> String {
     out
 }
 
-fn guess(name: &str) -> String {
+pub(crate) fn guess(name: &str) -> String {
     let n = name.to_ascii_lowercase();
     let has = |s: &str| n.contains(s);
     if n.ends_with("id") || has("page") || has("limit") || has("count") || has("num") {
@@ -521,6 +525,16 @@ pub(crate) fn spec_for(
     config: &ProjectConfig,
     who: Option<&Identity>,
 ) -> Spec {
+    spec_with_values(endpoint, config, who, &Values::new())
+}
+
+/// `spec_for`, with `values` wherever a value would otherwise be made up.
+pub(crate) fn spec_with_values(
+    endpoint: &Endpoint,
+    config: &ProjectConfig,
+    who: Option<&Identity>,
+    values: &Values,
+) -> Spec {
     let sample = config
         .samples
         .get(&endpoint.id)
@@ -537,27 +551,36 @@ pub(crate) fn spec_for(
         ..Spec::default()
     };
     for name in path_params(&endpoint.path) {
+        let input = Input {
+            name: name.clone(),
+            location: ParamLocation::Path,
+        };
         let value = who
             .and_then(|i| i.owns.get(&name))
             .or_else(|| sample.params.get(&name))
             .cloned()
-            .unwrap_or_else(|| guess(&name));
+            .unwrap_or_else(|| {
+                values
+                    .get(&input.key())
+                    .map_or_else(|| guess(&name), text_of)
+            });
         spec.path.insert(name, value);
     }
     for input in inputs(endpoint, &sample) {
         match input.location {
             ParamLocation::Query => {
-                let value = sample
-                    .query
-                    .get(&input.name)
-                    .cloned()
-                    .unwrap_or_else(|| guess(&input.name));
+                let value = sample.query.get(&input.name).cloned().unwrap_or_else(|| {
+                    let other = values.get(&input.key());
+                    other.map_or_else(|| guess(&input.name), text_of)
+                });
                 spec.query.push((input.name, value));
             }
             ParamLocation::Body => {
                 let body = spec.body.get_or_insert_with(|| Value::Object(Map::new()));
                 if get_nested(body, &input.name).is_none() && sample.body.is_none() {
-                    set_nested(body, &input.name, Some(guess(&input.name).into()));
+                    let other = values.get(&input.key()).cloned();
+                    let value = other.unwrap_or_else(|| guess(&input.name).into());
+                    set_nested(body, &input.name, Some(value));
                 }
             }
             ParamLocation::Header => {
@@ -605,10 +628,24 @@ pub(crate) struct Baseline {
     /// `establish`) rather than being a fuzzable input. Never empty only
     /// when it exactly accounts for every input analysis found.
     pub excluded_credential_headers: Vec<String>,
+    /// What replaced made-up values so that the ordinary request was accepted.
+    pub values: Values,
     /// Some identity got a successful answer.
     pub ok: bool,
     /// Two identical requests gave the same answer.
     pub stable: bool,
+}
+
+/// Whether other values could change this answer. A sign-in that is missing or refused, a
+/// rate limit and a file the sandbox does not have stay what they are.
+fn about_the_values(reply: &Reply) -> bool {
+    match reply.status() {
+        400 | 403 | 404 | 406 | 409 | 422 => true,
+        500.. => {
+            missing_file(reply.body()).is_none() && missing_file(&reply.logs.join("\n")).is_none()
+        }
+        _ => false,
+    }
 }
 
 /// What the user can do about an endpoint that refuses the ordinary request.
@@ -742,11 +779,19 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
     let mut chosen: Option<(Spec, Option<Role>, Reply)> = None;
     let mut ok = false;
     let mut result = Ok(());
+    // The identities whose refusal other values might lift, and what has been sent.
+    let mut retry = Vec::new();
+    let mut sent = Vec::new();
     for who in candidates {
         let spec = spec_for(endpoint, config, who);
         let role = who.map(|i| i.role);
-        match r.send(role, spec.build()).await {
+        let request = spec.build();
+        sent.push((role, request.path.clone(), request.body.clone()));
+        match r.send(role, request).await {
             Ok(reply) => {
+                if about_the_values(&reply) {
+                    retry.push(who);
+                }
                 let worked = (200..400).contains(&reply.status());
                 if worked || chosen.is_none() {
                     chosen = Some((spec, role, reply));
@@ -759,6 +804,52 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
             Err(stop) => {
                 result = Err(stop);
                 break;
+            }
+        }
+    }
+    let mut values = Values::new();
+    let mut others = 0;
+    let may_try = !is_sign_in(endpoint) && !values::asks_for_a_secret(&inputs);
+    if !ok && result.is_ok() && may_try {
+        'search: for other in values::variants(config, &sample, &inputs) {
+            for &who in &retry {
+                if others == MAX_OTHER_REQUESTS {
+                    break 'search;
+                }
+                let spec = spec_with_values(endpoint, config, who, &other);
+                let role = who.map(|i| i.role);
+                let request = spec.build();
+                let key = (role, request.path.clone(), request.body.clone());
+                if sent.contains(&key) {
+                    continue;
+                }
+                sent.push(key);
+                others += 1;
+                match r.send(role, request).await {
+                    Ok(reply) if (200..400).contains(&reply.status()) => {
+                        let first = chosen.as_ref().map_or(0, |(_, _, reply)| reply.status());
+                        let plain = spec_for(endpoint, config, who);
+                        let changed: Vec<String> = inputs
+                            .iter()
+                            .filter(|i| other.contains_key(&i.key()))
+                            .filter(|i| spec.value(i) != plain.value(i))
+                            .map(|i| format!("`{}` = `{}`", i.name, spec.value(i)))
+                            .collect();
+                        r.note(format!(
+                            "made-up values were refused (status {first}); the request was accepted with {}",
+                            changed.join(", ")
+                        ));
+                        chosen = Some((spec, role, reply));
+                        values = other;
+                        ok = true;
+                        break 'search;
+                    }
+                    Ok(_) => {}
+                    Err(stop) => {
+                        result = Err(stop);
+                        break 'search;
+                    }
+                }
             }
         }
     }
@@ -777,7 +868,13 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
     }
     if !ok {
         let reply = chosen.as_ref().map(|(_, _, reply)| reply);
-        r.inconclusive(refused(reply, config.identities.is_empty()));
+        let mut reason = refused(reply, config.identities.is_empty());
+        if others > 0 {
+            reason.push_str(&format!(
+                ". Requests with other values were refused too ({others} tried)"
+            ));
+        }
+        r.inconclusive(reason);
     }
     r.finish(result)?;
     r.refusal_is_answer = ok && is_sign_in(endpoint);
@@ -791,6 +888,7 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
         reply,
         inputs,
         excluded_credential_headers,
+        values,
         ok,
         stable,
     })
@@ -813,6 +911,7 @@ mod tests {
             },
             inputs,
             excluded_credential_headers,
+            values: Values::new(),
             ok: true,
             stable: true,
         }
