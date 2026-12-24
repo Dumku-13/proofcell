@@ -768,6 +768,10 @@ async fn a_crash_on_start_fails_fast_with_the_app_output() {
     ]);
     let id = new_id();
     let _cleanup = Cleanup(id.clone());
+    // Installs the packages, which takes as long as it takes. Only the crash is timed.
+    let sink = Arc::new(MemorySink::default());
+    let built = Sandbox::start(spec(&id, dir.path(), "GET /x"), guard(), sink).await;
+    assert!(built.is_err());
     let sink = Arc::new(MemorySink::default());
     let started = std::time::Instant::now();
     let error = Sandbox::start(spec(&id, dir.path(), "GET /x"), guard(), sink.clone())

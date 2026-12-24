@@ -796,9 +796,13 @@ async fn discard(docker: &Docker, image: &str) -> Result<(), DockerError> {
         .force(true)
         .noprune(true)
         .build();
-    docker.remove_image(image, Some(options), None).await?;
-    left_over().extend(step);
-    Ok(())
+    // Noted first: the caller may be stopped while Docker removes the image.
+    left_over().extend(step.clone());
+    let removed = docker.remove_image(image, Some(options), None).await;
+    if removed.is_err() {
+        left_over().retain(|s| Some(s) != step.as_ref());
+    }
+    removed.map(|_| ())
 }
 
 /// Removes what is left over, step by step, unless a build is running.
@@ -814,11 +818,7 @@ pub(crate) async fn sweep(docker: &Docker) -> Swept {
             return Swept::Busy;
         };
         match remove_step(docker, &step).await {
-            Ok(under) => {
-                let mut steps = left_over();
-                steps.retain(|s| *s != step);
-                steps.extend(under);
-            }
+            Ok(()) => left_over().retain(|s| *s != step),
             Err(error) => {
                 tracing::debug!("remove build step {step}: {error}");
                 in_use.insert(step);
@@ -832,10 +832,10 @@ pub(crate) async fn sweep(docker: &Docker) -> Swept {
     }
 }
 
-/// Removes a step of ours that has no name, and returns the one under it. Anything else is
+/// Removes a step of ours that has no name, and notes the one under it. Anything else is
 /// where a chain ends, also a step without `SWEEP_LABEL`: those of earlier versions are the
 /// user's to remove.
-async fn remove_step(docker: &Docker, step: &str) -> Result<Option<String>, DockerError> {
+async fn remove_step(docker: &Docker, step: &str) -> Result<(), DockerError> {
     let removed = async {
         let found = docker
             .inspect_image(step, None::<InspectImageOptions>)
@@ -843,22 +843,26 @@ async fn remove_step(docker: &Docker, step: &str) -> Result<Option<String>, Dock
         let named = found.repo_tags.is_some_and(|tags| !tags.is_empty());
         let labels = found.config.and_then(|c| c.labels).unwrap_or_default();
         if named || !labels.contains_key(SWEEP_LABEL) {
-            return Ok(None);
+            return Ok(());
         }
         let next = under(docker, step).await?;
         let options = RemoveImageOptionsBuilder::default().noprune(true).build();
         // Not forced: Docker refuses while a container uses it.
-        docker.remove_image(step, Some(options), None).await?;
-        Ok(next)
+        left_over().extend(next.clone());
+        let removed = docker.remove_image(step, Some(options), None).await;
+        if removed.is_err() {
+            left_over().retain(|s| Some(s) != next.as_ref());
+        }
+        removed.map(|_| ())
     };
     match removed.await {
-        Err(error) if is_gone(&error) => Ok(None),
+        Err(error) if is_gone(&error) => Ok(()),
         // Without the containerd image store, Docker keeps what another image is built on.
         // It goes with that image.
         Err(DockerError::DockerResponseServerError {
             status_code: 409,
             message,
-        }) if message.contains("dependent child images") => Ok(None),
+        }) if message.contains("dependent child images") => Ok(()),
         result => result,
     }
 }
@@ -1854,18 +1858,23 @@ mod tests {
     /// Waits until nothing of a test is left. Other tests build at the same time, and what
     /// is left over goes when none does.
     async fn nothing_left(docker: &Docker, mark: &str) {
-        let began = std::time::Instant::now();
+        let mut tries = 0;
         loop {
             // Listing is slow where many images are, so only once it can be true.
-            let left = if sweep(docker).await == Swept::Clean {
-                all_marked(docker, mark).await
-            } else {
-                vec!["not swept yet".to_owned()]
+            let left = match sweep(docker).await {
+                Swept::Clean => all_marked(docker, mark).await,
+                // Not this test's doing, so it does not count.
+                Swept::Busy => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+                Swept::InUse => vec!["still in use".to_owned()],
             };
             if left.is_empty() {
                 return;
             }
-            if began.elapsed().as_secs() > 150 {
+            tries += 1;
+            if tries > 60 {
                 forget_layers(docker, mark).await;
                 panic!("left behind: {left:?}");
             }
