@@ -6,7 +6,7 @@ import {
   XCircleIcon,
   type Icon,
 } from "@phosphor-icons/react";
-import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode, useCallback, useState } from "react";
+import { Fragment, useEffect, useId, useRef, type KeyboardEvent, type ReactNode, useCallback, useState } from "react";
 import { ApiError } from "../api/client";
 import type { CheckOutcome, NodeStatus, SessionStatus, Severity, SeverityCounts } from "../api/types";
 import { isFinal, STATUS_LABEL } from "../lib/format";
@@ -297,6 +297,16 @@ export function SeveritySummary({
       {doubt === "Mostly inconclusive" && <span className="text-ink-3">{doubt}</span>}
     </span>
   );
+}
+
+/** A route path, which when it must wrap does so after a slash, not inside a word. */
+export function RoutePath({ path }: { path: string }) {
+  return path.split(/(?<=\/)/).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
 }
 
 export function Method({ method }: { method: string }) {

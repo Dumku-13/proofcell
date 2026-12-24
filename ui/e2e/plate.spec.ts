@@ -77,3 +77,60 @@ test("a run that mostly could not tell is not clear on the plate or in any list"
   await page.goto(`/projects/${project}/endpoint?id=${encodeURIComponent("GET /users/search")}`);
   await expect(page.getByRole("paragraph").filter({ has: page.locator(`a[href*="${id}"]`) })).toContainText("Mostly inconclusive");
 });
+
+test("a large project lists an endpoint to a line, and its plate names every well and takes the same filter", async ({ page }) => {
+  // Over a hundred rows, checked by axe twice.
+  test.slow();
+  await reset(page, { endpoints: 119 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const project = await firstProject(page);
+  await page.goto(`/projects/${project}`);
+  const rows = page.locator("a[data-endpoint]");
+  await expect(rows).toHaveCount(119);
+  const inView = await rows.evaluateAll((all) => all.filter((a) => a.getBoundingClientRect().bottom <= window.innerHeight).length);
+  expect(inView).toBeGreaterThanOrEqual(15);
+
+  // One middleware is shown, the others on request; the link names them all either way.
+  const guarded = rows.filter({ hasText: "isAdmin" }).first();
+  await expect(guarded).toContainText("rateLimit({ windowMs: 300000 }), requireAuth, verify.accessControlChallenges(), isAdmin");
+  const last = guarded.locator('span[title*="isAdmin"] > span').last();
+  const width = async () => (await last.boundingBox())?.width ?? 0;
+  expect(await width()).toBeLessThanOrEqual(1);
+  const more = page.getByRole("button", { name: /^\+3 more middleware of / }).first();
+  await more.click();
+  await expect.poll(width).toBeGreaterThan(1);
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}$`));
+  await page.getByRole("button", { name: /^Show less of / }).click();
+  await expect.poll(width).toBeLessThanOrEqual(1);
+
+  // What the filter matched is never among the hidden ones.
+  const filter = page.getByRole("searchbox", { name: "Filter endpoints" });
+  await filter.fill("isAdmin");
+  await expect(rows).toHaveCount(22);
+  await expect.poll(width).toBeGreaterThan(1);
+  await expectNoViolations(page);
+  expect(await smallTargets(page)).toEqual([]);
+
+  // The plate shows the same endpoints, named without pointing.
+  await page.getByRole("button", { name: "Plate" }).click();
+  await expect(wells(page)).toHaveCount(22);
+  await filter.fill("");
+  await expect(page).toHaveURL(/view=plate/);
+  await expect(wells(page)).toHaveCount(119);
+  await expect(wells(page).first()).toContainText("GET /admin/stats");
+  await filter.fill("users");
+  await expect(wells(page)).toHaveCount(2);
+  await expect(page.getByRole("status").filter({ hasText: "2 of 119 endpoints" })).toBeVisible();
+  await expect(page.getByText("0 of 119 endpoints tested, 119 never tested")).toBeVisible();
+  await filter.press("ArrowDown");
+  await expect(wells(page).first()).toBeFocused();
+  await filter.fill("no such thing");
+  await expect(page.getByText("No endpoint matches the filter")).toBeVisible();
+  await filter.fill("");
+  await expectNoViolations(page);
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    expect(await smallTargets(page)).toEqual([]);
+  }
+});

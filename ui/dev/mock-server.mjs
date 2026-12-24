@@ -589,13 +589,20 @@ function openFindings() {
     return !seen.has(key) && seen.add(key);
   });
 }
-// The scenario `endpoints` pads the list, to see a large project.
+// The scenario `endpoints` pads the list, to see a large project: routes as long
+// and as guarded as those of a real one.
+const GUARDS = [[], ["requireAuth"], ["express.json()", "security.isAuthorized()"], [], ["rateLimit({ windowMs: 300000 })", "requireAuth", "verify.accessControlChallenges()", "isAdmin"]];
+const TAILS = ["", "/:id", "/:id/reviews", "/export-configuration/:version"];
+const padded = (i) => {
+  const at = i + 1;
+  const path = `/api/group${String(i % 14)}/item${String(i)}${TAILS[i % TAILS.length]}`;
+  const params = [...path.matchAll(/:(\w+)/g)].map((m) => ({ name: m[1], location: "path", file: "routes/many.js", line: at }));
+  if (i % 3 === 0) params.push({ name: "continueCode", location: "query", file: "routes/many.js", line: at });
+  return { id: `GET ${path}`, method: "GET", path, file: "routes/many.js", line: at, handler: null, handler_file: null, handler_line: null, middlewares: GUARDS[i % GUARDS.length], params };
+};
 const endpointList = () =>
   ENDPOINTS.map((e) => (db.map === "wide" && e.id === "GET /users/search" ? { ...e, middlewares: MANY_MIDDLEWARES } : e)).concat(
-    Array.from({ length: Math.max(0, db.endpoints - ENDPOINTS.length) }, (_, i) => {
-      const path = `/api/group${String(i % 14)}/item${String(i)}`;
-      return { id: `GET ${path}`, method: "GET", path, file: "routes/many.js", line: i + 1, handler: null, handler_file: null, handler_line: null, middlewares: [], params: [] };
-    }),
+    Array.from({ length: Math.max(0, db.endpoints - ENDPOINTS.length) }, (_, i) => padded(i)),
   );
 const RANK = ["critical", "high", "medium", "low", "info"];
 const sortFindings = (list) => [...list].sort((a, b) => RANK.indexOf(a.severity) - RANK.indexOf(b.severity));
