@@ -1,6 +1,6 @@
 # Handoff: scanners
 
-Written by scanners 2 on 2026-12-24.
+Written by scanners 1 (206140bd), taken over by scanners 2, 2026-12-24 19:05.
 
 ## A. Project and role
 Scanners: `crates/pc-scanners` (static analysis in `src/statics`, live checks in `src/dynamic`, `src/replay.rs`), the sample
@@ -9,53 +9,42 @@ found) and `fixtures/accuracy.{mjs,json}`. Worktree `.claude/worktrees/scanners`
 
 ## B. Completed
 - Earlier: all detectors, static analysis, replay, sample apps, other values for a refused request (task 1, merged).
-- f241320 replay: a 5xx may confirm, never clear (merged).
-- c1f5751 task 2 prepared: `fixtures/accuracy.mjs` + `accuracy.json` (64 endpoints, expectations from the sources).
-- 6ca9e66 a secret constant only one route reads belongs to that route (try-jwt false attribution).
+- f241320 replay: a 5xx may confirm, never clear. c1f5751 accuracy script + expectations. 6ca9e66 secret attribution.
+- Task 2 done (scanners 1): e98f1b1 access checks no longer pass a route that answers no/forged credentials with the same
+  redirect as the ordinary request (was a false "passed"); cce1413 + c8bad5a sample apps declare public routes (safe
+  login uses pin 4242); 306f46e + 67a26d4 + 74e4d44 accuracy expectations and judging corrected.
 
 ## C. Current work
-None; the task 2 run is the lead's now. Worktree HEAD 2307918 (build/proofcell merged, has the image-removal fix), clean, nothing of mine running.
-Lead is "Proofcell lead 4". Never start a real run
-with a server or test binary built before 2307918. pc-server and the detector test binary are built from 2307918.
-2820 proofcell=1 images (631 dangling) existed before any run of mine (list in job tmp): none of them may disappear.
-
-A pause for lack of memory was lifted (relayed by another session); another program was reported still running then, about 1 GB
-RAM free: no builds or Docker suites while memory is that short.
+Nothing; scanners 2 checked the state and waits (no file changed, nothing run). Worktree HEAD 67a26d4 (1 commit ahead of build/proofcell: the accuracy expectations), clean, no process, container or build of mine. Lead 6 ("Proofcell lead 6") is in charge
+and asked: report, handoff, end the turn; start NO Docker run or build (the final regression needs the machine).
 
 ## D. Verification
-- 6ca9e66: fmt, clippy -p pc-scanners clean, fast tests 71 + 13 + 6 passed (12 Docker ignored), `accuracy.mjs --self-check` ok.
-- 2307918: detector test binary and pc-server built; **no test was run** on it.
-- 1046db5 content: live replay of redirect.open, ssti.computed, header.injection reproduced true.
-- d97087d content: Docker detector tests 12/12. **Not run on any later commit.** e2e.mjs, controls.mjs, accuracy.mjs not run.
-- No Python on this machine: edit with the editor tools.
+- 306f46e: Docker detector tests 12/12. Accuracy twins (306f46e) and try-* (c8bad5a, same code), 64 endpoints: 55 right,
+  7 open (all with a note in accuracy.json), 0 missed, 3 source only, 2 reported false (both true by source, expectations
+  fixed in 67a26d4, not re-run); replays 30 confirmed, 7 not judged, 0 said gone; 0 left behind.
+- e98f1b1: 2 new fake_app tests failed before the fix; fmt, clippy -p pc-scanners clean, fast tests 71 + 15 + 6 passed.
+- 67a26d4: `accuracy.mjs --self-check` ok. Not run: `cargo test --workspace`, e2e.mjs, controls.mjs.
+- Results in `.proofcell/accuracy/*.{log,json}` of the worktree.
 
 ## E. Outstanding
-- Task 2 (run by the lead now): accuracy.mjs, then mend the worst difference. Candidate still open: a 500 caused by the sandbox gives findings on inputs.
-- Task 3: check replays over the accuracy run. Without a rule by design or choice (lead agreed for validation.*): canary,
-  ssrf.callback, sqli.boolean, nosqli.operator, path.traversal that still answers, validation.missing/malformed/proto, static.
-  README sentence sent to the lead.
-- Seen in the static scan, not mended: try-jwt `jwt.decode` without verify is not flagged by `static.jwt-not-verified`
-  (the file verifies elsewhere); the live check should cover it.
-- fixed-express `POST /users/login`: `String()` of `{"name":{"toString":1}}` throws (500 with trace); no check sends it.
+- Images: 32 of the 2851 `proofcell=1` ids that existed before the accuracy runs are gone (10 deps, 20 untagged, 2 test),
+  list in `%USERPROFILE%\.claude\jobs\206140bd\tmp\images-before.txt`. Likely the sandbox's eviction/rebuild
+  (KEEP_IMAGES=5, pc-sandbox image.rs:57, engine's), NOT verified. Told lead 6.
+- Task 3 (replays): the 7 not judged have no rule by design (canary, ssrf.callback, nosqli.operator, path.traversal that
+  still answers); none said gone.
+- Not mended: a 500 caused by the sandbox may give findings on inputs; try-jwt `jwt.decode` without verify is not flagged
+  by `static.jwt-not-verified`; fixed-express login `String()` of `{"name":{"toString":1}}` throws (no check sends it).
 
 ## F. Next actions
-0. **Lifted by lead 5, 2026-12-24 17:45, on the user's word; replaces 1 and 2 below.** The machine is free again, builds and Docker are allowed, you have the Docker slot first.
-   (a) `git merge build/proofcell`, build pc-server and the detector tests. (b) Detector tests (Docker): 12 of 12 expected. (c) `fixtures/accuracy.mjs` on every app, in parts, one
-   server at a time, in the background, `--out` into `.proofcell/accuracy/`. Note images before the first run; clean up only what your runs made. (d) Why `authz.role-bypass` stays inconclusive
-   on every safe twin of fixed-express, and why the baseline of its `POST /users/login` was inconclusive: a real fault or honest? Mend real faults with a fast test, false or missed
-   findings before cosmetic ones; never turn "not tested" into "passed". (e) Repeat the runs a fix touches; report totals (right, missed, false, inconclusive, replays) with the commit.
-   Weekly usage is 91%: targeted reads, commit often; at 95% finish, commit and report.
-1. **Stay idle: no runs, no new work** (lead 4, 2026-12-24, weekly usage 89%). Lead 4 runs the detector tests and
-   accuracy.mjs itself on the final merged commit, and writes only if that shows a wrong finding to mend.
-2. Only if asked to mend one: `git merge build/proofcell`, fix it with a fast test, and leave Docker runs to the lead.
-   accuracy.json changes only when the source proves an expectation wrong, and the report names it.
+1. Do nothing until a lead asks. Then: check `git log` against C, and only mend a wrong finding the lead names, with a
+   fast test in `crates/pc-scanners/tests/fake_app.rs`; leave Docker runs to the lead.
 
 ## G. Constraints
-Own only the paths in A; `pc-core`, server, docs and `scripts/` belong to the lead, the analyzer and sandbox to the engine. Set
-`CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=line-tables-only` for every cargo command, `-j3` at most, through
-`overnight/heavy.mjs`. Closed, do not work on: the live login check of Juice Shop, and any extension of the live NoSQL
-check. No guessing of passwords. Test traffic only to Proofcell's own sandboxes. Results are never made up.
-`scanners-78d664` is another session's protected worktree.
+Own only the paths in A; `pc-core`, server, docs and `scripts/` belong to the lead, the analyzer and sandbox to the engine.
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, `-j3` at most, through `overnight/heavy.mjs`.
+Closed: the live login check of Juice Shop, and any extension of the live NoSQL check. No guessing of passwords. Test
+traffic only to Proofcell's own sandboxes. Results are never made up. `scanners-78d664` is another session's worktree.
+`pc-server --port 7878` from the project root is not ours. Weekly usage was 91% at 17:45: at 95% nothing new.
 
 ---
-Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack scanners --code 205681 --next "<your first action, in your own words>"`
+Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack scanners --code 8411d0 --next "<your first action, in your own words>"`

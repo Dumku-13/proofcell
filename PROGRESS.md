@@ -14,9 +14,14 @@ Tonight's sessions, checks and incidents are in `OVERNIGHT_STATUS.md`, the queue
 - Large projects are read once, in parallel. pnpm lockfiles, uploads as inputs, start-up errors that say what to do.
 - No check passes unless a request got through; findings name the input and the endpoint they belong to.
 
+- Example values of inputs from the source, a request that works given in a form, a small set of other values when the ordinary
+  request is refused.
+- Files that only a build makes are named, on the map and in the run's log.
+- Replay for redirects, injected headers and computed templates. Removed images leave no build steps behind.
+- `node fixtures/accuracy.mjs`: findings on the sample apps against what they should show.
+
 ## Open branches
-`claude/engine-ac21cc` holds the parked work on example values; do not merge it before finding 4 of
-`.proofcell/preserved/review-a185628.md` is closed. Everything else of 2026-12-24 is merged, see `OVERNIGHT_STATUS.md`.
+None: every worker branch is merged. The user takes up further work on the UI later.
 
 ## Next
 1. FastAPI as a second stack.
