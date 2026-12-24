@@ -117,9 +117,9 @@ function carryOut(live) {
       save(role, { failed: `${me.successor.name} did not take over within ${ACK_MINUTES} minutes; ${me.name} is still there` }); log(`${role}: no takeover`);
     }
     // The user may still be reading or typing in the lead's session, so that one stays half an hour.
-    // Only a session this tool replaced, only when it is idle, and it can be opened again.
+    // Only a session this tool replaced, only when it is idle, and it can be opened again. One the user opened (interactive) is the user's to close.
     const old = me.previous && live.get(me.previous);
-    if (old && old.status === "idle" && minutes(me.taken) > (role === "lead" ? 30 : 1)) { execFileSync(claude, ["stop", old.id ?? me.previous.slice(0, 8)], { windowsHide: true, stdio: "ignore" }); log(`${role}: stopped the replaced session ${me.previous}`); }
+    if (old && old.kind !== "interactive" && old.status === "idle" && minutes(me.taken) > (role === "lead" ? 30 : 1)) { execFileSync(claude, ["stop", old.id ?? me.previous.slice(0, 8)], { windowsHide: true, stdio: "ignore" }); log(`${role}: stopped the replaced session ${me.previous}`); }
   }
 }
 

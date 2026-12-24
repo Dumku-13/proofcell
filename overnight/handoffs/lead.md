@@ -33,6 +33,7 @@ The table "Final regression" in `OVERNIGHT_STATUS.md`; logs in `.proofcell/final
 `c47f995`; the only code since is the `access.probe` change in `pc-scanners`.
 
 ## E. Outstanding
+- The watcher tab was started before the fix that leaves interactive sessions alone, so it goes on writing `Command failed: ... stop d79d6c99` until it is restarted. Harmless.
 - `controls.mjs` failed once long ago under load: fixed findings came out "unverified", which errs on the safe side. Cause not found.
 - Uncommitted on purpose: `.claude/launch.json`, `overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs`.
 - Waiting for the user, do not do: removing old unnamed images (about 600 from before the fix), the four `proofcell-*` networks of 2026-12-23, `target` and temporary folders; stopping `pc-look.exe` or the
