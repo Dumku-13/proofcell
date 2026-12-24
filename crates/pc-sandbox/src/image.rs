@@ -750,6 +750,10 @@ static BUILDS: RwLock<()> = RwLock::const_new(());
 /// no build is running, because Docker does not check whether a build is about to use one.
 static LEFT_OVER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Held by the sweep that is at work. The next one waits for it and then goes on with the
+/// list, because the first may have been stopped halfway.
+static SWEEPING: Mutex<()> = Mutex::const_new(());
+
 /// How often, and how far apart, removing what is left over is tried: Docker takes a moment
 /// to stop the step of a cancelled build.
 const SWEEPS: usize = 60;
@@ -757,6 +761,14 @@ const SWEEP_PAUSE: Duration = Duration::from_millis(500);
 
 fn left_over() -> std::sync::MutexGuard<'static, Vec<String>> {
     LEFT_OVER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes back one note of a step. Another image on the same step may have noted it too.
+fn take_back(step: Option<&String>) {
+    let mut steps = left_over();
+    if let Some(at) = steps.iter().rposition(|s| Some(s) == step) {
+        steps.remove(at);
+    }
 }
 
 /// What became of the steps that are left over.
@@ -800,13 +812,14 @@ async fn discard(docker: &Docker, image: &str) -> Result<(), DockerError> {
     left_over().extend(step.clone());
     let removed = docker.remove_image(image, Some(options), None).await;
     if removed.is_err() {
-        left_over().retain(|s| Some(s) != step.as_ref());
+        take_back(step.as_ref());
     }
     removed.map(|_| ())
 }
 
 /// Removes what is left over, step by step, unless a build is running.
 pub(crate) async fn sweep(docker: &Docker) -> Swept {
+    let _one = SWEEPING.lock().await;
     let mut in_use = HashSet::new();
     loop {
         // Before the lock: what is added after this look finds the lock free.
@@ -851,7 +864,7 @@ async fn remove_step(docker: &Docker, step: &str) -> Result<(), DockerError> {
         left_over().extend(next.clone());
         let removed = docker.remove_image(step, Some(options), None).await;
         if removed.is_err() {
-            left_over().retain(|s| Some(s) != next.as_ref());
+            take_back(next.as_ref());
         }
         removed.map(|_| ())
     };
@@ -1841,6 +1854,76 @@ mod tests {
         assert_eq!((removed, left), (KEEP_IMAGES, 0));
         assert!(other_survived, "another project's image was removed");
         assert!(!exists(&docker, &other).await);
+    }
+
+    /// Stands in for Docker: `answer` gives status and body for a request line, or nothing at
+    /// all, and then the request waits.
+    async fn fake_docker(answer: fn(&str) -> Option<(u16, &'static str)>) -> Docker {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = vec![0; 4096];
+                    let length = stream.read(&mut request).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                    let Some((status, body)) = answer(request.lines().next().unwrap_or("")) else {
+                        return std::future::pending().await;
+                    };
+                    let head = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json");
+                    let length = body.len();
+                    let text = format!(
+                        "{head}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+                    );
+                    let _ = stream.write_all(text.as_bytes()).await;
+                });
+            }
+        });
+        Docker::connect_with_http(&address, 60, bollard::API_DEFAULT_VERSION).unwrap()
+    }
+
+    /// One after the other in one test, because what is left over is known to the whole process.
+    #[tokio::test]
+    async fn what_is_left_over_is_never_forgotten() {
+        const GONE: &str = r#"{"message":"No such image"}"#;
+        let count = |step: &str| left_over().iter().filter(|s| *s == step).count();
+
+        // A sweep is stopped while Docker works, and another came in the meantime: that one
+        // must not take it for a build, which would sweep when it ends.
+        let (stuck, docker) = (
+            fake_docker(|_| None).await,
+            fake_docker(|_| Some((404, GONE))).await,
+        );
+        left_over().extend(["fake-1".to_owned(), "fake-2".to_owned()]);
+        let first = tokio::spawn(async move { sweep(&stuck).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let second = tokio::spawn(async move { sweep(&docker).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        first.abort();
+        let second = tokio::time::timeout(Duration::from_secs(20), second).await;
+        let left = count("fake-1") + count("fake-2");
+        left_over().retain(|s| !s.starts_with("fake-"));
+        assert!(second.unwrap().unwrap() == Swept::Clean);
+        assert_eq!(left, 0, "the second sweep did not go on with the list");
+
+        // Two images on one step: the first is gone, the second is in use and stays.
+        let docker = fake_docker(|request| match request {
+            r if r.starts_with("GET") => Some((
+                200,
+                r#"[{"Id":"fake-app","Created":1,"CreatedBy":"","Tags":null,"Size":0,"Comment":""},
+                    {"Id":"fake-3","Created":1,"CreatedBy":"","Tags":null,"Size":0,"Comment":""}]"#,
+            )),
+            r if r.contains("fake-used") => Some((409, r#"{"message":"in use"}"#)),
+            _ => Some((200, "[]")),
+        })
+        .await;
+        discard(&docker, "fake-app").await.unwrap();
+        let noted = count("fake-3");
+        let refused = discard(&docker, "fake-used").await.is_err();
+        let kept = count("fake-3");
+        left_over().retain(|s| !s.starts_with("fake-"));
+        assert_eq!((noted, refused, kept), (1, true, 1));
     }
 
     /// Every image and step of a test, by the mark its first step carries.
