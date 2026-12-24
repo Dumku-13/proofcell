@@ -24,7 +24,7 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
 
 ## C. Current work
-- Merged: contracts (`d6795b5`), scanners task 1 (`d130845`, the current commit; its `pc-scanners` and `pc-server` tests are NOT proven on it: the first try did not build, see next line).
+- Merged: contracts (`d6795b5`), scanners task 1 (`d130845`, the current commit; last code change; results in section D).
 - `target/debug/pc-server.exe` was locked: the Claude Desktop app runs it since 10:25 on port 7878 (pid 21188, from `launch.json`), probably for the
   user. Do not stop it. The lead renamed the file to `pc-server.in-use-21188.exe` and cargo writes a new one; delete the renamed file once
   that server has ended. Pipe cargo with `set -o pipefail`: the failed build looked like exit 0.
@@ -39,6 +39,8 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   a background command of the lead for it.
 
 ## D. Verification
+On `82061c4` (code as in `d130845`): `cargo test -p pc-scanners -p pc-server` 124 passed (66 + 13 + 6 + 19 + 20), fmt clean. The 12 live detector tests were
+not run on it; scanners ran them on `d97087d` (12/12), before the examples change.
 On `d6795b5`: `cargo test -p pc-core -p pc-server` 101 passed (62 + 19 + 20), clippy and fmt of the whole workspace clean, UI `tsc` clean. Not run on it: tests of
 the other crates, UI tests, every Docker suite, `e2e.mjs`, `controls.mjs`. The samples API also passed by hand on a real server with one sandbox run (10:25).
 On `ab512a2`: fast Rust tests 294 passed, `pnpm check` 84/84 and build, `pnpm e2e` 51/51. On `2f23abe`: sandbox Docker suite 27/27, image tests 7/7, live
