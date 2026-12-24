@@ -12,7 +12,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { freemem, homedir } from "node:os";
 import { join } from "node:path";
-import { context, git, handoff, minutes, read, readyFile, ROLES, ROOT, ROTATE, sessions, STATE, teamFile, tree, WARN, write } from "./lib.mjs";
+import { context, git, handoff, minutes, read, readyFile, ROLES, ROOT, ROTATE, sessions, STATE, teamFile, tree, waitFile, WARN, write } from "./lib.mjs";
 
 const claude = join(homedir(), ".local/bin/claude.exe");
 const [command = "status", ...rest] = process.argv.slice(2);
@@ -41,8 +41,10 @@ function settings(role, generation) {
 
 function start(role, before = null) {
   if (stopped()) throw new Error("overnight/team/STOP exists: nothing is started");
-  const limit = Object.values(team()).map((m) => context(m.session, "lead")?.fiveHour).filter(Boolean).sort((a, b) => b.resets - a.resets)[0];
-  if (limit?.percent >= 95 && limit.resets * 1000 > Date.now()) throw new Error(`usage limit at ${limit.percent}%, resets ${new Date(limit.resets * 1000).toLocaleTimeString("sv")}: not starting a session`);
+  // A new session does not lift a usage limit; it would only add to it.
+  const latest = Object.values(team()).map((m) => context(m.session, role)).filter((c) => c?.fiveHour).sort((a, b) => (a.at < b.at ? 1 : -1))[0];
+  for (const [name, limit] of [["5 hour", latest?.fiveHour], ["weekly", latest?.week]])
+    if (limit?.percent >= 95 && limit.resets * 1000 > Date.now()) throw new Error(`${name} limit at ${limit.percent}%, resets ${new Date(limit.resets * 1000).toLocaleString("sv").slice(0, 16)}: starting nothing`);
   const { model, effort } = ROLES[role], generation = (before?.generation ?? 0) + 1, name = `Proofcell ${role} ${generation}`;
   const files = `'${slash(join(ROOT, "overnight/roles/team.md"))}', then '${slash(handoff(role))}'`;
   const prompt = before
@@ -112,9 +114,10 @@ function carryOut(live) {
     } else if (me.successor && minutes(me.successor.started) > ACK_MINUTES && !me.failed) {
       save(role, { failed: `${me.successor.name} did not take over within ${ACK_MINUTES} minutes; ${me.name} is still there` }); log(`${role}: no takeover`);
     }
+    // The user may still be reading or typing in the lead's session, so that one stays half an hour.
     // Only a session this tool replaced, only when it is idle, and it can be opened again.
     const old = me.previous && live.get(me.previous);
-    if (old && old.status === "idle" && minutes(me.taken) > 1) { execFileSync(claude, ["stop", old.id ?? me.previous.slice(0, 8)], { windowsHide: true, stdio: "ignore" }); log(`${role}: stopped the replaced session ${me.previous}`); }
+    if (old && old.status === "idle" && minutes(me.taken) > (role === "lead" ? 30 : 1)) { execFileSync(claude, ["stop", old.id ?? me.previous.slice(0, 8)], { windowsHide: true, stdio: "ignore" }); log(`${role}: stopped the replaced session ${me.previous}`); }
   }
 }
 
@@ -160,6 +163,7 @@ switch (command) {
     // For the lead: comes back when a worker is idle, gone or in trouble, or a handover has finished.
     const until = Date.now() + Number(rest[0] ?? 3300) * 1000, seen = new Map(), first = JSON.stringify(Object.fromEntries(Object.entries(team()).map(([r, m]) => [r, m.session])));
     while (Date.now() < until) {
+      write(waitFile, { pid: process.pid, at: new Date().toISOString() });
       const live = sessions(), news = [];
       for (const [role, me] of Object.entries(team())) {
         if (role === "lead" || role === "probe") continue;

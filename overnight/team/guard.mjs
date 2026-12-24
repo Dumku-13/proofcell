@@ -1,7 +1,7 @@
 // Hook of the team's sessions (PostToolUse and Stop): asks for a fresh handoff in time, and at the limit does not let
 // the session stop before it has handed over. It never blocks a tool.
-import { statSync } from "node:fs";
-import { context, handoff, minutes, read, readyFile, write, STATE } from "./lib.mjs";
+import { existsSync, statSync } from "node:fs";
+import { context, handoff, minutes, read, readyFile, waitFile, write, STATE } from "./lib.mjs";
 import { join } from "node:path";
 
 let text = "";
@@ -28,6 +28,9 @@ if (!done && percent >= rotate) {
   said.stale = Date.now();
   say = `${handoff(role)} was last updated more than 45 minutes ago. Bring sections B to F up to date at the next sensible point.`;
 }
+// The lead would sleep for good if nothing were left to wake it.
+if (!block && event === "Stop" && role === "lead" && !done && !input.stop_hook_active && !existsSync(join(import.meta.dirname, "STOP")) && !(minutes(read(waitFile)?.at ?? 0) < 2))
+  block = `Nothing would wake you when a worker needs you. Start this in the background (run_in_background) and then end your turn: ${team} wait`;
 if (say || block) write(saidFile, said);
 if (block) console.log(JSON.stringify({ decision: "block", reason: block }));
 else if (say) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: say } }));
