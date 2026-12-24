@@ -1,6 +1,7 @@
 //! Follows the running app: its output, its resource use, and whether it dies.
 
 use crate::gateway::lock;
+use crate::image::missing_files;
 use bollard::Docker;
 use bollard::query_parameters::{LogsOptionsBuilder, StatsOptionsBuilder, WaitContainerOptions};
 use futures_util::StreamExt;
@@ -14,6 +15,8 @@ const MAX_BUFFERED_LINES: usize = 5_000;
 const MAX_LINE_BYTES: usize = 4 * 1024;
 /// A chatty app must not flood the event stream.
 const MAX_LOG_EVENTS: usize = 2_000;
+/// Files named that the app did not find. A request may ask for any number of them.
+const MAX_MISSING: usize = 10;
 const METRICS_EVERY: Duration = Duration::from_millis(1_900);
 
 #[derive(Default)]
@@ -25,6 +28,8 @@ struct Lines {
     newest: String,
     /// Entries up to this one were read before the app was restarted.
     skip_to: String,
+    /// Files the app did not find, each said once.
+    missing: Vec<String>,
 }
 
 impl Lines {
@@ -64,6 +69,18 @@ impl Lines {
             sink.log("system", "further app output is not shown");
         }
         self.reported += 1;
+        for file in missing_files(&line) {
+            if self.missing.len() == MAX_MISSING || self.missing.contains(&file) {
+                continue;
+            }
+            let about = format!(
+                "the app looked for {file}, which is not in the sandbox. If the project makes it \
+                 when it is built, build it first, or name it under \"placeholders\" in \
+                 proofcell.json to have a stand-in made"
+            );
+            sink.log("system", &about);
+            self.missing.push(file);
+        }
         if self.buffer.len() == MAX_BUFFERED_LINES {
             self.buffer.pop_front();
         }
@@ -248,5 +265,33 @@ mod tests {
         assert_eq!(lines.buffer[1], "two");
         assert_eq!(lines.buffer[2].len(), MAX_LINE_BYTES);
         assert_eq!(sink.events().len(), 3);
+    }
+
+    #[test]
+    fn a_file_the_app_did_not_find_is_said_once() {
+        let sink = MemorySink::default();
+        let mut lines = Lines::default();
+        let says = |file: &str| {
+            format!("Error: ENOENT: no such file or directory, open '/app/{file}'\n").into_bytes()
+        };
+        let said = || {
+            let events = sink.events();
+            let about = events.iter().filter(|(_, data)| data["stream"] == "system");
+            let lines = about.map(|(_, data)| data["line"].as_str().unwrap().to_owned());
+            lines.collect::<Vec<_>>()
+        };
+        lines.feed(&says("dist/en.json"), &sink);
+        lines.feed(&says("dist/en.json"), &sink);
+        lines.feed(&says(".env"), &sink);
+        lines.feed(b"all is well\n", &sink);
+        assert_eq!(said().len(), 1);
+        assert!(said()[0].contains("looked for dist/en.json, which is not in the sandbox"));
+        assert!(said()[0].contains("\"placeholders\""));
+        // After the app's own line.
+        assert_eq!(sink.events()[0].1["stream"], "app");
+        for n in 0..20 {
+            lines.feed(&says(&format!("up/{n}.txt")), &sink);
+        }
+        assert_eq!(said().len(), MAX_MISSING);
     }
 }
