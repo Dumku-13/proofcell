@@ -189,14 +189,18 @@ impl<'a> Reader<'_, 'a> {
     pub fn record(&self, node: Node<'a>) -> Option<Place<'a>> {
         let mut callback = node;
         while !is_function_kind(callback.kind()) {
-            callback = self.code.parent(callback).filter(|p| {
-                self.steps.spend(1)
-                    && (is_function_kind(p.kind())
-                        || matches!(
-                            p.kind(),
-                            "parenthesized_expression" | "return_statement" | "statement_block"
-                        ))
-            })?;
+            let around = self.code.parent(callback).filter(|_| self.steps.spend(1))?;
+            callback = match around.kind() {
+                "parenthesized_expression" | "return_statement" | "statement_block" => around,
+                // What else is asked of the record is refused in the same way.
+                "binary_expression"
+                    if field(around, "operator").is_some_and(|op| op.kind() == "&&") =>
+                {
+                    around
+                }
+                kind if is_function_kind(kind) => around,
+                _ => return None,
+            };
         }
         let call = self.code.parent(self.code.parent(callback)?)?;
         let callee = field(call, "function")?;

@@ -973,6 +973,16 @@ fn a_closed_endpoint_speaks_of_a_value_in_many_ways() {
             "(req, res) => { const x = all.find((o) => o.id === req.query.v); if (!x) return res.status(404).end(); if (x.id !== 'b') return res.status(403).end(); res.json(x); }",
             "a",
         ),
+        (
+            "const all = [{ id: 'a' }, { id: 'b' }];",
+            "DOOR2, (req, res) => { const x = all.find((o) => o.id === req.query.v && o.owner === req.user); if (!x) { res.status(404).end(); return; } res.json(x); }",
+            "a,b",
+        ),
+        (
+            "const all = [{ id: 'a' }, { id: 'b' }];",
+            "DOOR2, (req, res) => { const x = all.find((o) => o.id === req.query.v || o.open); if (!x) return res.status(404).end(); res.json(x); }",
+            "",
+        ),
         // What answers 401 is called by what is called, or wraps the handler.
         (
             "const fail = (res) => res.status(401).end(); const end = (res) => fail(res);",
