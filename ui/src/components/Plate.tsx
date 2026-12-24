@@ -1,14 +1,14 @@
 /**
  * The plate: a project's endpoints as wells, so what was never tested is as plain
  * as what was found. Every well is a link. A small project names each well; a
- * large one is bare wells, read out on hover and focus.
+ * large one is bare wells, read out on hover and focus, unless names are asked for.
  */
 import { Link } from "@tanstack/react-router";
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Severity } from "../api/types";
 import { coverage, wellName, type Plate as PlateData, type Well, type WellState } from "../lib/plate";
 import { SEVERITY_LABEL } from "../lib/severity";
-import { cx } from "./ui";
+import { cx, RoutePath } from "./ui";
 
 /** Above this many endpoints the wells are too many to name. */
 const NAMED = 30;
@@ -117,42 +117,60 @@ function move(event: KeyboardEvent<HTMLElement>) {
   next?.focus();
 }
 
-export function Plate({ projectId, projectName, plate }: { projectId: string; projectName: string; plate: PlateData }) {
-  if (!plate.total) return <p className="text-sm text-ink-3">No Express routes were found, so there is nothing to test.</p>;
+export function Plate({
+  projectId,
+  projectName,
+  plate,
+  about = plate,
+  named = false,
+}: {
+  projectId: string;
+  projectName: string;
+  plate: PlateData;
+  /** The whole project, when `plate` shows only a part of it: the sentence above the wells is about this. */
+  about?: PlateData;
+  /** Name every well, however many there are. */
+  named?: boolean;
+}) {
+  if (!about.total) return <p className="text-sm text-ink-3">No Express routes were found, so there is nothing to test.</p>;
+  const props = { projectId, projectName, plate };
   return (
     <div className="space-y-2">
-      <p className="text-sm text-ink-2">{coverage(plate)}</p>
-      {plate.total > NAMED ? (
-        <BarePlate projectId={projectId} projectName={projectName} plate={plate} />
-      ) : (
-        <NamedPlate projectId={projectId} projectName={projectName} plate={plate} />
-      )}
+      <p className="text-sm text-ink-2">{coverage(about)}</p>
+      {about.total <= NAMED ? <NamedPlate {...props} /> : named ? <NamedPlate {...props} dense /> : <BarePlate {...props} />}
     </div>
   );
 }
 
 type Props = { projectId: string; projectName: string; plate: PlateData };
 
-/** A column per path group, each well with its method and path. */
-function NamedPlate({ projectId, projectName, plate }: Props) {
+/**
+ * A column per path group, each well with its method and path. A large plate
+ * runs its groups on through the columns, so that no space is left under a short one.
+ */
+function NamedPlate({ projectId, projectName, plate, dense = false }: Props & { dense?: boolean }) {
   return (
     <div
       role="group"
       aria-label={`Plate of ${projectName}`}
       data-plate="named"
       onKeyDown={move}
-      className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-x-4 gap-y-3"
+      className={dense ? "columns-[17rem] gap-x-6" : "grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-x-4 gap-y-3"}
     >
       {plate.rows.map((row) => (
-        <div key={row.segment} data-row className="min-w-0">
-          <p className="border-b border-line pb-0.5 font-mono text-xs text-ink-3">{row.segment}</p>
+        <div key={row.segment} data-row className={cx("min-w-0", dense && "pb-2")}>
+          <p className="break-after-avoid border-b border-line pb-0.5 font-mono text-xs text-ink-3">{row.segment}</p>
           <ul aria-label={row.segment} className="pt-1">
             {row.wells.map((well) => (
-              <li key={well.endpoint.id}>
-                <WellLink projectId={projectId} well={well} className="flex min-h-8 items-center gap-2 rounded-sm pr-1 hover:bg-raised">
-                  <WellGlyph well={well} />
+              <li key={well.endpoint.id} className="break-inside-avoid">
+                <WellLink
+                  projectId={projectId}
+                  well={well}
+                  className={cx("flex items-center gap-2 rounded-sm pr-1 hover:bg-raised", dense ? "min-h-6" : "min-h-8")}
+                >
+                  <WellGlyph well={well} {...(dense && { className: "size-5" })} />
                   <span className="dense min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
-                    <span className="text-ink-3">{well.endpoint.method}</span> {well.endpoint.path}
+                    <span className="text-ink-3">{well.endpoint.method}</span> <RoutePath path={well.endpoint.path} />
                   </span>
                 </WellLink>
               </li>
@@ -164,10 +182,10 @@ function NamedPlate({ projectId, projectName, plate }: Props) {
   );
 }
 
-/** Rows of wells in columns, with one readout for whatever is pointed at. */
 /** A group this large would be a tall sliver in one column. */
 const WIDE = 20;
 
+/** Rows of wells in columns, with one readout for whatever is pointed at. */
 function BarePlate({ projectId, projectName, plate }: Props) {
   const [read, setRead] = useState<Well | null>(null);
   // The row labels share one column, as wide as the longest segment.

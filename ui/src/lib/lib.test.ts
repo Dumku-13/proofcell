@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Endpoint, Finding, Session } from "../api/types";
 import { matchesExchange } from "../features/run/exchangeFilter";
 import { countOutcomes, sortChecks } from "./checks";
-import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList } from "./filters";
+import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList, shownMiddleware } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
 import { MAP_MARGIN, MIN_ZOOM, bigFolders, shortPath, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup, unsureFolder } from "./graph";
 import { matrixVerdict, toGrid } from "./matrix";
@@ -49,6 +49,14 @@ const finding = (severity: Finding["severity"], extra: Partial<Finding> = {}): F
 });
 
 describe("filters", () => {
+  it("shows the middleware the filter asked for, else the first", () => {
+    const names = ["json()", "requireAuth", "isAdmin"];
+    expect(shownMiddleware(names, "")).toBe(0);
+    expect(shownMiddleware(names, "get ADMIN")).toBe(2);
+    expect(shownMiddleware(names, "nothing")).toBe(0);
+    expect(shownMiddleware([], "x")).toBe(0);
+  });
+
   const endpoints = [
     endpoint("GET", "/users/:id", { middlewares: ["requireAuth"] }),
     endpoint("POST", "/tools/ping", { file: "routes/tools.js", params: [{ name: "host", location: "body", file: "x", line: 1 }] }),
