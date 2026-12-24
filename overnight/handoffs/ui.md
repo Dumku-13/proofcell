@@ -1,39 +1,43 @@
 # Handoff: ui
 
-Written by the lead on 2026-12-24 from the UI's log and Git, because the session stood at 85% of its context with all its work
-merged.
+Written by ui 4 on 2026-12-24 at 53% context (pause over).
 
 ## A. Project and role
 UI: everything in `ui/` except `ui/src/api/generated` (made by `cargo test -p pc-core`). React 19, TypeScript, Vite, Tailwind 4, TanStack.
 Worktree `.claude/worktrees/ui-51aae2`, branch `claude/ui-51aae2`. The design idea, decided and built: a lab instrument. Plate (a well per
 endpoint), lanes (a band per request), flush panes and a status bar instead of cards; petrol surfaces, warm off-white primary action,
-Archivo and Commit Mono; no all-caps labels, no decoration. Keep it. Details in `overnight/roles/ui.md`.
+Archivo and Commit Mono; no all-caps labels, no decoration. Keep it. Details in `overnight/roles/ui.md`. No Python on this machine.
+The lead is "Proofcell lead 4".
 
 ## B. Completed
-All merged; last own commit `9bb6cb4`. The redesign of every screen; settings screen; stand-ins and made-up values shown; a mostly
-inconclusive run leads with that and is never "clear" (`ui/src/lib/verdict.ts`, `plate.ts`). The lead then merged `52b61b2`.
+Earlier: redesign of every screen; tour; the form for a request that works (merged).
+Task 3 `544a487` (merged by the lead). Task 4 `6c87b7a` + `649abd5` (map lines followable, tab strips wrap on a phone, a filtered
+row says what matched, counts do not break). Tour step for the sample form `1cb1ceb` (never run).
 
 ## C. Current work
-None. The worktree is clean at `9bb6cb4`, five commits behind `build/proofcell`. No processes.
+None. Head `1cb1ceb`, worktree clean. No processes or watchers of mine running (the memory watcher was stopped).
+Lead 4 is reviewing `649abd5` and `1cb1ceb`, merges, and does the remaining runs on the merged commit themselves.
 
 ## D. Verification
-On `ab512a2` (build/proofcell): `pnpm check` 84/84 and build, `pnpm e2e` 51/51 with one worker (9.7 min). Against the real server the lead
-looked at overview, results, editors, source scan and Juice Shop's project, plate and map: no page errors. Not looked at in the
-real application: replay, report downloads, audit log with many entries, kill switch.
+- `649abd5`: flow 8/8, screens 4/4, run 12/12, changed map test 1/1, typecheck, lint.
+- `6c87b7a`: plate 5/5, map 12/12, unit 95/95.
+- `1cb1ceb`: `node --check` and eslint of tour.mjs.
+- Not run: sample and dependencies specs, `pnpm check` build on task 4, screenshots of a followed map line and phone tabs, the tour.
+- "ResizeObserver loop" notices logged in flow.spec while passing; not checked whether older.
 
 ## E. Outstanding
-The UI list in `OVERNIGHT_TASKS.md`. Seen in the real application with Juice Shop (119 endpoints): endpoint rows are about 140 px tall
-because the middleware column wraps, so four fit on a screen, and "Never tested" is centred while the rest is aligned to the top;
-the plate is unnamed circles until pointed at; lines of the map run close together; on a phone the last result tabs are cut off.
-Fixing an inconclusive run means editing JSON.
+- Desktop: a filtered match in a cut-off inputs column shows only in the tooltip.
+- Switcher's "Filter endpoints" placeholder not looked at.
 
 ## F. Next actions
-1. In the worktree: `git merge build/proofcell` (fast-forward). Then task 1, the visible tour of the real application. Start from the
-   lead's scripts `.proofcell/drive-final.mjs` and `.proofcell/inspect-editors.mjs` in the project root (selectors that work). Server:
-   copy `C:\Projects\cybersec project\.proofcell\server-clean.exe` (built from `52b61b2`, same UI as now) or set another by argument.
-2. Task 3 next (large projects); it needs no contract. Task 2 when the lead says the samples API is merged.
+1. Nothing queued. Start nothing; act only if Proofcell lead 4 reports a failure from their runs (all e2e specs, `pnpm check`,
+   screenshots, tour) on the merged commit, and fix only that.
 
 ## G. Constraints
-Own only `ui/`. No API of your own invention; the mock server is for development and tests only. Playwright with one worker (shared
-stand-in server), through `overnight/heavy.mjs`. Chrome and Edge are installed; install nothing. Live runs only on `fixtures/*` and Juice Shop's
-copy, through Proofcell's sandbox; no login run on Juice Shop. Stop your own servers, delete your own projects.
+Real Docker runs are allowed again (lead 3), only with a server built from build/proofcell with `2307918`. The tour waits for the lead.
+Own only `ui/`. No API of your own invention; the mock server is for development and tests only. Every Playwright run through
+`overnight/heavy.mjs`, in the foreground and in parts (memory is short). Install nothing. Stop your own servers, delete your own projects.
+Weekly usage 87% on 2026-12-24: keep reads and runs targeted.
+
+---
+Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack ui --code d7f478 --next "<your first action, in your own words>"`

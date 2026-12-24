@@ -24,21 +24,34 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
 
 ## C. Current work
-State 11:50: `build/proofcell` holds contracts, scanners tasks 1, 2 (tool) and replay, UI tasks 1 and 2, and the image fix up to `f65e5ee`. Nothing of the lead's own is half done.
+State 14:35: the pause is over (user, passed on by a session at 14:24), but another program still runs: 0.9 GB RAM and 1.8 GB disk free (the page file grew to 40 GB; nothing of ours). No
+build, Docker suite or browser until it has ended; a background command of the lead waits for that. All three workers have finished and are idle on purpose; the watcher does not run and is not needed.
+Where it stands (newer than the rest of this section):
+- `build/proofcell`: all finished work is merged, last `7ed91b8` (ui `1cb1ceb`); documents after it. Rust code as in `a87c10a`. This is the candidate for the final run.
+- The accuracy run was cut short by the pause: 2 of 12 endpoints of vuln-express, 4 of fixed-express; no totals. It ran two servers side by side on a machine short of memory (50 to 250 s per
+  endpoint), so repeat it from the start, and look at `fixed-express POST /users/login`: its baseline was inconclusive, which may be the load or a real fault. Logs and
+  the runner: `.proofcell/preserved/lead-20261224/`. No container or network left; the images of its two imported projects and two folders `%TEMP%/proofcell-e2e-bVvUfk`, `-Irumn9` probably are.
+State 12:05 (lead 4): `build/proofcell` holds contracts, scanners tasks 1, 2 (tool) and replay, UI tasks 1 to 3, and the image fix up to `f65e5ee`. Nothing of the lead's own is half done. Current commit `330a867` (merge of ui task 3, `544a487`); of the tracked files
+only the four handoffs in `overnight/handoffs/` are uncommitted.
+- SCOPE CUT at 12:12 (weekly usage 89%): Param.examples and engine task 3 are parked on the engine's branch, NOT merged (finding 4 can still show guarded secrets). Left to do:
+  (1) engine: image, suite1, suite2 on `42dbb25` (test helpers now build under the lock; the first image run on `ace71f5` failed 1 of 11 for that reason, 0 left behind). All passed with 0 left:
+  cherry-pick `38a6ba6` and `42dbb25`. (2) ui: task 4 (`6c87b7a`, diff read, good) once its browser tests pass, then the sample form in the tour, written but not run.
+  (3) lead: on the merged commit every suite once, also detector tests, accuracy.mjs and the tour; then the documents and the final report. Scanners stay idle on purpose (`wait --hold scanners`).
 - engine 3: image fix up to `f65e5ee` MERGED at 11:50 as a step (suite 27/27, image tests 11/11 on the same sandbox code; no old image lost beyond the 29 below).
-  Rest of it: `38a6ba6` (sandbox only, on top of `78e7d11`): sweeps wait for each other. Read and good. MERGE when the engine's run on `ace71f5` (image tests, suite, ids
-  before and after; started about 12:05) passed with 0 steps left. Do not call the leak fixed before that.
+  Rest of it: `38a6ba6` (sandbox only, on top of `78e7d11`): sweeps wait for each other. Read and good. NOT MERGED: the Docker run on `ace71f5` was stopped at 11:57 for lack of memory, without a result.
+  Engine 4 repeats it in three parts (image, suite1, suite2), first and alone; merge when all three pass with 0 steps left. The leak is not fixed before that.
   `Param.examples`: `78e7d11` plus fixes in `ace71f5` (WIP, analyzer 107/107). NOT mergeable: second look in `.proofcell/preserved/review-a185628.md`, sent to the engine at 12:15:
   three forms still show guarded secrets (4), three rarer wrong values (6), sources that reproduce 7. Still to run: map comparison on the fixtures, workspace tests.
   So `38a6ba6` goes in first, by cherry-pick. When the next fix comes: check only finding 4 (one short look), then merge.
   Told the user: runs before the fix removed about 25 old unnamed steps (9 of the 604), not restorable; since 11:09, 29 more images are gone (21 of that minute,
   5 cached package images dropped by the 3 GB limit, 3 dated 1970 unexplained). Lists: `.proofcell/preserved/engine-20261224/`.
 - Docker runs are allowed again since 11:55 (told all three). Only with code from `2307918` on. Docker suites take both heavy slots: `heavy.mjs node heavy.mjs cargo test ...`.
+- Order of heavy runs, told to all three at 12:02: engine's check, then scanners (detector tests, accuracy.mjs), then ui's browser runs and tour. Tell each when it is its turn.
 - scanners 2: replay (`90b5d62`) and task 2 as far as possible without Docker (`557f1dc`: `fixtures/accuracy.mjs`, secret attribution) merged. Told at 11:55
   to run the detector tests, then accuracy.mjs in parts, report the totals, then mend the worst difference.
 - ui: tour (`1fcfd9b`) and task 2, the form for a request that works (`d3325f9`), reviewed and merged. The form was never tried against a real server: when
   Docker is allowed, add it to the tour (an endpoint that refuses, form, "Save and test again") and repeat the tour, which passed 15 of 15 on an older
-  build only. The ui session hands over; its successor (ui 4) does task 3, then 4 with the phone points ui 3 found.
+  build only. ui 4 is at task 4, without a browser until the engine is through; then it repeats e2e run, sample, map and dependencies (not run on `544a487`). Task 4 with the phone points ui 3 found.
 - Not committed on purpose: `.claude/launch.json` (appeared 10:24, not made by the lead: leave it), `overnight/engine.md`, `overnight/ui.md`,
   `overnight/tester.md`, `overnight/tester-settings.mjs` (logs of earlier sessions, kept).
 - Running, not mine: `pc-server` on port 7878 (pid 21188), started 10:25 by the Claude Desktop app from `launch.json`, probably for the user. Do not
@@ -48,6 +61,9 @@ State 11:50: `build/proofcell` holds contracts, scanners tasks 1, 2 (tool) and r
   was stopped for it at 10:50.
 
 ## D. Verification
+On `a87c10a`: `cargo test --workspace` 317 passed; clippy and fmt clean; live detector tests 12/12. Sandbox suites 11/11, 14/14, 13/13 with 0 steps left on `42dbb25`: same sandbox code, but
+that branch has another analyzer, so repeat them on the final commit. NOT run on it: accuracy, `e2e.mjs`, `controls.mjs`, UI check, browser tests, tour.
+On `330a867`: `ui/` is identical to `544a487`, on which ui 4 reports `pnpm check` 92 unit tests and build passed, browser tests plate, screens and flow 17/17. The lead ran nothing on it.
 On `2307918`: clippy of pc-sandbox and pc-server clean, their fast tests passed (16 + 20 + 20); sandbox Docker suites 27/27 and 11/11 on the identical sandbox code of `78e7d11`.
 `ui/` of the merge of `d3325f9` is identical to what ui 3 tested: `pnpm check` 91 unit tests and build passed; 55 of 55 browser tests, in three parts (memory), one
 map test timed out twice on a cold start and passed when repeated.
@@ -78,6 +94,8 @@ real usage limit, the 95% stop, the two changes of `71a3227` beyond starting the
   pushing.
 
 ## F. Next actions
+0. When memory allows, on the current commit, one after the other: accuracy.mjs (vuln-express; fixed-express, try-jwt, try-crash; more if time allows), `e2e.mjs`,
+   `controls.mjs`, both sandbox suites (leakcheck.mjs: image, suite1, suite2), `pnpm check`, all `pnpm e2e` specs in parts, tour. Mend only what fails. Then the final report.
 1. Tell the three workers by SendMessage that you are the lead now (lead 3 did so at 11:02; do it again).
    Then start `node "C:/Projects/cybersec project/overnight/team/team.mjs" wait` (`--hold <role>` leaves out one that is idle on purpose) in the background (run_in_background). It returns when a worker is
    idle, in trouble or replaced; deal with it, then start it again. The Stop hook insists on it.
@@ -105,4 +123,4 @@ The user's rules, all still in force:
   finish in minutes; never overload the machine (about 2 GB free).
 
 ---
-Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack lead --code db6de3 --next "<your first action, in your own words>"`
+Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack lead --code b3cacb --next "<your first action, in your own words>"`

@@ -154,6 +154,29 @@ test("on a phone the test comes first, and the source stays closed until asked f
   expect(await smallTargets(page)).toEqual([]);
 });
 
+test("pointing at a box of a large map fades the lines that are not its own", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "wide");
+  const lines = page.locator(".react-flow__edge-path");
+  await expect(node(page, "file:server.js")).toBeVisible();
+  const faded = () => lines.evaluateAll((all) => all.filter((line) => getComputedStyle(line).opacity !== "1").length);
+  expect(await faded()).toBe(0);
+  await node(page, "folder:lib").hover();
+  await expect.poll(faded).toBeGreaterThan(0);
+  expect(await faded()).toBeLessThan(await lines.count());
+  await page.mouse.move(2, 2);
+  await expect.poll(faded).toBe(0);
+  // By keyboard the same.
+  await node(page, "folder:lib").focus();
+  await expect.poll(faded).toBeGreaterThan(0);
+  // Opening the folder takes the box away: nothing stays faded on its account.
+  await node(page, "folder:lib").click();
+  await expect(node(page, "folder:lib")).toHaveCount(0);
+  // Another box may have moved under the pointer; step off it.
+  await page.mouse.move(2, 2);
+  await expect.poll(faded).toBe(0);
+});
+
 test("run-time folders by the dozen are a few boxes, with the two top levels in view", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page, "wide");

@@ -15,8 +15,8 @@ Tonight's sessions, checks and incidents are in `OVERNIGHT_STATUS.md`, the queue
 - No check passes unless a request got through; findings name the input and the endpoint they belong to.
 
 ## Open branches
-`claude/engine-ac21cc`, `claude/scanners-2` and `claude/ui-51aae2`: the round of 2026-12-24, see `OVERNIGHT_STATUS.md`. The night
-before is merged; its results are in `MORNING_REPORT.md`.
+`claude/engine-ac21cc` holds the parked work on example values; do not merge it before finding 4 of
+`.proofcell/preserved/review-a185628.md` is closed. Everything else of 2026-12-24 is merged, see `OVERNIGHT_STATUS.md`.
 
 ## Next
 1. FastAPI as a second stack.

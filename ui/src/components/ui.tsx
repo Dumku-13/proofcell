@@ -288,7 +288,7 @@ export function SeveritySummary({
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm tabular-nums">
       {SEVERITIES.filter((s) => counts[s] > 0).map((s) => (
-        <span key={s} className={cx("inline-flex items-center gap-1", SEVERITY_TEXT[s])} title={SEVERITY_LABEL[s]}>
+        <span key={s} className={cx("inline-flex items-center gap-1 whitespace-nowrap", SEVERITY_TEXT[s])} title={SEVERITY_LABEL[s]}>
           <SeverityMark severity={s} />
           <span className="font-semibold">{counts[s]}</span>
           <span className={words ? "" : "sr-only"}>{SEVERITY_LABEL[s].toLowerCase()}</span>
@@ -471,7 +471,8 @@ export function Tabs<T extends string>({
       role="tablist"
       aria-label={label}
       onKeyDown={onKeyDown}
-      className="tabstrip flex max-w-full gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--color-line)]"
+      // On a phone they wrap, so that none is out of sight; wider, one line that scrolls.
+      className="tabstrip flex max-w-full gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--color-line)] max-sm:flex-wrap"
     >
       {tabs.map((tab) => (
         <button

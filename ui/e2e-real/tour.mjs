@@ -9,7 +9,7 @@
 //
 // PC_SERVER names the server program (default: target/debug), PROOFCELL_TOUR the folder for the
 // pictures (default: ui/test-results/tour). Only the sample apps are run.
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
 import { finished, leftovers, root, startServer } from "../../scripts/server.mjs";
@@ -97,6 +97,36 @@ async function importFolder(folder) {
   await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.waitForURL(/\/projects\/[0-9a-f-]{36}/, { timeout: 180_000 });
   return new URL(page.url()).pathname.split("/")[2];
+}
+
+/** Only the person knows it: no constant in the source is the value itself. */
+const GATE_CODE = "tour-000000000001";
+
+/**
+ * An app of the tour's own, whose one endpoint refuses anything Proofcell can
+ * make up, with a flaw behind the refusal. Its packages are those of try-values.
+ */
+function gatedApp() {
+  const folder = join(out, "gated-app");
+  mkdirSync(folder, { recursive: true });
+  for (const file of ["package.json", "package-lock.json", "proofcell.json"]) {
+    writeFileSync(join(folder, file), readFileSync(join(root, "fixtures", "try-values", file)));
+  }
+  writeFileSync(
+    join(folder, "server.js"),
+    `const express = require("express");
+const app = express();
+
+app.get("/gate", (req, res) => {
+  const code = String(req.query.code ?? "");
+  if (code.length !== ${GATE_CODE.length} || !code.startsWith("tour-")) return res.status(400).send("unknown code");
+  res.send("<h1>" + (req.query.label ?? "") + "</h1>");
+});
+
+app.listen(process.env.PORT || 3000);
+`,
+  );
+  return folder;
 }
 
 const endpointUrl = (project, endpoint) => `${base}/projects/${project}/endpoint?id=${encodeURIComponent(endpoint)}`;
@@ -236,6 +266,27 @@ try {
     await waitForEnd(id);
     await shot("run-inconclusive");
     await visit("result-inconclusive", `${base}/runs/${id}/result`, () => page.getByRole("tabpanel").waitFor());
+  });
+
+  await step("a request that works", async () => {
+    const gate = await importFolder(gatedApp());
+    const first = await startRun(gate, "GET /gate");
+    await waitForEnd(first);
+    await page.goto(`${base}/runs/${first}/result`);
+    await page.getByRole("button", { name: "Give a request that works" }).click();
+    const dialog = page.getByRole("dialog", { name: "A request that works" });
+    await dialog.getByLabel("code", { exact: true }).fill(GATE_CODE);
+    await shot("request-form");
+    await dialog.getByRole("button", { name: "Save and test again" }).click();
+    await page.waitForURL((url) => url.pathname.startsWith("/runs/") && !url.pathname.includes(first), { timeout: 60_000 });
+    const second = runId();
+    sandboxes.add(second);
+    await waitForEnd(second);
+    const reflected = async (id) => (await api("GET", `/sessions/${id}/result`)).findings.some((f) => f.source === "dynamic" && f.param === "label");
+    if (await reflected(first)) throw new Error("the refused run already proved the flaw: the value was not needed");
+    if (!(await reflected(second))) throw new Error("with a request that works, the flaw behind the guard was still not found");
+    await page.goto(`${base}/runs/${second}/result`);
+    await shot("request-worked");
   });
 
   await step("command palette", async () => {
