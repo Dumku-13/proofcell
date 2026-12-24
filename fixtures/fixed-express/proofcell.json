@@ -35,7 +35,17 @@
   ],
   "access": {
     "GET /orders/:id": "user",
-    "GET /admin/stats": "admin"
+    "GET /admin/stats": "admin",
+    "GET /users/search": "anonymous",
+    "GET /users/greet": "anonymous",
+    "GET /users/profile": "anonymous",
+    "POST /users/login": "anonymous",
+    "GET /tools/files": "anonymous",
+    "POST /tools/ping": "anonymous",
+    "GET /tools/fetch": "anonymous",
+    "GET /tools/go": "anonymous",
+    "GET /tools/render": "anonymous",
+    "GET /debug": "anonymous"
   },
   "samples": {
     "GET /users/search": {
@@ -76,7 +86,7 @@
     "POST /users/login": {
       "body": {
         "name": "alice",
-        "pin": "wrong-pin"
+        "pin": "4242"
       }
     },
     "GET /tools/render": {
