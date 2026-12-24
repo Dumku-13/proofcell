@@ -111,6 +111,12 @@ test("a large project lists an endpoint to a line, and its plate names every wel
   await expectNoViolations(page);
   expect(await smallTargets(page)).toEqual([]);
 
+  // Where the columns are gone, a row still says why the filter kept it.
+  await page.setViewportSize({ width: 375, height: 800 });
+  await expect(rows.first().getByText("matched isAdmin")).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(rows.first().getByText("matched isAdmin")).toBeHidden();
+
   // The plate shows the same endpoints, named without pointing.
   await page.getByRole("button", { name: "Plate" }).click();
   await expect(wells(page)).toHaveCount(22);

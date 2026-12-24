@@ -26,6 +26,18 @@ export function shownMiddleware(middlewares: string[], query: string): number {
   return Math.max(0, match);
 }
 
+/**
+ * The middlewares and inputs that are why a row is in a filtered list, where
+ * method, path and file do not already show it: a narrow row has no room for
+ * them otherwise, and would be there for no visible reason.
+ */
+export function unseenMatches(endpoint: Endpoint, query: string): string[] {
+  const seen = [endpoint.method, endpoint.path, endpoint.handler_file ?? endpoint.file].join("\n").toLowerCase();
+  const words = tokens(query).filter((word) => !seen.includes(word));
+  const names = [...endpoint.middlewares, ...endpoint.params.map((p) => p.name)];
+  return [...new Set(names.filter((name) => words.some((word) => name.toLowerCase().includes(word))))];
+}
+
 export type FindingFilter = {
   severity?: Severity[] | undefined;
   source?: FindingSource | undefined;

@@ -33,13 +33,15 @@ import {
   without,
   THROUGH,
   topView,
+  trace,
   type Folder,
   type Point,
+  type Traced,
 } from "../../lib/graph";
 import { plural } from "../../lib/format";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 
-type MapNode = Node<{ node: GraphNode; folder: Folder | undefined }, "dependency">;
+type MapNode = Node<{ node: GraphNode; folder: Folder | undefined; near: boolean }, "dependency">;
 type RoutedFlowEdge = Edge<{ points: Point[] }, "routed">;
 
 const KIND: Record<GraphNode["kind"], string> = {
@@ -65,7 +67,7 @@ const counted = (folder: Folder) => {
 };
 
 function DependencyNode({ data, selected }: NodeProps<MapNode>) {
-  const { node, folder } = data;
+  const { node, folder, near } = data;
   const style = NODE_STATUS[node.status];
   return (
     <div
@@ -77,7 +79,7 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
         // Dashed: whether the endpoint uses it is not settled.
         node.use_uncertain && "border-dashed",
         style.border,
-        selected && "outline outline-2 outline-focus",
+        selected ? "outline outline-2 outline-focus" : near && "outline outline-1 outline-focus",
       )}
     >
       <Handle type="target" position={Position.Top} className="opacity-0" />
@@ -230,30 +232,34 @@ function DependencyMap({
     const top = box && topView(layout, { width: box.clientWidth, height: box.clientHeight });
     void (top ? instance.setViewport(top) : instance.fitView(FIT));
   };
+  // Pointed at wins over focused, and either over the selected box.
+  const [pointed, setPointed] = useState<Traced | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
+  const at = pointed ?? (focused ? { node: focused } : selected ? { node: selected } : null);
+  const { lit, near } = trace(edges, at);
   // On a phone the drawing is unreadable; the table below says the same.
   const wide = useMediaQuery("(min-width: 700px)");
   const flowNodes: MapNode[] = nodes.map(({ node, x, y }) => ({
     id: node.id,
     type: "dependency",
     position: { x, y },
-    data: { node, folder: folders.find((f) => f.id === node.id) },
+    data: { node, folder: folders.find((f) => f.id === node.id), near: near.has(node.id) },
     selected: node.id === selected,
     ariaLabel: `${node.label}, ${KIND[node.kind]}, ${NODE_STATUS[node.status].label}${node.use_uncertain ? ", may be used" : ""}`,
     width: NODE_WIDTH,
     height: NODE_HEIGHT,
   }));
-  // Lines share gaps, so those of the selected box are drawn over the others.
-  const touches = (edge: { from: string; to: string }) => edge.from === selected || edge.to === selected;
-  const flowEdges: RoutedFlowEdge[] = [...edges].sort((a, b) => Number(touches(a)) - Number(touches(b))).map((edge) => ({
+  // Lines share gaps, so those being followed are drawn over the others.
+  const flowEdges: RoutedFlowEdge[] = [...edges].sort((a, b) => Number(lit(a)) - Number(lit(b))).map((edge) => ({
     id: `${edge.from}>${edge.to}:${edge.kind}`,
     source: edge.from,
     target: edge.to,
     type: "routed" as const,
     data: { points: edge.points },
-    markerEnd: { type: MarkerType.ArrowClosed, color: touches(edge) ? "var(--color-focus)" : "var(--color-edge)" },
+    markerEnd: { type: MarkerType.ArrowClosed, color: lit(edge) ? "var(--color-focus)" : "var(--color-edge)" },
     style: {
       ...(edge.kind === THROUGH ? { strokeDasharray: "4 4" } : {}),
-      ...(touches(edge) ? { stroke: "var(--color-focus)", strokeWidth: 2 } : {}),
+      ...(lit(edge) ? { stroke: "var(--color-focus)", strokeWidth: 2 } : near.size ? { opacity: 0.2 } : {}),
     },
     ariaLabel: edge.kind,
   }));
@@ -274,7 +280,11 @@ function DependencyMap({
         </div>
       )}
       {wide && (
-      <div ref={canvas}>
+      <div
+        ref={canvas}
+        onFocus={(e) => setFocused((e.target as HTMLElement).closest(".react-flow__node")?.getAttribute("data-id") ?? null)}
+        onBlur={() => setFocused(null)}
+      >
       {/* No taller than what is in view below the header, so the top levels need no scrolling. */}
       <div ref={measure} className="border-b border-line" style={{ height: `min(${Math.max(height + 80, 240)}px, 680px, max(24rem, 100dvh - 18rem))` }}>
         <ReactFlow
@@ -284,6 +294,10 @@ function DependencyMap({
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           onNodeClick={(_, node) => (node.data.folder ? onToggle(node.id) : onSelect?.(node.data.node))}
+          onNodeMouseEnter={(_, node) => setPointed({ node: node.id })}
+          onNodeMouseLeave={() => setPointed(null)}
+          onEdgeMouseEnter={(_, edge) => setPointed({ from: edge.source, to: edge.target })}
+          onEdgeMouseLeave={() => setPointed(null)}
           onInit={(instance) => {
             refit.current = () => frame(instance);
             frame(instance);
@@ -308,6 +322,7 @@ function DependencyMap({
             {NODE_STATUS[status].means}
           </li>
         ))}
+        {wide && edges.length > 1 && <li>Point at a box or a line to follow it.</li>}
         {wide && edges.some((e) => e.kind === THROUGH) && <li>A dashed line passes through something that is not shown.</li>}
         {wide && graph.nodes.some((n) => n.use_uncertain) && <li>{MAYBE}</li>}
       </ul>
