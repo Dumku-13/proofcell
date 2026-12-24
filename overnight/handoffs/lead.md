@@ -25,7 +25,7 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
 
 ## C. Current work
 Workers started at 10:02: engine 2 on the image leak, ui 2 on the visible tour of the real application, scanners 1 on finding an
-ordinary request that works. Nothing of the lead's own is half done. Worktree at COMMIT. Not committed on purpose:
+ordinary request that works. Nothing of the lead's own is half done. Worktree at `41ff6e0` or one commit later (this file). Not committed on purpose:
 `overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs` (logs of earlier sessions, kept). Running: the
 watcher (its own tab). No servers or tests of mine.
 

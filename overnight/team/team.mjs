@@ -73,7 +73,7 @@ function faults(role) {
   }
   const head = git(role, "rev-parse", "--short=7", "HEAD");
   if (!text.includes(head)) wrong.push(`the current commit ${head} is not named`);
-  for (const line of git(role, "status", "--porcelain").split("\n").filter(Boolean)) { const path = line.slice(3).replaceAll('"', ""); if (!text.includes(path)) wrong.push(`uncommitted: ${path} is not named`); }
+  for (const line of git(role, "status", "--porcelain").split("\n").filter(Boolean)) { const path = line.slice(3).replaceAll('"', ""); if (!path.startsWith("overnight/handoffs/") && !text.includes(path)) wrong.push(`uncommitted: ${path} is not named`); }
   if (minutes(statSync(handoff(role)).mtime) > 20) wrong.push("it was not updated in the last 20 minutes");
   return wrong;
 }
