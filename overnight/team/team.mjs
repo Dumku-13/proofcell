@@ -56,7 +56,7 @@ function start(role, before = null) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|PC_)/.test(k) || k === "CLAUDE_CODE_SUBAGENT_MODEL"));
   const known = new Set(sessions().keys());
   const said = execFileSync(claude, ["--bg", "--name", name, "--model", model, "--effort", effort, "--permission-mode", "auto",
-    ...(role === "lead" ? [] : ["--strict-mcp-config"]), "--settings", settings(role, generation), `--add-dir=${join(ROOT, "overnight")}`, prompt], { cwd: tree(role), env, encoding: "utf8", windowsHide: true });
+    "--strict-mcp-config", "--settings", settings(role, generation), `--add-dir=${join(ROOT, "overnight")}`, prompt], { cwd: tree(role), env, encoding: "utf8", windowsHide: true });
   const id = said.replace(/\x1b\[[0-9;]*m/g, "").match(/\b[0-9a-f]{8}\b/)?.[0];
   const session = [...sessions().keys()].find((s) => s.startsWith(id ?? "-") && !known.has(s));
   if (!session) throw new Error(`the new session was not found; claude said: ${said}`);
