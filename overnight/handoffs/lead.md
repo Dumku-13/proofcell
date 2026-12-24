@@ -24,30 +24,22 @@ Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with t
   changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
 
 ## C. Current work
-Written by lead 6, 2026-12-24 about 19:55. Candidate: `d916aa4` (merge of scanners' `67a26d4`; Rust and UI code the same as `d7be87b`). All worker branches are merged.
-Engine and ui are not running; scanners 2 is idle with nothing to do. Remaining: F.
-The user's old images are safe: all 2,694 unnamed ones from before the fix are still there; what the scanners saw go was the package cache (`evict`), which the product manages.
+Written by lead 6, 2026-12-24 20:50. The round is finished: code candidate `c47f995` on `build/proofcell`, later commits are documents only. Every worker branch is
+merged. Nothing runs. Engine and ui are not running, scanners 2 is idle without a task. The final report went to the user.
+The old unnamed images are all still there; what the scanners saw go was the package cache, which the product manages (`evict`).
 
 ## D. Verification
-On `d916aa4` (logs in `.proofcell/final/`, one line each in `results.txt`):
-- Passed on `d653dd8`, same code: `cargo test --workspace` 344 passed, 0 failed; build, clippy without warnings, fmt; `pnpm check` and `pnpm build`.
-- Passed: sandbox image 11, suite1 14, suite2 13, nothing left behind; detectors 12 of 12; `e2e.mjs` OK; `controls.mjs` OK.
-- Passed, by hand in a real sandbox: a missing `dist/en.json` is named once in the log and in the ordinary request's note; with `placeholders` the app reads `{}` and the run is labelled mocked.
-- Accuracy (scanners, code the same): 64 endpoints, 55 right, 0 missed, 7 open and 3 found in the source only, each with a written reason; two "false" were true findings, expectations mended in `67a26d4`.
-- Not run yet: Playwright suite on this commit, the tour, the two mended accuracy routes.
+The table "Final regression" in `OVERNIGHT_STATUS.md`; logs in `.proofcell/final/`. Everything passed. Sandbox suites, UI and accuracy ran on commits just before
+`c47f995`; the only code since is the `access.probe` change in `pc-scanners`.
 
 ## E. Outstanding
-- Final regression and final report (`OVERNIGHT_TASKS.md`, lead 2 and 4); bring `OVERNIGHT_STATUS.md`, `PROGRESS.md`, `DECISIONS.md` up to date.
-- Usage 18:20: week 2%, 5 hours 15% (it was reset). The tool starts nothing from 95% on.
 - `controls.mjs` failed once long ago under load: fixed findings came out "unverified", which errs on the safe side. Cause not found.
 - Uncommitted on purpose: `.claude/launch.json`, `overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs`.
 - Waiting for the user, do not do: removing old unnamed images (about 600 from before the fix), the four `proofcell-*` networks of 2026-12-23, `target` and temporary folders; stopping `pc-look.exe` or the
   Desktop sessions; merging into `master`; adding a remote, pushing.
 
 ## F. Next actions
-1. `node fixtures/accuracy.mjs try-ts` and `try-upload` through heavy.mjs: expect 0 false.
-2. In `ui/`: `node ../overnight/heavy.mjs pnpm e2e`, then `node ui/e2e-real/tour.mjs` (visible Chrome).
-3. `OVERNIGHT_STATUS.md` and `OVERNIGHT_TASKS.md`, then the final report to the user: plain, short, evidence, known limits.
+1. Wait for the user: decisions under E, further UI work, or a new round.
 
 ## G. Constraints
 The user's rules, all still in force:

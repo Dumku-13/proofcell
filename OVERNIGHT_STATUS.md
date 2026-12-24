@@ -10,24 +10,40 @@ rules in `overnight/roles/team.md`. `team.mjs status` shows who works; this file
 Merged into `build/proofcell`:
 
 - Contracts: example values of an input (`Param.examples`) and one sample request per endpoint,
-  `/api/projects/{id}/samples` (`d6795b5`, `004a0fa`). The analyzer does not fill the examples yet.
+  `/api/projects/{id}/samples` (`d6795b5`, `004a0fa`). 
 - When the ordinary request is refused, a small set of other values is tried; not for sign-in endpoints (`d130845`).
 
 - Replay judges redirects, injected headers and computed templates too, and a server error never clears a finding (`90b5d62`).
 - `fixtures/accuracy.mjs` compares the findings on the sample apps with what they should show; a secret belongs to the only route
-  that reads it (`557f1dc`). Not yet run as a whole.
+  that reads it (`557f1dc`).
 - UI: a request that works can be given in a form; a tour of the real application in a visible browser; one line per endpoint in
   large projects; a plate that names its wells and takes the filter; map lines that can be followed; all tabs visible on a phone
   (`0f1a7ee`, `330a867`, `7ed91b8`).
 - Disk leak closed: removed images, failed and stopped builds take their unnamed build steps along, never those of earlier
   versions (`2307918`, `8bbaec8`, `a87c10a`).
 
-Parked, on `claude/engine-ac21cc`, not merged: filling `Param.examples` from the source (it could still show a value that guards
-access), and naming a file that only a build makes.
+- Example values are filled from the source, by an allow list where an endpoint refuses some callers (`c996ef3`). Files that only a
+  build makes are named on the map and in the run's log; a `.json` stand-in is `{}` (`4c62b84`, `53f8f36`).
+- Two false "passed" closed: a redirect that is the same as the ordinary one (`e98f1b1`), and the anonymous request when it ended in a server
+  error, a rate limit or no reply (`e571333`, `291f5f8`).
 
-Checked on `a87c10a`, whose Rust code `7ed91b8` has unchanged: 317 fast tests, clippy, formatting, 12 of 12 live detectors. The sandbox suites
-(11, 14 and 13 tests) passed with no step left behind on `42dbb25`, which has the same sandbox code but another analyzer. Still to run on the final
-commit: those suites, `accuracy.mjs`, `e2e.mjs`, `controls.mjs`, all UI tests, the tour.
+### Final regression, 2026-12-24 evening
+
+The candidate is `c47f995`. After `d916aa4` only `pc-scanners` changed, so what does not contain it was not repeated.
+
+| Check | Commit | Result |
+|---|---|---|
+| `cargo test --workspace`, build, clippy, fmt | `c47f995` | 346 passed, 0 failed; no warnings |
+| Live detectors | `c47f995` | 12 of 12 |
+| `e2e.mjs`, `controls.mjs` | `c47f995` | passed, nothing left behind |
+| Tour of the real application in visible Chrome, with Juice Shop imported | `c47f995` | 17 of 17 steps, 66 pictures |
+| Sandbox suites (image, suite1, suite2) | `d916aa4` | 11, 14 and 13 passed, nothing left behind |
+| `start.ps1` on a port of its own: release build, start link, API refused without token | `c47f995` | works |
+| UI: types, lint, unit tests, build | `d653dd8`, same UI code | 95 passed |
+| UI: browser tests with a stand-in server | `d916aa4` | 57 of 57; the last one in a second run, because a time limit of ours cut the first |
+| Accuracy, 64 endpoints of the sample apps | `306f46e`, `c8bad5a`; try-ts and try-upload on `d916aa4` | 55 right, 0 missed, 0 false, 7 open, 3 found in the source only |
+
+Accuracy was not repeated on `c47f995`: the change turns a "passed" into "inconclusive" and adds no finding.
 
 ## The night of 2026-12-23
 

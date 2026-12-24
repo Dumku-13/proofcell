@@ -49,8 +49,8 @@ The same settings can be kept in Proofcell itself, so that the project needs no 
 place of the project's own `proofcell.json`, also after copying the project again, until you give them up.
 
 An app that checks at start for files only a build makes, such as `dist/index.html`, can be tested
-without building it: list them under `"placeholders"`. Each is created empty in the sandbox and shown
-as mocked. A listed file the project does have is copied as it is.
+without building it: list them under `"placeholders"`. Each is created empty in the sandbox (a `.json` file
+holds `{}`) and shown as mocked. A listed file the project does have is copied as it is.
 
 Lockfiles of npm (`package-lock.json`) and pnpm (`pnpm-lock.yaml`, versions 6 and 9) decide which package versions
 are installed. If a lockfile no longer matches `package.json`, the run stops and names the packages and the command that
