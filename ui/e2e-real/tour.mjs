@@ -9,7 +9,7 @@
 //
 // PC_SERVER names the server program (default: target/debug), PROOFCELL_TOUR the folder for the
 // pictures (default: ui/test-results/tour). Only the sample apps are run.
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
 import { finished, leftovers, root, startServer } from "../../scripts/server.mjs";
@@ -18,8 +18,11 @@ const args = process.argv.slice(2);
 const headless = args.includes("--headless");
 const large = args.includes("--large") ? args[args.indexOf("--large") + 1] : null;
 const out = resolve(process.env.PROOFCELL_TOUR ?? join(root, "ui", "test-results", "tour"));
-rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
+// PROOFCELL_TOUR may name a folder that holds other things: only the pictures of an earlier tour go.
+for (const entry of readdirSync(out, { withFileTypes: true })) {
+  if (entry.isFile() && /^\d{2,}-.+-(desk|phone)\.png$/.test(entry.name)) rmSync(join(out, entry.name));
+}
 
 const DESK = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -204,7 +207,7 @@ try {
     await page.goto(`${base}/runs/${redirect}/result`);
     for (const [label, format] of [["Markdown", "md"], ["HTML", "html"], ["JSON", "json"]]) {
       const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: `Export ${label}` }).click()]);
-      const file = join(out, `report.${format}`);
+      const file = join(out, `tour-report.${format}`);
       await download.saveAs(file);
       const text = readFileSync(file, "utf8");
       if (!text.includes("/tools/go")) throw new Error(`the ${label} report does not name the endpoint`);
@@ -213,8 +216,8 @@ try {
       notes.push(`${download.suggestedFilename()}: ${text.length} characters`);
     }
     const report = await context.newPage();
-    await report.setContent(readFileSync(join(out, "report.html"), "utf8"));
-    await report.screenshot({ path: join(out, "report-html.png") });
+    await report.setContent(readFileSync(join(out, "tour-report.html"), "utf8"));
+    await report.screenshot({ path: join(out, "tour-report-html.png") });
     await report.close();
   });
 
