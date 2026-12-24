@@ -976,6 +976,78 @@ async fn settings_wait_for_a_run_and_go_with_the_project() {
 }
 
 #[tokio::test]
+async fn a_sample_is_kept_in_the_settings_and_noted_without_its_values() {
+    let app = App::new().await;
+    let src = app.dir.path().join("src");
+    let own = r#"{ "port": 1,  "env": {"B":"2","A":"1"} }"#;
+    std::fs::write(src.join("proofcell.json"), own).unwrap();
+    let project = app.import().await;
+    let base = format!("/api/projects/{project}");
+    let at = format!("{base}/samples?endpoint=GET%20%2Fx");
+    let settings = async || app.json("GET", &format!("{base}/settings"), None).await;
+    let none = json!({ "sample": null });
+    assert_eq!(app.json("GET", &at, None).await, none);
+    let (status, _) = app.call("DELETE", &at, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Only what is given has to be named; the project is answered, as for the settings.
+    let headers = json!({ "authorization": "Bearer hush" });
+    let given = json!({ "query": { "q": "book" }, "headers": headers });
+    let answer = app.json("PUT", &at, Some(given)).await;
+    assert_eq!(answer["id"], project.as_str());
+    let query = json!({ "q": "book" });
+    let kept = json!({ "params": {}, "query": query, "headers": headers, "body": null });
+    let kept = json!({ "sample": kept });
+    assert_eq!(app.json("GET", &at, None).await, kept);
+    let now = settings().await;
+    assert_eq!(now["saved"], true);
+    let text = now["text"].as_str().unwrap();
+    assert!(text.starts_with(own.trim_end_matches(" }")), "{text}");
+
+    // It outlives a new copy; the original folder stays as it was.
+    app.json("POST", &format!("{base}/sync"), None).await;
+    assert_eq!(app.json("GET", &at, None).await, kept);
+    let original = std::fs::read_to_string(src.join("proofcell.json")).unwrap();
+    assert_eq!(original, own);
+
+    // Refused ones change nothing and are not noted.
+    let unknown = format!("{base}/samples?endpoint=GET%20%2Fnone");
+    let long = json!({ "body": "x".repeat(256 * 1024) });
+    for (at, body, expected) in [
+        (&unknown, json!({}), StatusCode::NOT_FOUND),
+        (&at, json!({ "query": 5 }), StatusCode::UNPROCESSABLE_ENTITY),
+        (&at, long, StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(app.call("PUT", at, Some(body)).await.0, expected);
+    }
+    assert_eq!(settings().await, now);
+
+    app.json("DELETE", &at, None).await;
+    assert_eq!(app.json("GET", &at, None).await, none);
+    let audit = std::fs::read_to_string(&app.state.audit_path).unwrap();
+    assert!(!audit.contains("hush") && !audit.contains("book"));
+    let noted = |action: &str| audit.matches(action).count();
+    assert_eq!((noted("sample.save"), noted("sample.remove")), (1, 1));
+    assert!(audit.contains("GET /x of src"), "{audit}");
+}
+
+#[tokio::test]
+async fn a_sample_waits_for_a_run() {
+    let app = App::new().await;
+    let project = app.import().await;
+    let at = format!("/api/projects/{project}/samples?endpoint=GET%20%2Fx");
+    app.fake.hang.store(true, SeqCst);
+    let run = app.run(&project).await;
+    app.wait_for(&run, "testing").await;
+    let (status, _) = app.call("PUT", &at, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    app.json("POST", &format!("/api/sessions/{run}/cancel"), None)
+        .await;
+    app.finish(&run).await;
+    app.json("PUT", &at, Some(json!({}))).await;
+}
+
+#[tokio::test]
 async fn findings_in_files_it_may_not_use_are_shown_as_unsure() {
     let app = App::new().await;
     app.fake.two_files.store(true, SeqCst);

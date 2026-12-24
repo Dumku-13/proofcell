@@ -72,6 +72,11 @@ pub struct Param {
     pub location: ParamLocation,
     pub file: String,
     pub line: u32,
+    /// A few values the source says the endpoint accepts, best first, e.g. from a comparison, a
+    /// list or a validator. For forming an ordinary request; never a secret. Empty if unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub examples: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]

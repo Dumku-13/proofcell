@@ -28,7 +28,7 @@ ignore = "0.4.35"
 percent-encoding = "2.3.2"
 regex = "1.13"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 tar = { version = "0.4.47", default-features = false }
