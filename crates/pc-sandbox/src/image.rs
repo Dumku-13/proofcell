@@ -5,7 +5,9 @@
 //! named after its content. The app image is built on it. So the install is done once for
 //! the same packages, also after the project is deleted or synced, or for another project.
 
-use crate::docker::{DEPS_LABEL, INSTANCE_LABEL, LABEL, LAYER_LABEL, NODE_IMAGE, PROJECT_LABEL};
+use crate::docker::{
+    DEPS_LABEL, INSTANCE_LABEL, LABEL, LAYER_LABEL, NODE_IMAGE, PROJECT_LABEL, SWEEP_LABEL,
+};
 use anyhow::{Context, Result, bail, ensure};
 use bollard::Docker;
 use bollard::errors::Error as DockerError;
@@ -424,11 +426,12 @@ fn archive(entries: &BTreeMap<String, Vec<u8>>, dockerfile: &str) -> Result<Vec<
 }
 
 /// How every image of ours starts. The tag `node:24-slim` moves, so the image behind it is
-/// written down: what was built on an older one is not taken for this.
+/// written down: what was built on an older one is not taken for this. `SWEEP_LABEL` is in
+/// this first step, so that no build uses a step without it from Docker's cache.
 fn from_node(base_id: &str) -> [String; 2] {
     [
         format!("FROM {NODE_IMAGE}"),
-        format!("LABEL {LABEL}=1 proofcell.base={base_id}"),
+        format!("LABEL {LABEL}=1 {SWEEP_LABEL}=1 proofcell.base={base_id}"),
     ]
 }
 
@@ -736,8 +739,10 @@ fn out_of_date(lockfile: &str, stale: &[String]) -> String {
 /// How soon a build notices the kill switch.
 const KILL_POLL: Duration = Duration::from_millis(200);
 
-/// Held shared by every build, and alone to clear the cache: removing an image also removes
-/// steps under it, which a build that is running may be about to build on.
+/// Held shared by every build, and alone to remove build steps, which a build that is running
+/// may be about to build on. This covers one process: a second server on the same Docker can
+/// remove a step that a build of this one is about to use. That build then fails, and works
+/// when it is run again.
 static BUILDS: RwLock<()> = RwLock::const_new(());
 
 /// Build steps that nothing is meant to use any more: those under a removed image, and those
@@ -828,7 +833,8 @@ pub(crate) async fn sweep(docker: &Docker) -> Swept {
 }
 
 /// Removes a step of ours that has no name, and returns the one under it. Anything else is
-/// where a chain ends.
+/// where a chain ends, also a step without `SWEEP_LABEL`: those of earlier versions are the
+/// user's to remove.
 async fn remove_step(docker: &Docker, step: &str) -> Result<Option<String>, DockerError> {
     let removed = async {
         let found = docker
@@ -836,7 +842,7 @@ async fn remove_step(docker: &Docker, step: &str) -> Result<Option<String>, Dock
             .await?;
         let named = found.repo_tags.is_some_and(|tags| !tags.is_empty());
         let labels = found.config.and_then(|c| c.labels).unwrap_or_default();
-        if named || !labels.contains_key(LABEL) {
+        if named || !labels.contains_key(SWEEP_LABEL) {
             return Ok(None);
         }
         let next = under(docker, step).await?;
@@ -1552,8 +1558,9 @@ mod tests {
 
     /// A build of one step, labelled so that the test can find what it leaves.
     fn one_step(mark: &str, run: &str) -> Image {
-        let dockerfile =
-            format!("FROM {NODE_IMAGE}\nLABEL {LABEL}=1\nLABEL proofcell-test={mark}\nRUN {run}\n");
+        let dockerfile = format!(
+            "FROM {NODE_IMAGE}\nLABEL {LABEL}=1 {SWEEP_LABEL}=1\nLABEL proofcell-test={mark}\nRUN {run}\n"
+        );
         let mut tar = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_gnu();
         header.set_size(dockerfile.len() as u64);
@@ -1822,6 +1829,9 @@ mod tests {
         }
         let other_survived = exists(&docker, &other).await;
         remove(&docker, owner("other"), 0, None).await.unwrap();
+        while sweep(&docker).await != Swept::Clean {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
 
         assert_eq!(kept, [false, false, true, true, true, true, true]);
         assert_eq!((removed, left), (KEEP_IMAGES, 0));
@@ -1865,8 +1875,9 @@ mod tests {
 
     /// An app image as the product makes it, marked in its first step.
     fn marked_app(mark: &str, owner: ImageOwner<'_>, content: &str, more: &str) -> Context_ {
-        let first = format!("FROM {NODE_IMAGE}\nLABEL {LABEL}=1 proofcell-test={mark}");
-        let mut dockerfile = app_steps(vec![first, "WORKDIR /srv".into()], owner);
+        let [from, label] = from_node(BASE);
+        let mark_step = format!("LABEL proofcell-test={mark}");
+        let mut dockerfile = app_steps(vec![from, label, mark_step], owner);
         dockerfile.push_str(more);
         let files = BTreeMap::from([
             ("app/server.js".to_owned(), content.as_bytes().to_vec()),
@@ -1911,6 +1922,53 @@ mod tests {
         nothing_left(&docker, &mark).await;
         assert_eq!((removed, rest), (2, 1));
         assert!(kept_whole, "the other project's image was damaged");
+    }
+
+    /// Steps made before `SWEEP_LABEL` existed wait for the user's decision.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn steps_of_earlier_versions_are_never_removed() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let made = async |name: &str, end: &str| {
+            let dockerfile = format!(
+                "FROM {NODE_IMAGE}\nLABEL {LABEL}=1 proofcell-test={mark}\nUSER node\n{end}\n"
+            );
+            let image = Image {
+                tar: archive(&BTreeMap::new(), &dockerfile).unwrap(),
+                tag: format!("proofcell-test-{name}:{mark}"),
+            };
+            let (tag, sink) = (image.tag.clone(), pc_core::NullSink);
+            build_within(&docker, image, &guard(), &sink, BUILD_LIMITS, "reused")
+                .await
+                .unwrap();
+            tag
+        };
+        let below = async |image: &str| under(&docker, image).await.unwrap().unwrap();
+        // As an earlier version left them: the image is gone, the steps under it are not.
+        let old = made("old", "LABEL a=1").await;
+        let old_steps = [below(&old).await, below(&below(&old).await).await];
+        let keep = RemoveImageOptionsBuilder::default().noprune(true).build();
+        docker.remove_image(&old, Some(keep), None).await.unwrap();
+        // The same start, so Docker takes the old steps from its cache.
+        let end = format!("LABEL {SWEEP_LABEL}=1\nLABEL b=1");
+        let new = made("new", &end).await;
+        let new_step = below(&new).await;
+        let reused = below(&new_step).await == old_steps[0];
+
+        discard(&docker, &new).await.unwrap();
+        while sweep(&docker).await != Swept::Clean {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let new_step_left = exists(&docker, &new_step).await;
+        let mut old_left = 0;
+        for step in &old_steps {
+            old_left += usize::from(exists(&docker, step).await);
+        }
+        forget_layers(&docker, &mark).await;
+        assert!(reused, "nothing was tested");
+        assert!(!new_step_left, "the step of this version stayed");
+        assert_eq!(old_left, 2, "an old step was removed");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1974,7 +2032,7 @@ mod tests {
     /// An image as `deps_image` or `app_steps` would label it, marked for one test.
     async fn layer(docker: &Docker, mark: &str, from: &str, labels: &str) -> String {
         let dockerfile = format!(
-            "FROM {from}\nLABEL {LABEL}=1 proofcell-test={mark}\nLABEL {labels}\n\
+            "FROM {from}\nLABEL {LABEL}=1 {SWEEP_LABEL}=1 proofcell-test={mark}\nLABEL {labels}\n\
              RUN echo '{mark} {labels}' > /mark\n"
         );
         let tag = format!("proofcell-test-layer:{}", hash(dockerfile.as_bytes()));
