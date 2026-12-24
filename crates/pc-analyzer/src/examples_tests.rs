@@ -843,6 +843,48 @@ fn an_endpoint_that_is_closed_to_some_tells_only_what_a_plain_refusal_lists() {
     check(&cases);
 }
 
+#[test]
+fn a_door_is_closed_in_words_too() {
+    let handler = |answer: &str| {
+        format!(
+            "(req, res) => {{ if (req.query.v !== 'k-1') return res.status(400).json({{ error: {answer} }}); res.json(1); }}"
+        )
+    };
+    for words in [
+        "'Invalid token'",
+        "'INVALID_TOKEN'",
+        "E.invalidToken",
+        "E.invalidKeyError",
+        "'Wrong API key'",
+        "'bad api_key'",
+        "'Missing secret'",
+        "'Incorrect password.'",
+        "'Invalid user name or password'",
+        "'Invalid or expired token'",
+        "'Invalid credentials'",
+        "'invalid signature'",
+        "'Wrong PIN'",
+        "'Expired OTP'",
+        "'Invalid code'",
+        "'Token is invalid'",
+        "'token expired'",
+        "'password not valid'",
+    ] {
+        check(&[("const E = require('./errors');", &handler(words), "")]);
+    }
+    for words in [
+        "'Invalid sort order'",
+        "'Missing v'",
+        "'Invalid country code'",
+        "'invalid keyboard'",
+        "'bad request'",
+        "'unknown sort key'",
+        "'invalid codec'",
+    ] {
+        check(&[("", &handler(words), "k-1")]);
+    }
+}
+
 /// Compares what is told of `v` for each chain, with what stands before it.
 fn check(cases: &[(&str, &str, &str)]) {
     let mut wrong = Vec::new();
