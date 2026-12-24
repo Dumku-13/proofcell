@@ -28,7 +28,7 @@ use uuid::Uuid;
 pub const UI_HOST: &str = "proofcell.localhost";
 
 pub struct ApiError(StatusCode, String);
-type ApiResult<T> = Result<T, ApiError>;
+pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -43,7 +43,7 @@ impl From<anyhow::Error> for ApiError {
     }
 }
 
-fn bad(e: impl std::fmt::Display) -> ApiError {
+pub(crate) fn bad(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, format!("{e:#}"))
 }
 
@@ -51,7 +51,7 @@ fn conflict(message: &str) -> ApiError {
     ApiError(StatusCode::CONFLICT, message.into())
 }
 
-fn missing(what: &str) -> ApiError {
+pub(crate) fn missing(what: &str) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, format!("{what} not found"))
 }
 
@@ -86,6 +86,7 @@ pub fn router(state: Shared, ui: Option<PathBuf>) -> Router {
         .route("/audit", get(audit))
         .route("/kill", post(kill))
         .merge(crate::deps::routes())
+        .merge(crate::samples::routes())
         .fallback(|| async { missing("API route") })
         .with_state(state.clone());
     let mut app = Router::new().nest("/api", api);
@@ -266,7 +267,7 @@ async fn browse(Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
     Ok(Json(listed.await.map_err(bad)??))
 }
 
-async fn find_project(s: &Shared, id: Uuid) -> ApiResult<Project> {
+pub(crate) async fn find_project(s: &Shared, id: Uuid) -> ApiResult<Project> {
     s.store.project(id).await?.ok_or_else(|| missing("Project"))
 }
 
@@ -402,13 +403,18 @@ async fn settings(State(s): State<Shared>, UrlPath(id): UrlPath<Uuid>) -> ApiRes
     let _hold = s.use_project(id).ok_or_else(in_use)?;
     let project = find_project(&s, id).await?;
     let saved = s.store.get(&settings_key(id)).await?;
-    let file = Path::new(&project.workspace_path).join(SETTINGS_FILE);
-    let text = match tokio::fs::read_to_string(&file).await {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(bad(format!("Cannot read {SETTINGS_FILE}: {e}"))),
-    };
+    let text = settings_text(&project).await?;
     Ok(Json(json!({ "text": text, "saved": saved.is_some() })))
+}
+
+/// The `proofcell.json` in use. The caller holds the project.
+pub(crate) async fn settings_text(project: &Project) -> ApiResult<Option<String>> {
+    let file = Path::new(&project.workspace_path).join(SETTINGS_FILE);
+    match tokio::fs::read_to_string(&file).await {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(bad(format!("Cannot read {SETTINGS_FILE}: {e}"))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -421,23 +427,39 @@ async fn save_settings(
     UrlPath(id): UrlPath<Uuid>,
     Json(NewSettings { text }): Json<NewSettings>,
 ) -> ApiResult<Json<Project>> {
-    if text.len() > MAX_SETTINGS {
-        return Err(bad("These settings are over 256 KB"));
-    }
+    check_size(&text)?;
     tokio::spawn(async move {
         let _change = s.change_project(id).ok_or_else(in_use)?;
         let project = find_project(&s, id).await?;
-        let old = project.workspace_path.clone();
-        // From our own copy: saving settings must not pick up other changes to the project.
-        let (from, notes) = (PathBuf::from(&old), project.notes.clone());
-        let copy = move |to: &Path| import::copy_workspace(&from, to).map(|()| notes);
-        let project = load_with(&s, project, Some(text.clone()), copy).await?;
-        s.store.set(&settings_key(id), &text).await?;
-        drop_workspace(&s, &old).await;
-        Ok(Json(project))
+        Ok(Json(change_settings(&s, project, text).await?))
     })
     .await
     .map_err(bad)?
+}
+
+/// Before anything is changed or noted.
+pub(crate) fn check_size(settings: &str) -> ApiResult<()> {
+    match settings.len() > MAX_SETTINGS {
+        true => Err(bad("These settings are over 256 KB")),
+        false => Ok(()),
+    }
+}
+
+/// Uses `text` for this and every later copy of the project, or changes nothing if it is not
+/// valid. The caller has the project to itself.
+pub(crate) async fn change_settings(
+    s: &Shared,
+    project: Project,
+    text: String,
+) -> ApiResult<Project> {
+    let old = project.workspace_path.clone();
+    // From our own copy: saving settings must not pick up other changes to the project.
+    let (from, notes) = (PathBuf::from(&old), project.notes.clone());
+    let copy = move |to: &Path| import::copy_workspace(&from, to).map(|()| notes);
+    let project = load_with(s, project, Some(text.clone()), copy).await?;
+    s.store.set(&settings_key(project.id), &text).await?;
+    drop_workspace(s, &old).await;
+    Ok(project)
 }
 
 /// Back to the project's own file, which only the original folder still has.
@@ -448,7 +470,7 @@ async fn drop_settings(
     copy_again(s, id, false).await
 }
 
-fn in_use() -> ApiError {
+pub(crate) fn in_use() -> ApiError {
     conflict(
         "This project is in use by a run, replay, scan or copy. Wait for it or cancel it first.",
     )

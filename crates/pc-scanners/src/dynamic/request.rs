@@ -924,6 +924,7 @@ mod tests {
             location,
             file: "server.js".into(),
             line: 1,
+            examples: vec![],
         };
         let endpoint = Endpoint {
             id: "POST /login".into(),
@@ -960,6 +961,7 @@ mod tests {
             location,
             file: "server.js".into(),
             line: 1,
+            examples: vec![],
         };
         let endpoint = Endpoint {
             id: "POST /upload".into(),
