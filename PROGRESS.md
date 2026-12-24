@@ -15,13 +15,12 @@ Tonight's sessions, checks and incidents are in `OVERNIGHT_STATUS.md`, the queue
 - No check passes unless a request got through; findings name the input and the endpoint they belong to.
 
 ## Open branches
-Workers continue on `claude/engine-ac21cc`, `claude/ui-51aae2` and `claude/tester`; see `OVERNIGHT_STATUS.md` for what is merged.
+None. `claude/engine-ac21cc`, `claude/ui-51aae2` and `claude/tester` are merged; results of the night are in `MORNING_REPORT.md`.
 
 ## Next
-1. The final round of tonight: every suite on the merged branch, start from a clean copy, report.
-2. A login that is only found in the source: tests need a sample with a working password.
-3. FastAPI as a second stack.
-4. Semgrep next to our own source analysis, named in the brief and left out so far.
+1. A login that is only found in the source: tests need a sample with a working password.
+2. FastAPI as a second stack.
+3. Semgrep next to our own source analysis, named in the brief and left out so far.
 
 After each change: `cargo build -p pc-server`, `node scripts/e2e.mjs`, `node scripts/controls.mjs`, and
 `cargo test -p pc-sandbox --test docker -- --ignored --test-threads=4` when the sandbox changed.

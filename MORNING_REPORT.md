@@ -38,8 +38,8 @@ Start: `powershell -ExecutionPolicy Bypass -File start.ps1`
 | `controls.mjs`: fix and retest, replay, cancel, kill switch, delete | `aa7a4f6` | passed |
 | UI: types, lint, unit tests, production build | `52b61b2` | 84 of 84, build passes |
 | UI in a browser, with accessibility checks, against a stand-in server | `719a971` | 51 of 51; the 8 that the last change touches again on `52b61b2` |
-| Start from a clean copy | `52b61b2` | CLEAN_COPY |
-| The real program in a browser | `52b61b2` | REAL_DRIVE |
+| Start from a clean copy | `52b61b2` | ready after 22 minutes with two build jobs on a busy machine (3.5 minutes on a free one yesterday). The start link works; without its token the server answers 401 |
+| The real program in a browser | `52b61b2` | three runs with the program from the clean copy, looked at on desktop and phone width: right results, no page errors, nothing left behind |
 
 After the Docker suites ran, only a note's wording and the run record changed in the server.
 

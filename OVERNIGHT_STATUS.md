@@ -4,7 +4,7 @@ Kept by the lead. Started 2026-12-23, 22:55. Checkpoints: tags `checkpoint/*`.
 
 | Session | Model | Branch | State |
 |---|---|---|---|
-| Lead | Opus | `build/proofcell` | running |
+| Lead | Opus | `build/proofcell` | done |
 | Engine | Sonnet | `claude/engine-ac21cc` | see `overnight/engine.md` |
 | UI | Sonnet | `claude/ui-51aae2` | see `overnight/ui.md` |
 | Tester | Haiku | `claude/tester` | see `overnight/tester.md` |
@@ -57,14 +57,16 @@ one, `overnight/start-workers.ps1` starts one. Closing a tab does not stop the s
 | `GET /rest/languages` | completed, 67 s | internal error details returned | the rest: a file only a build makes is missing |
 | `POST /profile/image/url` | completed, 44 s | no live finding | SSRF, not confirmed |
 
-## Running now
+## Final round
 
-- Engine: system variables never get made-up values; then a lockfile that no longer matches `package.json`.
-- UI: a pass over real results on the current backend.
-- A security review of tonight's sandbox and server changes. Then the final round.
+Done at 06:35 on 2026-12-24; every suite passed. Results and commits are in `MORNING_REPORT.md`. All workers are idle and
+everything they finished is merged.
 
 ## Incidents
 
+- A few background runs were stopped for lack of memory and repeated.
+- The browser tests failed once when started with two workers: they share one stand-in server. With one, as configured,
+  all pass.
 - About 00:05: a release build was stopped because the machine ran out of memory. Repeated with two jobs: fine.
 
 ## Needs the user

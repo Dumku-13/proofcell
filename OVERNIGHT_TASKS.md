@@ -4,7 +4,7 @@ The lead edits this file. Workers take the first open task in their list and log
 
 ## Engine
 
-Done and merged: 1 to 4 and 6 to 8. Open: 5, and system variables (`HOME`, `PATH`) without made-up values.
+All done and merged, with system variables (`HOME`, `PATH`) left alone and two findings of the security review.
 
 1. **Handler location.** `Endpoint.file` is where a route is registered; for Juice Shop's
    `GET /rest/products/search` that is `server.ts:639` while the handler is in `routes/search.ts`. The lead adds
@@ -27,7 +27,7 @@ Done and merged: 1 to 4 and 6 to 8. Open: 5, and system variables (`HOME`, `PATH
 
 ## UI
 
-Done and merged: 1 to 5. Open: a pass over real results.
+All done and merged, with a pass over real results.
 
 1. **Redesign** by the plan in `overnight/roles/ui.md`: shell and tokens, plate, lanes, then every screen.
 2. **Stand-ins are invisible:** show `SandboxInfo.mocked` in the sandbox panel and in the result.
@@ -50,4 +50,4 @@ Done and merged: 1 to 5. Open: a pass over real results.
 - [x] Source findings in a shared helper belong to the routes whose input gets there.
 - [x] Source scan understands a redirect check kept in a constant; both checks know that `/\host` leaves the site.
 - [x] An endpoint that only takes a file upload should say so instead of "no input".
-- [ ] Review, merge, full regression, report.
+- [x] Review, merge, full regression, report.
