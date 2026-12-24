@@ -27,6 +27,7 @@ export type { ParamLocation } from "./generated/ParamLocation";
 export type { Project } from "./generated/Project";
 export type { ProjectConfig } from "./generated/ProjectConfig";
 export type { Role } from "./generated/Role";
+export type { Sample } from "./generated/Sample";
 export type { SandboxInfo } from "./generated/SandboxInfo";
 export type { SandboxMetrics } from "./generated/SandboxMetrics";
 export type { Session } from "./generated/Session";

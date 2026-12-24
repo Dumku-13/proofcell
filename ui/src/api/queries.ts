@@ -12,6 +12,7 @@ import type {
   Project,
   ProjectConfig,
   Replay,
+  Sample,
   Session,
   SessionDiff,
   SessionEvent,
@@ -90,6 +91,13 @@ export const settingsQuery = (id: string) =>
   queryOptions({
     queryKey: ["projects", id, "settings"],
     queryFn: ({ signal }) => api<{ text: string | null; saved: boolean }>(`/api/projects/${enc(id)}/settings`, { signal }),
+  });
+
+/** The example request in use for an endpoint: saved in Proofcell or in the project's own file. */
+export const sampleQuery = (id: string, endpoint: string) =>
+  queryOptions({
+    queryKey: ["projects", id, "sample", endpoint],
+    queryFn: ({ signal }) => api<{ sample: Sample | null }>(`/api/projects/${enc(id)}/samples?endpoint=${enc(endpoint)}`, { signal }),
   });
 
 export const endpointsQuery = (id: string) =>
@@ -223,6 +231,23 @@ export function useSaveSettings(id: string) {
     mutationFn: (text: string | null) =>
       api<Project>(`/api/projects/${enc(id)}/settings`, text === null ? { method: "DELETE" } : { method: "PUT", body: { text } }),
     // Both make a new copy of the project, so everything read from the old one is stale.
+    onSuccess: () => {
+      client.removeQueries({ queryKey: ["projects", id, "file"] });
+      return client.invalidateQueries();
+    },
+  });
+}
+
+/** `null` takes the endpoint's sample out again. */
+export function useSaveSample(id: string, endpoint: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (sample: Sample | null) =>
+      api<Project>(
+        `/api/projects/${enc(id)}/samples?endpoint=${enc(endpoint)}`,
+        sample === null ? { method: "DELETE" } : { method: "PUT", body: sample },
+      ),
+    // It writes the settings, which makes a new copy of the project: as `useSaveSettings`.
     onSuccess: () => {
       client.removeQueries({ queryKey: ["projects", id, "file"] });
       return client.invalidateQueries();

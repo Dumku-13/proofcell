@@ -7,6 +7,7 @@ import { projectQuery, healthQuery, resultQuery, useStartSession } from "../../a
 import type { SessionResult, SessionStatus } from "../../api/types";
 import { RESULT_TABS } from "../../lib/resultTabs";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
+import { SampleButton } from "../../components/SampleDialog";
 import { SandboxCell } from "../../components/SandboxCell";
 import { cx, Empty, ErrorNote, Loading, Page, Panel, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
 import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
@@ -111,7 +112,14 @@ function Result({ result }: { result: SessionResult }) {
 
       <section aria-label="Summary" className="flex shrink-0 flex-wrap items-center gap-x-8 gap-y-1 border-b border-line bg-surface px-4 py-2 text-sm">
         {/* Before the figures: they must not be read as a clean result. */}
-        {doubt && <VerdictNote verdict={doubt} projectId={session.project_id} className="basis-full" />}
+        {doubt && (
+          <VerdictNote
+            verdict={doubt}
+            projectId={session.project_id}
+            className="basis-full"
+            action={<SampleButton projectId={session.project_id} endpointId={session.endpoint_id} refusedRun={session.id} suites={session.suites} again />}
+          />
+        )}
         {done && !checks.length && !findings.length ? (
           <p className="font-medium">No check ran</p>
         ) : (

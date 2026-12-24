@@ -1,8 +1,20 @@
 import { Link } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import type { Verdict } from "../lib/verdict";
 import { cx, Prose } from "./ui";
 
-export function VerdictNote({ verdict, projectId, className }: { verdict: Verdict; projectId: string; className?: string }) {
+export function VerdictNote({
+  verdict,
+  projectId,
+  action,
+  className,
+}: {
+  verdict: Verdict;
+  projectId: string;
+  /** What can be done about checks that could not tell, from here. */
+  action?: ReactNode;
+  className?: string;
+}) {
   return (
     <div className={cx("hatch rounded-md border border-dashed border-medium px-3 py-2 text-sm", className)}>
       {verdict.kind === "untested" ? (
@@ -17,7 +29,8 @@ export function VerdictNote({ verdict, projectId, className }: { verdict: Verdic
               <Prose text={verdict.reason} />
             </p>
           )}
-          <p>
+          <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+            {action}
             <Link to="/projects/$projectId" params={{ projectId }} search={{ tab: "settings" }} className="link link-target">
               Open the project settings
             </Link>
