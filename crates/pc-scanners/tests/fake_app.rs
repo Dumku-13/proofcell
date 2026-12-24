@@ -359,3 +359,26 @@ async fn the_authorization_matrix_uses_the_value_that_got_through() {
     let roles = run.check("authz.role-bypass");
     assert_eq!(roles.outcome, CheckOutcome::Passed, "{:?}", run.checks);
 }
+
+#[tokio::test]
+async fn a_value_the_source_names_is_tried_first() {
+    // Only the values the handler compares with get through.
+    let app = |request: &HttpRequest| match request.path.contains("sort=newest")
+        && request.path.contains("page=1")
+    {
+        true => (200, json!({ "items": [] })),
+        false => (400, json!({ "message": "Refused" })),
+    };
+    let params = ["query:sort", "query:page"];
+    let mut endpoints = [endpoint("GET", "/list", "server.js", &[], &params)];
+    endpoints[0].params[0].examples = vec!["newest".into(), "oldest".into()];
+    // The made-up value of `page` is already the right one, and the source says so.
+    endpoints[0].params[1].examples = vec!["1".into()];
+    let run = run(app, &endpoints, json!({})).await;
+    let baseline = run.check("baseline");
+    assert_eq!(baseline.outcome, CheckOutcome::Passed, "{:?}", run.checks);
+    let note = baseline.note.as_deref().unwrap();
+    assert!(note.ends_with("with `sort` = `newest`"), "{note}");
+    // The made-up try, then the first set of examples.
+    assert_eq!(baseline.requests, 3, "one retry and the repeat: {note}");
+}

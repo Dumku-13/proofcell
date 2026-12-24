@@ -811,7 +811,7 @@ pub(crate) async fn establish(r: &mut Runner<'_>) -> Result<Baseline, Stop> {
     let mut others = 0;
     let may_try = !is_sign_in(endpoint) && !values::asks_for_a_secret(&inputs);
     if !ok && result.is_ok() && may_try {
-        'search: for other in values::variants(config, &sample, &inputs) {
+        'search: for other in values::variants(endpoint, config, &sample, &inputs) {
             for &who in &retry {
                 if others == MAX_OTHER_REQUESTS {
                     break 'search;

@@ -3,7 +3,7 @@
 //! a password.
 
 use super::request::{Input, guess};
-use pc_core::{ParamLocation, ProjectConfig, Sample};
+use pc_core::{Endpoint, ParamLocation, ProjectConfig, Sample};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 pub(crate) type Values = BTreeMap<String, Value>;
 
 const MAX_VARIANTS: usize = 8;
+const MAX_EXAMPLES: usize = 3;
 
 /// The words of a name: `returnTo`, `return_to` and `return-to` are `return` and `to`.
 fn words(name: &str) -> Vec<String> {
@@ -83,8 +84,29 @@ fn given_elsewhere(config: &ProjectConfig, name: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Values worth trying for one input, the likeliest first.
-fn others(config: &ProjectConfig, input: &Input) -> Vec<Value> {
+/// The values the source says this input takes, best first. A body field whose example reads
+/// as a number or a boolean gets it as one, and then as the text.
+fn named_by_the_source(endpoint: &Endpoint, input: &Input) -> Vec<Value> {
+    endpoint
+        .params
+        .iter()
+        .filter(|p| p.name == input.name && p.location == input.location)
+        .flat_map(|p| &p.examples)
+        .take(MAX_EXAMPLES)
+        .flat_map(|text| {
+            let typed = serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(|_| input.location == ParamLocation::Body)
+                .filter(|v| v.is_number() || v.is_boolean());
+            typed.into_iter().chain([json!(text)])
+        })
+        .collect()
+}
+
+/// Values worth trying for one input, the likeliest first. One that the source names is kept
+/// even where it is the made-up value, so that the first set of values does not replace it
+/// with a worse one.
+fn others(endpoint: &Endpoint, config: &ProjectConfig, input: &Input) -> Vec<Value> {
     let typed = input.location == ParamLocation::Body;
     let number = |n: u32| {
         if typed {
@@ -93,6 +115,7 @@ fn others(config: &ProjectConfig, input: &Input) -> Vec<Value> {
             json!(n.to_string())
         }
     };
+    let named = named_by_the_source(endpoint, input);
     let mut values = given_elsewhere(config, &input.name);
     let leads_somewhere = has_word(
         &input.name,
@@ -125,8 +148,9 @@ fn others(config: &ProjectConfig, input: &Input) -> Vec<Value> {
     }
     let made_up = json!(guess(&input.name));
     let mut distinct: Vec<Value> = Vec::new();
-    for value in values {
-        if value != made_up && !distinct.contains(&value) {
+    let derived = values.into_iter().filter(|value| *value != made_up);
+    for value in named.into_iter().chain(derived) {
+        if !distinct.contains(&value) {
             distinct.push(value);
         }
     }
@@ -135,7 +159,12 @@ fn others(config: &ProjectConfig, input: &Input) -> Vec<Value> {
 
 /// Sets of values to try in turn: first every made-up value changed at once, then one at a
 /// time, for where one of the made-up values was already right.
-pub(crate) fn variants(config: &ProjectConfig, sample: &Sample, inputs: &[Input]) -> Vec<Values> {
+pub(crate) fn variants(
+    endpoint: &Endpoint,
+    config: &ProjectConfig,
+    sample: &Sample,
+    inputs: &[Input],
+) -> Vec<Values> {
     let lists: Vec<(String, Vec<Value>)> = inputs
         .iter()
         .filter(|input| match input.location {
@@ -146,7 +175,7 @@ pub(crate) fn variants(config: &ProjectConfig, sample: &Sample, inputs: &[Input]
             ParamLocation::Header | ParamLocation::Cookie | ParamLocation::File => false,
         })
         .filter(|input| !is_credential(&input.name))
-        .map(|input| (input.key(), others(config, input)))
+        .map(|input| (input.key(), others(endpoint, config, input)))
         .collect();
     let rounds = lists.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
     let together = (0..rounds).map(|k| {
@@ -181,6 +210,54 @@ mod tests {
             name: name.into(),
             location,
         }
+    }
+
+    fn endpoint(params: &[(&str, ParamLocation, &[&str])]) -> Endpoint {
+        Endpoint {
+            id: "POST /x".into(),
+            method: "POST".into(),
+            path: "/x".into(),
+            file: "server.js".into(),
+            line: 1,
+            handler: None,
+            handler_file: None,
+            handler_line: None,
+            middlewares: vec![],
+            params: params
+                .iter()
+                .map(|(name, location, examples)| pc_core::Param {
+                    name: (*name).into(),
+                    location: *location,
+                    file: "server.js".into(),
+                    line: 1,
+                    examples: examples.iter().map(|e| (*e).to_owned()).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_body_field_gets_an_example_with_the_type_it_reads_as() {
+        let body = ParamLocation::Body;
+        let ep = endpoint(&[
+            ("qty", body, &["5"]),
+            ("gift", body, &["false"]),
+            ("kind", body, &["book"]),
+            ("page", ParamLocation::Query, &["2"]),
+        ]);
+        let inputs = [
+            input("qty", body),
+            input("gift", body),
+            input("kind", body),
+            input("page", ParamLocation::Query),
+        ];
+        let all = variants(&ep, &ProjectConfig::default(), &Sample::default(), &inputs);
+        assert_eq!(all[0]["body:qty"], json!(5));
+        assert_eq!(all[0]["body:gift"], json!(false));
+        assert_eq!(all[0]["body:kind"], json!("book"));
+        assert_eq!(all[0]["query:page"], json!("2"));
+        // The text follows, for code that compares with a string.
+        assert_eq!(all[1]["body:qty"], json!("5"));
     }
 
     #[test]
@@ -229,7 +306,7 @@ mod tests {
             params: [("id".into(), "7".into())].into(),
             ..Sample::default()
         };
-        let all = variants(&ProjectConfig::default(), &sample, &inputs);
+        let all = variants(&endpoint(&[]), &ProjectConfig::default(), &sample, &inputs);
         let keys: std::collections::BTreeSet<&str> = all
             .iter()
             .flat_map(|v| v.keys().map(String::as_str))
