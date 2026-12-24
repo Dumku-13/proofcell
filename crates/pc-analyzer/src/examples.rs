@@ -1,7 +1,7 @@
 //! Values the source says an input takes, for forming an ordinary request: from comparisons,
 //! lists, validators and the data an id is looked up in. Never a secret.
 
-use crate::guards::{Code, Steps};
+use crate::guards::{Code, Fate, Steps};
 use crate::interp::{Interp, MAX_NAME, Object, Value, field, is_function_kind, named, unwrap_expr};
 use crate::secrets::is_secret_name;
 use pc_core::ParamLocation;
@@ -38,6 +38,12 @@ pub(crate) enum Rank {
 /// What was found for the inputs of one endpoint.
 pub(crate) struct Examples {
     found: Vec<(ParamLocation, String, Rank, String)>,
+    /// Those on which something hangs that is noted for others to ask.
+    noted: Vec<(ParamLocation, String, Rank, String)>,
+    /// Whether a function of the endpoint answers 401 or 403, or was not read.
+    pub closed: bool,
+    /// What becomes of the outcome of all validators, once something asks for it.
+    pub validated: Option<Fate>,
     /// Inputs that go by the name of a secret somewhere.
     hidden: HashSet<(ParamLocation, String)>,
     pub steps: Steps,
@@ -48,13 +54,29 @@ impl Examples {
     pub fn new(left: usize) -> Self {
         Self {
             found: Vec::new(),
+            noted: Vec::new(),
+            closed: false,
+            validated: None,
             hidden: HashSet::new(),
             steps: Steps::new(STEPS.min(left)),
         }
     }
 
-    pub fn add(&mut self, location: ParamLocation, name: &str, rank: Rank, text: String) {
-        if self.found.len() < MAX_COLLECTED
+    /// `fate` is that of the condition which names the value.
+    pub fn add(
+        &mut self,
+        location: ParamLocation,
+        name: &str,
+        rank: Rank,
+        text: String,
+        fate: Fate,
+    ) {
+        let list = match fate {
+            Fate::Ended => &mut self.found,
+            Fate::Noted => &mut self.noted,
+            Fate::Lost | Fate::Opens => return,
+        };
+        if list.len() < MAX_COLLECTED
             && !matches!(location, ParamLocation::Cookie | ParamLocation::File)
             && !(location == ParamLocation::Header && is_set_by_the_sender(name))
             && !is_secret_name(name)
@@ -62,7 +84,16 @@ impl Examples {
             // A key may be made like an id.
             && (!is_uuid(&text) || matches!(rank, Rank::Stored | Rank::Kind))
         {
-            self.found.push((location, name.to_owned(), rank, text));
+            list.push((location, name.to_owned(), rank, text));
+        }
+    }
+
+    /// To be called when all functions of the endpoint were read: keeps what was noted for
+    /// others if none of them can have been asked to open anything.
+    pub fn all_read(&mut self) {
+        let noted = std::mem::take(&mut self.noted);
+        if !self.closed {
+            self.found.extend(noted);
         }
     }
 
@@ -555,6 +586,10 @@ impl<'a> Reader<'_, 'a> {
                 turned = true;
                 continue;
             }
+            // What changes the value first leaves the `not` to the next one that asks.
+            if turned && is_sanitizer(method) {
+                continue;
+            }
             if std::mem::take(&mut turned) {
                 continue;
             }
@@ -698,6 +733,25 @@ impl<'a> Reader<'_, 'a> {
         });
         Some(())
     }
+}
+
+/// Methods of a chain that change the value instead of asking something of it.
+fn is_sanitizer(method: &str) -> bool {
+    matches!(
+        method,
+        "trim"
+            | "ltrim"
+            | "rtrim"
+            | "escape"
+            | "unescape"
+            | "blacklist"
+            | "whitelist"
+            | "stripLow"
+            | "normalizeEmail"
+            | "customSanitizer"
+            | "default"
+            | "replace"
+    ) || method.starts_with("to")
 }
 
 #[derive(Clone, Copy)]

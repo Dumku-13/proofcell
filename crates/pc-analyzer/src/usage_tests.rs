@@ -549,6 +549,15 @@ fn functions_handed_to_a_validator_run_for_the_endpoint() {
         used(&server, &files)
     };
     let (a, b) = ("(v) => require('./a').a(v)", "(v) => require('./b').b(v)");
+    // The function comes from outside the registration.
+    let mounted = format!(
+        "const app = require('express')()
+         const {{ body }} = require('express-validator')
+         function mount(app, check) {{ app.get('/x', body('m').custom(check), (req, res) => res.end()) }}
+         mount(app, {a})
+         app.listen(3000)"
+    );
+    assert_eq!(used(&mounted, &files), ["a.js"]);
     assert_eq!(with(&format!("body('m').custom({a})")), ["a.js"]);
     assert_eq!(
         with(&format!("body('m').isEmail().custom({a}).bail()")),
@@ -561,6 +570,16 @@ fn functions_handed_to_a_validator_run_for_the_endpoint() {
 #[test]
 fn a_number_or_pattern_that_is_returned_first_hides_no_middleware() {
     for early in ["0", "/x/", "-1"] {
+        let reads = format!(
+            "const app = require('express')()
+             const make = on => {{ if (!on) return {early}; return (req, res, next) => {{ req.query.q; next() }} }}
+             app.get('/x', make(true), (req, res) => res.end())
+             app.listen(3000)"
+        );
+        let dir = project(&[("package.json", "{}"), ("server.js", &reads)]);
+        let endpoints = list_endpoints(dir.path()).unwrap();
+        let names: Vec<&str> = endpoints[0].params.iter().map(|p| &*p.name).collect();
+        assert_eq!(names, ["q"], "{early}");
         let server = format!(
             "const app = require('express')()
              const make = (on) => {{ if (!on) {{ return {early} }} return (req, res, next) => require('./a').a() }}

@@ -329,6 +329,7 @@ impl<'a> Walk<'_, 'a> {
         }
         let items: Vec<&Item<'a>> = std::iter::once(handler).chain(middlewares).collect();
         params::validators(self.interp, &items, &mut examples);
+        examples.all_read();
         params::uploads(method, &items, form, self.interp.files, &mut read);
 
         let mut all: Vec<Param> = path_params(path)

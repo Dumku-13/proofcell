@@ -1,7 +1,7 @@
 //! Which request inputs a handler reads.
 
 use crate::examples::{Examples, Rank, Reader, beside, is_id};
-use crate::guards::Code;
+use crate::guards::{Code, Fate};
 use crate::interp::{
     ANY_FILE, FORM, Func, Interp, Item, MAX_NAME, MULTER, NAMES, NO_FILE, Value, field,
     is_function_kind, named, param_patterns, unwrap_expr,
@@ -175,8 +175,15 @@ pub(crate) fn collect<'a>(
     scan.body();
 }
 
-/// Adds the values that validators in the chain (`body('role').isIn([..])`) name.
+/// Adds the values that validators in the chain (`body('role').isIn([..])`) name, unless their
+/// outcome may decide over a 401 or a 403. The functions of the chain were read before.
 pub(crate) fn validators<'a>(interp: &Interp<'a>, items: &[&Item<'a>], examples: &mut Examples) {
+    let fate = match examples.validated {
+        Some(fate) => fate,
+        // It is not seen who asks for it.
+        None if examples.closed => return,
+        None => Fate::Ended,
+    };
     let (locals, code) = (HashMap::new(), Code::default());
     let mut found = Vec::new();
     for item in items {
@@ -195,7 +202,7 @@ pub(crate) fn validators<'a>(interp: &Interp<'a>, items: &[&Item<'a>], examples:
         }
     }
     for (location, name, rank, text) in found {
-        examples.add(location, &name, rank, text);
+        examples.add(location, &name, rank, text, fate);
     }
 }
 
@@ -285,11 +292,13 @@ impl<'a> Scan<'_, 'a, '_> {
             return;
         };
         if *self.budget == 0 {
+            self.examples.closed = true;
             return;
         }
         let files = self.interp.files;
         let source = &files[self.func.file].source;
         let nodes = self.code.read(self.func.node, body, source);
+        self.examples.closed |= self.code.is_closed_to_some();
         *self.budget = self.budget.saturating_sub(nodes.len());
         for node in nodes {
             match node.kind() {
@@ -320,10 +329,31 @@ impl<'a> Scan<'_, 'a, '_> {
                     self.single_file(node);
                     self.access(node);
                 }
-                "call_expression" => self.call(node),
+                "call_expression" => {
+                    self.validation(node);
+                    self.call(node);
+                }
                 _ => {}
             }
             self.example(node);
+        }
+    }
+
+    /// Notes what becomes of `validationResult(req)`.
+    fn validation(&mut self, node: Node<'a>) {
+        let callee = field(node, "function").map_or("", |f| self.text(f));
+        if callee.rsplit('.').next() == Some("validationResult") {
+            let fate = self.fate(node);
+            let known = &mut self.examples.validated;
+            *known = Some(known.map_or(fate, |known| known.max(fate)));
+        }
+    }
+
+    fn fate(&self, node: Node<'a>) -> Fate {
+        if self.code.is_readable() {
+            self.reader().fate(node)
+        } else {
+            Fate::Opens
         }
     }
 
@@ -407,11 +437,13 @@ impl<'a> Scan<'_, 'a, '_> {
         let telling = found
             .iter()
             .any(|(_, rank, text)| *rank < Rank::Default || (*rank == Rank::Kind && text != "1"));
-        if telling && self.reader().guards(node) {
-            return;
-        }
+        let fate = if telling {
+            self.fate(node)
+        } else {
+            Fate::Ended
+        };
         for ((location, name), rank, text) in found {
-            self.examples.add(location, &name, rank, text);
+            self.examples.add(location, &name, rank, text, fate);
         }
     }
 
@@ -756,14 +788,15 @@ impl<'a> Scan<'_, 'a, '_> {
             return;
         }
         let patterns = param_patterns(target.node);
-        let guarded = !self.code.is_readable() || self.reader().guards(node);
+        let fate = self.fate(node);
+        let decided = self.reader().decided(node);
         let mut scan = Scan {
             interp: self.interp,
             func: target,
             aliases: HashMap::new(),
             values: HashMap::new(),
             locals: HashMap::new(),
-            code: Code::guarded(guarded),
+            code: Code::called(fate, decided),
             out: self.out,
             form: self.form,
             examples: self.examples,

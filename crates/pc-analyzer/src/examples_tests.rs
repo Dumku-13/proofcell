@@ -471,10 +471,29 @@ fn what_opens_a_closed_door_is_not_an_example() {
         "if (!known(req.query.v)) return res.status(401).end();",
         "if (!asks(req)) return res.status(401).end();",
     ];
-    let helpers =
-        "const known = (x) => x === 'k-1'; function asks(req) { return req.query.v === 'k-1'; }";
-    for code in cases {
+    // Where the outcome goes is not followed, and the handler answers 401 or 403.
+    let lost = [
+        "req.isAdmin = req.query.v === 'k-1'; if (!req.isAdmin) return res.status(403).end();",
+        "if (req.query.v === 'k-1') { req.isAdmin = true; } if (!req.isAdmin) return res.status(403).end();",
+        "const r = z.object({ v: z.enum(['k-1']) }).safeParse(req.query); use(req.query.v); if (!r.success) return res.status(401).end();",
+        "const r = Joi.object({ v: Joi.string().valid('k-1') }).validate(req.query); use(req.query.v); if (r.error) return res.status(401).end();",
+        "try { const q = z.object({ v: z.enum(['k-1']) }).parse(req.query); use(req.query.v); } catch (e) { return res.status(401).end(); }",
+        "try { if (req.query.v !== 'k-1') throw new Error('no'); } catch (e) { return res.status(401).end(); }",
+        "const no = () => res.status(401).end(); if (req.query.v === 'k-1') go(); else no();",
+        "const s = {}; mark(s, req.query.v === 'k-1'); if (!s.ok) return res.status(401).end();",
+        "const s = {}; if (req.query.v === 'k-1') mark(s); if (!s.ok) return res.status(401).end();",
+        "const all = [{ id: 'k-1' }]; const who = all.find((x) => x.id === req.query.v); if (who?.id) return next(); res.status(401).end();",
+        "const ok = req.query.v === 'k-1'; if (strict && !ok) return res.status(400).end(); req.ok = ok; if (!req.ok) return res.status(401).end();",
+    ];
+    let helpers = "const { z } = require('zod'); const Joi = require('joi');\n\
+         const known = (x) => x === 'k-1'; function asks(req) { return req.query.v === 'k-1'; }";
+    for code in cases.into_iter().chain(lost) {
         assert_eq!(told(helpers, code, "v"), Vec::<String>::new(), "{code}");
+    }
+    // It is the closed door that hides them.
+    for code in lost {
+        let code = code.replace("401", "400").replace("403", "400");
+        assert_eq!(told(helpers, &code, "v"), ["k-1"], "{code}");
     }
     // A door elsewhere in the handler says nothing of this input.
     let elsewhere = [
@@ -490,9 +509,101 @@ fn what_opens_a_closed_door_is_not_an_example() {
             "const all = [{ id: 'a' }]; const x = all.find((o) => o.id === req.query.v); if (!x) return res.status(404).end(); if (x.owner !== me) return res.status(403).end();",
             "a",
         ),
+        (
+            "const all = [{ id: 'a' }]; const x = all.find((o) => o.id === req.query.v); if (!x) return res.status(404).end(); if (!may(req.user, x)) return res.status(403).end(); x.seen = true; res.json(x);",
+            "a",
+        ),
+        (
+            "if (!req.user) return res.status(401).end(); const all = [{ id: 'a' }]; res.json(all.find((o) => o.id === req.query.v));",
+            "a",
+        ),
+        (
+            "const r = z.object({ v: z.enum(['a', 'b']) }).safeParse(req.query); use(req.query.v); if (!r.success) return res.status(400).json(r.error); if (!may(req.user, r.data)) return res.status(403).end();",
+            "a,b",
+        ),
+        (
+            "if (!req.user) return res.status(401).end(); if (req.query.v !== 'a') return next(new Error('x'));",
+            "a",
+        ),
+        (
+            "const ok = req.query.v === 'a'; if (!ok) return res.status(400).end(); use(ok); if (!req.user) return res.status(401).end();",
+            "a",
+        ),
     ];
     for (code, expected) in elsewhere {
-        assert_eq!(told("", code, "v").join(","), expected, "{code}");
+        let zod = "const { z } = require('zod');";
+        assert_eq!(told(zod, code, "v").join(","), expected, "{code}");
+    }
+}
+
+/// What the chain `written` in front of or as the handler of `POST /x` tells of `name`.
+fn chain(written: &str, name: &str) -> Vec<String> {
+    let text = format!(
+        "const app = require('express')();\n\
+         const {{ body, header, validationResult }} = require('express-validator');\n\
+         app.post('/x', {written});\napp.listen(3000);"
+    );
+    let dir = project(&[("package.json", "{}"), ("server.js", &text)]);
+    of(&crate::list_endpoints(dir.path()).unwrap(), name)
+}
+
+#[test]
+fn a_validator_that_opens_a_closed_door_tells_nothing() {
+    let read = "res.json(req.get('x-v'))";
+    let validator = "header('x-v').equals('k-1')";
+    let closed = [
+        format!(
+            "{validator}, (req, res) => {{ if (!validationResult(req).isEmpty()) return res.status(401).end(); {read}; }}"
+        ),
+        format!(
+            "{validator}, (req, res) => {{ const errors = validationResult(req); if (!errors.isEmpty()) {{ return res.status(403).end(); }} {read}; }}"
+        ),
+        format!(
+            "{validator}, (req, res, next) => {{ if (!validationResult(req).isEmpty()) return res.sendStatus(401); next(); }}, (req, res) => {read}"
+        ),
+        format!(
+            "{validator}, (req, res) => {{ try {{ validationResult(req).throw(); }} catch (e) {{ return res.status(401).end(); }} {read}; }}"
+        ),
+        format!(
+            "{validator}, (req, res, next) => {{ req.errors = validationResult(req); next(); }}, (req, res) => {{ if (!req.errors.isEmpty()) return res.status(401).end(); {read}; }}"
+        ),
+        // Not to be seen what asks for the outcome.
+        format!(
+            "{validator}, (req, res) => {{ if (bad(req)) return res.status(401).end(); {read}; }}"
+        ),
+    ];
+    for written in closed {
+        assert_eq!(chain(&written, "x-v"), Vec::<String>::new(), "{written}");
+        let open = written.replace("401", "400").replace("403", "400");
+        assert_eq!(chain(&open, "x-v"), ["k-1"], "{open}");
+    }
+    let open = [
+        format!("{validator}, (req, res) => {read}"),
+        format!(
+            "{validator}, (req, res) => {{ const errors = validationResult(req); if (!errors.isEmpty()) return res.status(400).json({{ errors: errors.array() }}); if (!req.user) return res.status(403).end(); {read}; }}"
+        ),
+        format!(
+            "(req, res, next) => {{ if (!req.user) return res.status(401).end(); next(); }}, {validator}, (req, res) => {{ if (!validationResult(req).isEmpty()) return res.status(422).end(); {read}; }}"
+        ),
+    ];
+    for written in open {
+        assert_eq!(chain(&written, "x-v"), ["k-1"], "{written}");
+    }
+}
+
+#[test]
+fn what_is_noted_on_the_request_may_open_a_door_further_on() {
+    let closed = "(req, res) => { if (!req.isAdmin) return res.status(403).end(); res.json(1); }";
+    let open = "(req, res) => res.json(req.isAdmin)";
+    let notes = [
+        "(req, res, next) => { req.isAdmin = req.body.v === 'k-1'; next(); }",
+        "(req, res, next) => { if (req.body.v === 'k-1') req.isAdmin = true; next(); }",
+        "(req, res, next) => { const user = { admin: req.body.v === 'k-1' }; req.user = user; next(); }",
+    ];
+    for note in notes {
+        let written = format!("{note}, {closed}");
+        assert_eq!(chain(&written, "v"), Vec::<String>::new(), "{written}");
+        assert_eq!(chain(&format!("{note}, {open}"), "v"), ["k-1"], "{note}");
     }
 }
 
@@ -549,6 +660,27 @@ fn refused_values_are_not_examples_and_accepted_ones_are() {
             "switch (req.body.v) { case 'read': case 'list': read(); break; case 'delete': case 'drop': return res.status(403).end(); }",
             "read,list",
         ),
+        (
+            "return req.body.v === 'root' ? res.status(400).end() : res.send();",
+            "",
+        ),
+        (
+            "return req.body.v === 'a' ? res.send() : res.status(400).end();",
+            "a",
+        ),
+        ("if (isBad(req.body.v)) return res.status(400).end();", ""),
+        (
+            "const no = isBad(req.body.v); if (no) return res.status(400).end();",
+            "",
+        ),
+        (
+            "if (isOther(req.body.v)) return res.status(400).end();",
+            "a",
+        ),
+        (
+            "if (!isBad(req.body.v)) return res.status(400).end();",
+            "root",
+        ),
         // Refused for another reason than this value.
         (
             "if (req.body.v === 'card') { if (!req.body.number) return res.status(400).end(); pay(); }",
@@ -559,8 +691,10 @@ fn refused_values_are_not_examples_and_accepted_ones_are() {
             "card",
         ),
     ];
+    let helpers = "const isBad = (v) => ['root'].includes(v);\n\
+         function isOther(v) { return !['a'].includes(v); }";
     for (code, expected) in cases {
-        assert_eq!(told("", code, "v").join(","), expected, "{code}");
+        assert_eq!(told(helpers, code, "v").join(","), expected, "{code}");
     }
 
     let validator = "const { body } = require('express-validator');";
@@ -573,5 +707,6 @@ fn refused_values_are_not_examples_and_accepted_ones_are() {
         of(&crate::list_endpoints(dir.path()).unwrap(), "role")
     };
     assert!(app("body('role').not().isIn(['root'])").is_empty());
+    assert!(app("body('role').not().trim().toLowerCase().isIn(['root'])").is_empty());
     assert_eq!(app("body('role').not().isEmpty().isIn(['user'])"), ["user"]);
 }

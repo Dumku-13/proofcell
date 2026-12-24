@@ -47,14 +47,17 @@ pub(crate) struct Code<'a> {
     /// Where something is answered with 401 or 403, or in words like it.
     denials: Vec<usize>,
     too_large: bool,
-    /// The outcome of the whole function opens something closed where it is called.
-    pub guarded: bool,
+    /// What becomes of the outcome of the whole function where it is called.
+    outcome: Fate,
+    /// What that outcome is to be there, and whether the other is refused, if it is seen.
+    decided: Option<(bool, bool)>,
 }
 
 impl<'a> Code<'a> {
-    pub fn guarded(guarded: bool) -> Self {
+    pub fn called(outcome: Fate, decided: Option<(bool, bool)>) -> Self {
         Self {
-            guarded,
+            outcome,
+            decided,
             ..Self::default()
         }
     }
@@ -91,7 +94,12 @@ impl<'a> Code<'a> {
     }
 
     pub fn is_readable(&self) -> bool {
-        !self.too_large && !self.guarded
+        !self.too_large && self.outcome != Fate::Opens
+    }
+
+    /// Whether a 401 or a 403 is answered anywhere. One too large to be read may do so.
+    pub fn is_closed_to_some(&self) -> bool {
+        self.too_large || !self.denials.is_empty()
     }
 
     pub fn parent(&self, node: Node<'a>) -> Option<Node<'a>> {
@@ -120,158 +128,367 @@ fn denials(text: &str) -> impl Iterator<Item = usize> {
     DENIAL.find_iter(text).map(|m| m.start())
 }
 
+/// What becomes of the outcome of a condition. The worst comes last.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Fate {
+    /// It was followed to its end, which is not a 401 or a 403.
+    #[default]
+    Ended,
+    /// It goes where it is not followed.
+    Lost,
+    /// It is noted on something that others may ask: `req.isAdmin = ..`
+    Noted,
+    /// It decides over a 401 or a 403.
+    Opens,
+}
+
+/// A fate, and the part of the source in which the outcome is no longer in question: after
+/// `if (!ok) return ..;` it is the same for all that get there.
+type Followed = (Fate, Range<usize>);
+
+const fn no_longer(fate: Fate) -> Followed {
+    (fate, 0..0)
+}
+
+/// What a name stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Outcome,
+    /// What was looked up: that it is there is the outcome, its fields are its own matter.
+    Record,
+    /// A function that returns the outcome, for each call another.
+    Function,
+}
+
 impl<'a> Reader<'_, 'a> {
-    /// Whether the outcome of `node` decides over a 401 or a 403. When in doubt it does.
-    pub fn guards(&self, node: Node<'a>) -> bool {
-        self.guards_within(node, false, DEPTH)
+    /// What hangs on the outcome of `node`: never `Lost`. If it cannot be followed to its end
+    /// in a function that answers 401 or 403 anywhere, it opens that.
+    pub fn fate(&self, node: Node<'a>) -> Fate {
+        let code = self.code;
+        let fate = if node.kind() == "switch_statement" {
+            self.fate_of_cases(node)
+        } else {
+            let (fate, _) = self.follow(node, Kept::Outcome, DEPTH);
+            // Others than these throw instead of returning an outcome.
+            let throws = matches!(
+                self.method(node),
+                "parse" | "parseAsync" | "validateAsync" | "validateSync"
+            );
+            if throws { fate.max(Fate::Lost) } else { fate }
+        };
+        match fate {
+            Fate::Lost if code.denials.is_empty() => Fate::Ended,
+            Fate::Lost => Fate::Opens,
+            fate => fate,
+        }
     }
 
-    /// `kept`: the outcome is a field of the value that is being followed.
-    fn guards_within(&self, node: Node<'a>, mut kept: bool, depth: u32) -> bool {
+    /// The cases of a `switch` were looked at by `accepted_cases`: what they do is seen, not
+    /// what it leads to.
+    fn fate_of_cases(&self, statement: Node<'a>) -> Fate {
+        static NOTES: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"[\w\])]\.\w+\s*=[^=>]").expect("a valid pattern"));
+        let text = self.text(statement);
+        if !self.steps.spend(text.len() / 64 + 1) {
+            Fate::Opens
+        } else if NOTES.is_match(text) {
+            Fate::Noted
+        } else if self.code.denies(0..statement.start_byte())
+            || self.code.denies(self.code.rest(statement.end_byte()))
+        {
+            Fate::Lost
+        } else {
+            Fate::Ended
+        }
+    }
+
+    /// The name of the method that `node` calls.
+    fn method(&self, node: Node<'a>) -> &'a str {
+        let callee = (node.kind() == "call_expression")
+            .then(|| field(node, "function"))
+            .flatten();
+        let property = callee.and_then(|callee| field(callee, "property"));
+        property.map_or("", |p| self.text(p))
+    }
+
+    fn is_lookup(&self, node: Node<'a>) -> bool {
+        node.kind() == "subscript_expression"
+            || matches!(self.method(node), "find" | "filter" | "get")
+    }
+
+    fn follow(&self, node: Node<'a>, kept: Kept, depth: u32) -> Followed {
         let Some(depth) = depth.checked_sub(1) else {
-            return true;
+            return no_longer(Fate::Opens);
         };
         let code = self.code;
         let is = |parent: Node<'a>, name: &str, node: Node<'a>| field(parent, name) == Some(node);
+        let mut record = kept == Kept::Record || self.is_lookup(node);
+        // Whether a condition made of it holds for one outcome only.
+        let mut direct = true;
         let mut node = node;
         while let Some(parent) = code.parent(node) {
             if !self.steps.spend(1) {
-                return true;
+                return no_longer(Fate::Opens);
             }
             if is_function_kind(parent.kind()) {
                 if Some(parent) == code.function {
-                    return code.guarded;
+                    return no_longer(code.outcome);
                 }
                 // `const ok = () => ..` and `function ok() { return .. }`
                 if let Some(name) = field(parent, "name") {
-                    return self.name_guards(name, kept, depth);
+                    return self.follow_names(&[name], Kept::Function, depth);
                 }
+                (record, direct) = (false, false);
                 node = parent;
                 continue;
             }
             match parent.kind() {
-                "if_statement" => {
-                    return is(parent, "condition", node) && self.branches_guard(parent, depth);
+                "parenthesized_expression"
+                | "await_expression"
+                | "non_null_expression"
+                | "as_expression" => {}
+                "if_statement" if is(parent, "condition", node) => {
+                    return self.follow_branches(parent, direct, depth);
                 }
-                "ternary_expression" if is(parent, "condition", node) => {
-                    if code.denies(node.end_byte()..parent.end_byte()) {
-                        return true;
+                "ternary_expression" => {
+                    if is(parent, "condition", node) {
+                        if code.denies(node.end_byte()..parent.end_byte()) {
+                            return no_longer(Fate::Opens);
+                        }
+                        record = false;
                     }
+                    direct = false;
                 }
-                "binary_expression" if is(parent, "left", node) => {
+                "binary_expression" => {
                     let op = field(parent, "operator").map_or("", |op| op.kind());
-                    if matches!(op, "&&" | "||" | "??")
+                    let left = is(parent, "left", node);
+                    if left
+                        && matches!(op, "&&" | "||" | "??")
                         && code.denies(node.end_byte()..parent.end_byte())
                     {
-                        return true;
+                        return no_longer(Fate::Opens);
                     }
+                    let other = field(parent, if left { "right" } else { "left" });
+                    let is_fixed = other.is_some_and(|other| {
+                        matches!(self.text(other), "undefined" | "null" | "true" | "false")
+                    });
+                    direct &= op == "||" || (is_fixed && matches!(op.len(), 2 | 3) && op != "&&");
+                    record &= matches!(op, "||" | "??");
                 }
-                "switch_statement" => return code.denies(code.rest(parent.start_byte())),
+                "unary_expression" => {
+                    direct &= self.text(parent).starts_with('!');
+                    record = false;
+                }
+                "member_expression" => {
+                    let member = field(parent, "property").map_or("", |p| self.text(p));
+                    direct &= !record || matches!(member, "length" | "size");
+                    record = false;
+                }
+                "call_expression" if is(parent, "arguments", node) => {
+                    // It is told to who asked.
+                    if matches!(
+                        self.method(parent),
+                        "json" | "jsonp" | "send" | "end" | "render"
+                    ) {
+                        return no_longer(Fate::Ended);
+                    }
+                    (record, direct) = (self.is_lookup(parent), false);
+                }
+                "call_expression" => record = false,
+                "subscript_expression" => {
+                    (record, direct) = (is(parent, "index", node), false);
+                }
+                "switch_statement" => {
+                    let opens = code.denies(code.rest(parent.start_byte()));
+                    return no_longer(if opens { Fate::Opens } else { Fate::Lost });
+                }
                 "variable_declarator" => {
                     let Some(name) = field(parent, "name") else {
-                        return false;
+                        return no_longer(Fate::Lost);
                     };
                     if name.kind() == "identifier" {
-                        return self.name_guards(name, kept, depth);
+                        let value = field(parent, "value").map(|v| unwrap_expr(v).kind());
+                        let kept = match value {
+                            Some(kind) if is_function_kind(kind) => Kept::Function,
+                            _ if record => Kept::Record,
+                            _ => Kept::Outcome,
+                        };
+                        return self.follow_names(&[name], kept, depth);
                     }
                     let parts = named(name).into_iter().take(20);
-                    let mut names = parts.filter_map(|part| match part.kind() {
-                        "pair_pattern" => field(part, "value"),
-                        "object_assignment_pattern" => field(part, "left"),
-                        _ => Some(part),
-                    });
-                    return names.any(|name| self.name_guards(name, true, depth));
+                    let names: Vec<_> = parts
+                        .filter_map(|part| match part.kind() {
+                            "pair_pattern" => field(part, "value"),
+                            "object_assignment_pattern" => field(part, "left"),
+                            _ => Some(part),
+                        })
+                        .collect();
+                    return self.follow_names(&names, Kept::Outcome, depth);
                 }
                 "assignment_expression" if is(parent, "right", node) => {
-                    if let Some(name) = field(parent, "left").filter(|l| l.kind() == "identifier")
-                        && self.name_guards(name, kept, depth)
-                    {
-                        return true;
+                    let Some(name) = field(parent, "left").filter(|l| l.kind() == "identifier")
+                    else {
+                        return no_longer(Fate::Noted);
+                    };
+                    let kept = if record { Kept::Record } else { Kept::Outcome };
+                    let followed = self.follow_names(&[name], kept, depth);
+                    let whole = code.parent(parent).map(|p| p.kind());
+                    if followed.0 != Fate::Ended || whole == Some("expression_statement") {
+                        return followed;
                     }
+                    direct = false;
                 }
                 "return_statement" => {
                     let mut function = parent;
                     while !is_function_kind(function.kind()) {
                         match code.parent(function) {
                             Some(parent) if self.steps.spend(1) => function = parent,
-                            _ => return true,
+                            _ => return no_longer(Fate::Opens),
                         }
                     }
                     if Some(function) == code.function {
-                        return code.guarded;
+                        return no_longer(code.outcome);
                     }
                     if let Some(name) = field(function, "name") {
-                        return self.name_guards(name, kept, depth);
+                        return self.follow_names(&[name], Kept::Function, depth);
                     }
+                    (record, direct) = (false, false);
                     node = function;
                     continue;
                 }
-                "object" | "array" => kept = true,
-                "expression_statement" | "statement_block" => return false,
-                _ => {}
+                "arguments" | "pair" => direct = false,
+                "if_statement" | "expression_statement" | "statement_block" => {
+                    return no_longer(Fate::Lost);
+                }
+                _ => (record, direct) = (false, false),
             }
             node = parent;
         }
-        false
+        no_longer(Fate::Lost)
     }
 
-    /// Whether something closed hangs on what is kept under a name.
-    fn name_guards(&self, name: Node<'a>, kept: bool, depth: u32) -> bool {
-        let uses = self.code.uses.get(self.text(name));
-        uses.into_iter().flatten().any(|used| {
+    /// What becomes of an outcome that is kept under these names, which are declared or set
+    /// together: `const { error, value } = ..`
+    fn follow_names(&self, names: &[Node<'a>], kept: Kept, depth: u32) -> Followed {
+        let lists = names
+            .iter()
+            .filter_map(|n| self.code.uses.get(self.text(*n)));
+        let mut uses: Vec<Node<'a>> = lists.flatten().copied().collect();
+        if !self.steps.spend(uses.len() / 16 + 1) {
+            return no_longer(Fate::Opens);
+        }
+        uses.sort_by_key(Node::start_byte);
+        let from = names.first().map_or(0, Node::start_byte);
+        let mut worst = Fate::Ended;
+        // Where it is no longer in question, and where that is certain.
+        let (mut settled, mut certain) = (0..0, 0..0);
+        let (mut followed, mut asked) = (false, false);
+        for used in uses {
             if !self.steps.spend(1) {
-                return true;
+                return no_longer(Fate::Opens);
             }
-            let Some(parent) = self.code.parent(*used) else {
-                return false;
+            let Some(parent) = self.code.parent(used) else {
+                continue;
             };
-            // Where it gets its value, and what is asked of a record that was found.
-            let other = match parent.kind() {
-                "variable_declarator" => field(parent, "name") == Some(*used),
-                "assignment_expression" => field(parent, "left") == Some(*used),
-                "member_expression" => {
-                    let member = field(parent, "property").map_or("", |p| self.text(p));
-                    !kept && !matches!(member, "length" | "size")
+            let at = used.start_byte();
+            let is_declared = match parent.kind() {
+                "variable_declarator" => field(parent, "name") == Some(used),
+                "assignment_expression" => field(parent, "left") == Some(used),
+                "pair_pattern" | "array_pattern" | "formal_parameters" => true,
+                kind => is_function_kind(kind) && field(parent, "body") != Some(used),
+            };
+            if is_declared || certain.contains(&at) {
+                continue;
+            }
+            let member = (parent.kind() == "member_expression")
+                .then(|| field(parent, "property").map_or("", |p| self.text(p)));
+            if let Some(member) = member
+                && kept == Kept::Record
+                && !matches!(member, "length" | "size")
+                && field(parent, "optional_chain").is_none()
+            {
+                asked = true;
+                continue;
+            }
+            match self.follow(used, kept, depth) {
+                (Fate::Opens, _) => return no_longer(Fate::Opens),
+                (Fate::Ended, within) => {
+                    followed = true;
+                    if !within.is_empty() && kept != Kept::Function && at > from {
+                        // That an object is there says nothing of what it holds.
+                        if kept == Kept::Record || member.is_some() || names.len() > 1 {
+                            certain = within.clone();
+                        }
+                        settled = within;
+                    }
                 }
-                kind => is_function_kind(kind),
-            };
-            !other && self.guards_within(*used, false, depth)
-        })
+                _ if settled.contains(&at) => {}
+                (fate, _) => worst = worst.max(fate),
+            }
+        }
+        if asked && !followed {
+            worst = worst.max(Fate::Lost);
+        }
+        no_longer(worst)
     }
 
-    fn branches_guard(&self, statement: Node<'a>, depth: u32) -> bool {
+    /// `direct`: the condition holds for one outcome only.
+    fn follow_branches(&self, statement: Node<'a>, direct: bool, depth: u32) -> Followed {
         let Some(then) = field(statement, "consequence") else {
-            return false;
+            return no_longer(Fate::Lost);
         };
         let end = statement.end_byte();
         if self.code.denies(then.start_byte()..end) {
-            return true;
+            return no_longer(Fate::Opens);
         }
-        if self.refuses(then) {
-            return false;
-        }
-        static LEAVES: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\breturn\b|\bnext\(").expect("a valid pattern"));
-        let text = self.text(then);
-        if !self.steps.spend(text.len() / 64 + 1) {
-            return true;
-        }
-        if LEAVES.is_match(text) && self.code.denies(self.code.rest(end)) {
-            return true;
-        }
-        // `if (..) ok = true;`
         let statements = match then.kind() {
             "statement_block" => self.children(then),
             _ => vec![then],
         };
-        statements.into_iter().any(|s| {
-            let set = named(s).first().copied();
-            let name = set
+        if self.refuses_within(then, false, DEPTH) {
+            let last = statements.iter().rfind(|s| s.kind() != "comment");
+            let leaves = last.is_some_and(|s| s.kind() == "return_statement");
+            let block = self.code.parent(statement).filter(|_| direct && leaves);
+            return (Fate::Ended, end..block.map_or(end, |b| b.end_byte()));
+        }
+        let other = field(statement, "alternative");
+        if other.is_some_and(|other| self.refuses_within(other, false, DEPTH)) {
+            return no_longer(Fate::Ended);
+        }
+        // What is thrown may be caught, and answered there.
+        if self.refuses(then) {
+            return no_longer(Fate::Lost);
+        }
+        static LEAVES: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\breturn\b|\bnext\(").expect("a valid pattern"));
+        let text = self.text(then);
+        if !self.steps.spend(text.len() / 64 + 1)
+            || (LEAVES.is_match(text) && self.code.denies(self.code.rest(end)))
+        {
+            return no_longer(Fate::Opens);
+        }
+        // `if (..) ok = true;`
+        let mut worst = if other.is_some() {
+            Fate::Lost
+        } else {
+            Fate::Ended
+        };
+        for statement in statements {
+            let set = named(statement)
+                .first()
+                .copied()
                 .filter(|a| a.kind() == "assignment_expression")
-                .and_then(|a| field(a, "left"))
-                .filter(|l| l.kind() == "identifier");
-            name.is_some_and(|name| self.name_guards(name, false, depth))
-        })
+                .and_then(|a| field(a, "left"));
+            worst = worst.max(match set {
+                Some(name) if name.kind() == "identifier" => {
+                    self.follow_names(&[name], Kept::Outcome, depth).0
+                }
+                Some(_) => Fate::Noted,
+                None if statement.kind() == "comment" => Fate::Ended,
+                None => Fate::Lost,
+            });
+        }
+        no_longer(worst)
     }
 
     /// Whether `node`, a part of a condition, is to hold for a request to be served, and
@@ -281,6 +498,11 @@ impl<'a> Reader<'_, 'a> {
             Ok(decided) => decided,
             Err(holds) => holds.then_some((true, false)),
         }
+    }
+
+    /// The same, but only if the source does say what the outcome is to be.
+    pub fn decided(&self, node: Node<'a>) -> Option<(bool, bool)> {
+        self.decision(node, true, DEPTH).ok().flatten()
     }
 
     /// What an `if` makes of `node`, or else whether `node` is taken as it is or turned.
@@ -320,6 +542,23 @@ impl<'a> Reader<'_, 'a> {
                             .then_some((true, false))
                     });
                 }
+                "ternary_expression" if field(parent, "condition") == Some(node) => {
+                    let refuses = |side| field(parent, side).is_some_and(|b| self.refuses(b));
+                    if refuses("consequence") {
+                        return Ok(Some((!holds, true)));
+                    } else if refuses("alternative") {
+                        return Ok(Some((holds, true)));
+                    }
+                    break;
+                }
+                // What a helper returns is decided over where it is called.
+                "return_statement" => {}
+                "statement_block" if self.code.parent(parent) != self.code.function => break,
+                "statement_block" => {}
+                kind if is_function_kind(kind) && Some(parent) == self.code.function => {
+                    let (wanted, sure) = self.code.decided.ok_or(holds)?;
+                    return Ok(Some((wanted == holds, sure)));
+                }
                 // `const ok = ..; if (!ok) return ..`
                 "variable_declarator" => {
                     let name = field(parent, "name").filter(|n| n.kind() == "identifier");
@@ -342,10 +581,11 @@ impl<'a> Reader<'_, 'a> {
     /// Whether code always ends in an answer that is an error, as far as its own statements
     /// say: `if (!number) return 400; pay();` does not.
     pub fn refuses(&self, node: Node<'a>) -> bool {
-        self.refuses_within(node, DEPTH)
+        self.refuses_within(node, true, DEPTH)
     }
 
-    fn refuses_within(&self, node: Node<'a>, depth: u32) -> bool {
+    /// `thrown`: whether throwing an error counts, which may be answered elsewhere.
+    fn refuses_within(&self, node: Node<'a>, thrown: bool, depth: u32) -> bool {
         let Some(depth) = depth.checked_sub(1) else {
             return false;
         };
@@ -355,20 +595,22 @@ impl<'a> Reader<'_, 'a> {
         match node.kind() {
             "statement_block" | "else_clause" => {
                 let mut statements = self.children(node).into_iter();
-                statements.any(|s| self.refuses_within(s, depth))
+                statements.any(|s| self.refuses_within(s, thrown, depth))
             }
-            "if_statement" => ["consequence", "alternative"]
-                .iter()
-                .all(|side| field(node, side).is_some_and(|b| self.refuses_within(b, depth))),
-            "try_statement" => field(node, "body").is_some_and(|b| self.refuses_within(b, depth)),
-            "return_statement" | "throw_statement" | "expression_statement" => {
+            "if_statement" => ["consequence", "alternative"].iter().all(|side| {
+                field(node, side).is_some_and(|b| self.refuses_within(b, thrown, depth))
+            }),
+            "try_statement" => {
+                field(node, "body").is_some_and(|b| self.refuses_within(b, thrown, depth))
+            }
+            "return_statement" | "throw_statement" | "expression_statement" | "call_expression" => {
                 let text = self.text(node);
                 // What a callback does is not what this statement does.
                 let ends = ["=>", "function"].iter().filter_map(|f| text.find(f)).min();
                 let text = &text[..ends.unwrap_or(text.len())];
                 text.len() <= MAX_STATEMENT
                     && self.steps.spend(text.len() / 64 + 1)
-                    && is_refusal(text)
+                    && (answers_error(text) || (thrown && throws(text)))
             }
             _ => false,
         }
@@ -434,11 +676,17 @@ impl<'a> Reader<'_, 'a> {
     }
 }
 
-/// Whether a statement answers with an error.
-fn is_refusal(text: &str) -> bool {
+fn throws(text: &str) -> bool {
+    static THROWN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\bthrow\b|\breject\(").expect("a valid pattern"));
+    THROWN.is_match(text)
+}
+
+/// Whether a statement answers with an error, or has Express do so.
+fn answers_error(text: &str) -> bool {
     static REFUSAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)\b(status|sendStatus|writeHead|code)\(\s*[45]\d\d|\bstatusCode\s*=\s*[45]\d\d|\bthrow\b|\bnext\(\s*[^\s)]|\breject\(",
+            r"(?i)\b(status|sendStatus|writeHead|code)\(\s*[45]\d\d|\bstatusCode\s*=\s*[45]\d\d|\bnext\(\s*[^\s)]",
         )
         .expect("a valid pattern")
     });
