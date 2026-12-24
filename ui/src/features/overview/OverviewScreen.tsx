@@ -108,7 +108,7 @@ function OpenProblems({ stats }: { stats: Stats }) {
       {present.map((severity, i) => (
         <Fragment key={severity}>
           {i > 0 && ", "}
-          <Link to="/findings" search={{ severity: [severity] }} className={cx("font-semibold underline underline-offset-3", SEVERITY_TEXT[severity])}>
+          <Link to="/findings" search={{ severity: [severity] }} className={cx("whitespace-nowrap font-semibold underline underline-offset-3", SEVERITY_TEXT[severity])}>
             {stats.findings[severity]} {SEVERITY_LABEL[severity].toLowerCase()}
           </Link>
         </Fragment>

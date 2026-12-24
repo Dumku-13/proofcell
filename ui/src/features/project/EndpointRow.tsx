@@ -4,7 +4,7 @@ import type { Endpoint } from "../../api/types";
 import { WellGlyph } from "../../components/Plate";
 import { cx, Method, RoutePath } from "../../components/ui";
 import { handlerPlace } from "../../lib/endpoint";
-import { shownMiddleware } from "../../lib/filters";
+import { shownMiddleware, unseenMatches } from "../../lib/filters";
 import { paramPlace } from "../../lib/format";
 import { wellResult, type Well } from "../../lib/plate";
 
@@ -33,6 +33,7 @@ export function EndpointRow({
   const { middlewares, params } = endpoint;
   const first = shownMiddleware(middlewares, query);
   const more = middlewares.length - 1;
+  const unseen = unseenMatches(endpoint, query);
   const inputs = params.map((p) => `${p.name} ${paramPlace(p.location)}`).join(", ");
 
   return (
@@ -103,6 +104,12 @@ export function EndpointRow({
             <span className="text-ink-3">none</span>
           )}
         </span>
+        {/* For the eye, where the two columns above are not: the link says these already. */}
+        {unseen.length > 0 && (
+          <span aria-hidden className="col-span-2 min-w-0 font-mono text-xs text-ink-2 [overflow-wrap:anywhere] lg:hidden">
+            <span className="font-sans text-ink-3">matched</span> {unseen.join(", ")}
+          </span>
+        )}
       </Link>
       {more > 0 && (
         <button

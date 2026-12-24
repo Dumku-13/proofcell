@@ -152,8 +152,9 @@ test("a second run is compared with the first, problems first", async ({ page })
   await expect(panel.getByRole("link").filter({ hasText: "by request" }).first()).toBeVisible();
   await expect(panel.getByRole("link").filter({ hasText: "in source" }).first()).toBeVisible();
 
-  // On a phone the strip scrolls so the open tab is in view.
+  // On a phone every tab is in view, not only the open one.
   await page.setViewportSize({ width: 375, height: 780 });
   await page.reload();
   await expect(page.getByRole("tab", { name: "Changes" })).toBeInViewport({ ratio: 1 });
+  for (const tab of await page.getByRole("tablist").first().getByRole("tab").all()) await expect(tab).toBeInViewport({ ratio: 1 });
 });

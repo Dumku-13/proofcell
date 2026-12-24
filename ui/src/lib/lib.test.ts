@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { Endpoint, Finding, Session } from "../api/types";
 import { matchesExchange } from "../features/run/exchangeFilter";
 import { countOutcomes, sortChecks } from "./checks";
-import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList, shownMiddleware } from "./filters";
+import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList, shownMiddleware, unseenMatches } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
-import { MAP_MARGIN, MIN_ZOOM, bigFolders, shortPath, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, withoutStartup, unsureFolder } from "./graph";
+import { MAP_MARGIN, MIN_ZOOM, bigFolders, shortPath, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, trace, withoutStartup, unsureFolder } from "./graph";
 import { matrixVerdict, toGrid } from "./matrix";
 import { phases } from "./phases";
 import { proofNeedles, segments } from "./proof";
@@ -48,7 +48,36 @@ const finding = (severity: Finding["severity"], extra: Partial<Finding> = {}): F
   ...extra,
 });
 
+describe("following a line on the map", () => {
+  const edges = [
+    { from: "endpoint", to: "a" },
+    { from: "a", to: "b" },
+    { from: "c", to: "b" },
+  ];
+
+  it("brings forward a box's lines, both ways, and the boxes at their ends", () => {
+    const { lit, near } = trace(edges, { node: "a" });
+    expect(edges.filter(lit)).toEqual(edges.slice(0, 2));
+    expect([...near].sort()).toEqual(["a", "b", "endpoint"]);
+  });
+
+  it("brings forward one line alone, and nothing when nothing is pointed at", () => {
+    expect(edges.filter(trace(edges, { from: "c", to: "b" }).lit)).toEqual(edges.slice(2));
+    expect(trace(edges, null).near.size).toBe(0);
+    expect(trace(edges, { node: "folded away" }).near.size).toBe(0);
+  });
+});
+
 describe("filters", () => {
+  it("names what matched only where method, path and file do not show it", () => {
+    const endpoint = { ...(endpoints[0] as Endpoint), method: "GET", path: "/users/:id", file: "routes/users.js", handler_file: null, middlewares: ["requireAuth", "isAdmin"], params: [{ name: "id", location: "path" as const, file: "routes/users.js", line: 1 }, { name: "token", location: "query" as const, file: "routes/users.js", line: 1 }] };
+    expect(unseenMatches(endpoint, "")).toEqual([]);
+    expect(unseenMatches(endpoint, "users get")).toEqual([]);
+    expect(unseenMatches(endpoint, "users ADMIN")).toEqual(["isAdmin"]);
+    expect(unseenMatches(endpoint, "token")).toEqual(["token"]);
+    expect(unseenMatches(endpoint, "id")).toEqual([]);
+  });
+
   it("shows the middleware the filter asked for, else the first", () => {
     const names = ["json()", "requireAuth", "isAdmin"];
     expect(shownMiddleware(names, "")).toBe(0);

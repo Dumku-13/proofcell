@@ -102,6 +102,20 @@ function route(from: Point, to: Point, via: Point[], rows: number[]): Point[] {
   ];
 }
 
+/** What is pointed at, to follow its lines: a box, or one line. */
+export type Traced = { node: string } | { from: string; to: string };
+
+/**
+ * The lines to bring forward and the boxes at their ends. Lines share the gaps
+ * between boxes, so on a large map one can only be followed when the rest step
+ * back. `near` is empty when there is nothing to follow, and then nothing should.
+ */
+export function trace(edges: { from: string; to: string }[], at: Traced | null) {
+  const lit = (edge: { from: string; to: string }) =>
+    at !== null && ("node" in at ? edge.from === at.node || edge.to === at.node : edge.from === at.from && edge.to === at.to);
+  return { lit, near: new Set(edges.filter(lit).flatMap((edge) => [edge.from, edge.to])) };
+}
+
 /** Above this many nodes a tree drawing gets too wide to read, and a grid is drawn. */
 const LARGE = 24;
 const COLUMN = NODE_WIDTH + 20;
