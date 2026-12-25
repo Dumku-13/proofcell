@@ -55,8 +55,10 @@ pub(crate) fn valid_name(name: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct Declared {
     pub packages: BTreeMap<String, Requirement>,
-    /// Whether another index than pypi.org is set up.
+    /// Whether another index than pypi.org is set up, or may be.
     pub other_index: bool,
+    /// What a lockfile says of each package: why it is not from pypi.org, or `None`.
+    pub locked: BTreeMap<String, Option<&'static str>>,
     /// Whether the project has any list of packages at all.
     pub listed: bool,
 }
@@ -101,10 +103,14 @@ pub(crate) fn declared(root: &Path) -> Declared {
         declared.add(requirement);
     }
     for name in ["pyproject.toml", "Pipfile"] {
-        let Ok(Some(text)) = text(root, name) else {
-            continue;
+        // What cannot be read may set up another index.
+        let table = match text(root, name) {
+            Ok(None) => continue,
+            Ok(Some(text)) => text.parse::<toml::Table>().ok(),
+            Err(_) => None,
         };
-        let Ok(table) = text.parse::<toml::Table>() else {
+        let Some(table) = table else {
+            declared.other_index = true;
             continue;
         };
         declared.listed = true;
@@ -117,7 +123,43 @@ pub(crate) fn declared(root: &Path) -> Declared {
             declared.add(requirement);
         }
     }
+    declared.other_index |= index_settings(root);
+    for name in LOCKFILES {
+        let Ok(Some(text)) = text(root, name) else {
+            continue;
+        };
+        if let Ok(packages) = locks::read(name, &text, &declared) {
+            for package in packages {
+                let known = declared.locked.entry(package.dependency.name).or_default();
+                *known = known.or(package.unknown_source);
+            }
+            break;
+        }
+    }
     declared
+}
+
+/// Whether `uv` or `pip` are told of another place to take packages from.
+fn index_settings(root: &Path) -> bool {
+    const KEYS: [&str; 4] = ["index", "index-url", "extra-index-url", "find-links"];
+    let uv = match text(root, "uv.toml") {
+        Ok(None) => false,
+        Ok(Some(text)) => text.parse::<toml::Table>().map_or(true, |table| {
+            let pip = table.get("pip").and_then(toml::Value::as_table);
+            KEYS.iter()
+                .any(|k| table.contains_key(*k) || pip.is_some_and(|p| p.contains_key(*k)))
+        }),
+        Err(_) => true,
+    };
+    uv || ["pip.conf", "pip.ini"]
+        .iter()
+        .any(|name| match text(root, name) {
+            Ok(None) => false,
+            Ok(Some(text)) => text.lines().map(str::trim).any(|line| {
+                KEYS.iter().any(|k| line.starts_with(k)) && !line.contains("//pypi.org/")
+            }),
+            Err(_) => true,
+        })
 }
 
 fn installed(

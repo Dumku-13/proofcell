@@ -13,6 +13,8 @@ use tree_sitter::Node;
 const MAX_STEPS: usize = 300_000;
 const MAX_DEPTH: usize = 8;
 const MAX_ITEMS: usize = 100;
+/// Blocks inside blocks. Code that people write stays far below it.
+const MAX_NESTING: usize = 64;
 
 pub(crate) type Locals<'a> = HashMap<&'a str, Val<'a>>;
 
@@ -112,6 +114,7 @@ pub(crate) struct Interp<'a> {
     pub called: HashSet<(usize, usize)>,
     pub steps: usize,
     pub depth: usize,
+    nesting: usize,
 }
 
 /// Where code is being run.
@@ -147,6 +150,7 @@ impl<'a> Interp<'a> {
             called: HashSet::new(),
             steps: 0,
             depth: 0,
+            nesting: 0,
         }
     }
 
@@ -173,12 +177,17 @@ impl<'a> Interp<'a> {
     }
 
     pub fn block(&mut self, node: Node<'a>, ctx: &mut Ctx<'a>) {
+        if self.nesting >= MAX_NESTING {
+            return;
+        }
+        self.nesting += 1;
         for statement in children(node) {
             if ctx.returned.is_some() || self.steps >= MAX_STEPS {
-                return;
+                break;
             }
             self.statement(statement, ctx);
         }
+        self.nesting -= 1;
     }
 
     fn statement(&mut self, node: Node<'a>, ctx: &mut Ctx<'a>) {

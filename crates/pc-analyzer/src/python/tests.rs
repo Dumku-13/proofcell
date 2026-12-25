@@ -400,3 +400,104 @@ fn settings_classes_say_what_the_environment_must_hold() {
     assert!(env["API_KEY"].starts_with("pc-fake"), "{env:?}");
     assert!(!env.contains_key("SHOP_LATER"));
 }
+
+#[test]
+fn source_that_nests_without_end_is_read_without_crashing() {
+    let parens = format!(
+        "import os\nfrom fastapi import FastAPI\napp = FastAPI()\nos.getenv({}'A'{})\n",
+        "(".repeat(100_000),
+        ")".repeat(100_000)
+    );
+    let calls = format!(
+        "from fastapi import FastAPI, Depends\napp = FastAPI()\n\n\
+         @app.get('/a')\ndef a(x=Depends(f{})):\n    pass\n",
+        "()".repeat(100_000)
+    );
+    let mut blocks = String::from("from fastapi import FastAPI\napp = FastAPI()\n");
+    for depth in 0..1_200 {
+        blocks.push_str(&format!("{}if True:\n", " ".repeat(depth)));
+    }
+    blocks.push_str(&format!("{}pass\n", " ".repeat(1_200)));
+    blocks.push_str("class Settings(BaseSettings):\n    name: str\n");
+    for source in [parens, calls, blocks] {
+        let dir = project(&[("main.py", &source)]);
+        let workspace = Workspace::open(dir.path()).unwrap();
+        for e in workspace.endpoints() {
+            workspace.plan(&e).unwrap();
+            workspace.trace(&e).unwrap();
+        }
+    }
+}
+
+/// The plan's packages for an app that imports `shop_internal`, `requests` and `yaml`.
+fn packages_with(lists: &[(&str, &str)]) -> Vec<String> {
+    let mut files = vec![(
+        "main.py",
+        "import requests\nimport yaml\nimport shop_internal\nfrom fastapi import FastAPI\n\
+         app = FastAPI()\n\n@app.get('/a')\ndef a():\n    pass\n",
+    )];
+    files.extend_from_slice(lists);
+    let dir = project(&files);
+    let workspace = Workspace::open(dir.path()).unwrap();
+    let list = workspace.endpoints();
+    workspace.plan(endpoint(&list, "GET /a")).unwrap().packages
+}
+
+#[test]
+fn a_name_that_may_be_private_is_not_taken_from_pypi() {
+    const PINS: &str = "fastapi==0.115.0\nrequests==2.32.0\npyyaml==6.0.2\nshop-internal==1.0\n";
+    let has = |packages: &[String], name: &str| packages.iter().any(|p| p == name);
+    let plain = packages_with(&[("requirements.txt", PINS)]);
+    assert!(has(&plain, "shop-internal"), "{plain:?}");
+
+    let private = "--extra-index-url https://pkgs.shop.test/simple\n";
+    let other = format!("{private}{PINS}");
+    for lists in [
+        vec![("requirements.txt", other.as_str())],
+        vec![
+            ("requirements.txt", PINS),
+            (
+                "uv.toml",
+                "extra-index-url = [\"https://pkgs.shop.test/simple\"]\n",
+            ),
+        ],
+        vec![
+            ("requirements.txt", PINS),
+            (
+                "uv.toml",
+                "[[index]]\nurl = \"https://pkgs.shop.test/simple\"\n",
+            ),
+        ],
+        vec![
+            ("requirements.txt", PINS),
+            (
+                "pip.conf",
+                "[global]\nindex-url = https://pkgs.shop.test/simple\n",
+            ),
+        ],
+        vec![
+            ("requirements.txt", PINS),
+            (
+                "pyproject.toml",
+                "[[tool.pdm.source]]\nname = \"shop\"\nurl = \"https://pkgs.shop.test/simple\"\n",
+            ),
+        ],
+        // What cannot be read may set up another index.
+        vec![("requirements.txt", PINS), ("pyproject.toml", "[[[")],
+    ] {
+        let packages = packages_with(&lists);
+        assert!(!has(&packages, "shop-internal"), "{lists:?}: {packages:?}");
+        // Names everyone knows belong to their authors on pypi.org.
+        assert!(has(&packages, "requests"), "{lists:?}: {packages:?}");
+    }
+
+    // A lockfile says where each one comes from.
+    let lock = r#"
+[[package]]
+name = "shop-internal"
+version = "1.0"
+source = { registry = "https://pkgs.shop.test/simple" }
+"#;
+    let locked = packages_with(&[("requirements.txt", PINS), ("uv.lock", lock)]);
+    assert!(!has(&locked, "shop-internal"), "{locked:?}");
+}

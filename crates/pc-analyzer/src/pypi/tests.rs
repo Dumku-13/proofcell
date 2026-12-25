@@ -216,3 +216,21 @@ fn a_broken_lockfile_is_named_and_the_pinned_list_is_used() {
     );
     assert_eq!(inventory.packages.len(), 2);
 }
+
+#[test]
+fn a_poetry_dependency_given_as_a_list_is_as_strict_as_its_strictest_entry() {
+    let pyproject = r#"
+[tool.poetry.dependencies]
+a = [{ version = "1.0", python = "<3.12" }, { git = "https://example.com/a.git" }]
+b = [{ version = "1.0" }, { version = "2.0", source = "shop" }]
+c = [{ version = "1.0", python = "<3.12" }, { version = "2.0", python = ">=3.12" }]
+d = 3
+"#;
+    let dir = project(&[("pyproject.toml", pyproject)]);
+    let declared = super::declared(dir.path());
+    let source = |name: &str| declared.packages.get(name).map(|r| r.source);
+    assert_eq!(source("a"), Some(Source::Address));
+    assert_eq!(source("b"), Some(Source::OtherIndex));
+    assert_eq!(source("c"), Some(Source::PyPi));
+    assert_ne!(source("d"), Some(Source::PyPi));
+}

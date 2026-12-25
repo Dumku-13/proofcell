@@ -135,6 +135,8 @@ pub(crate) const UNDECLARED: &str =
     "imported but not in any list of the project's packages, so it is not installed";
 const ADDRESS: &str = "not installed: it comes from a path, URL or Git repository, not pypi.org";
 const OTHER_INDEX: &str = "not installed: the project takes it from another index than pypi.org";
+const UNPROVEN: &str = "not installed: the project also uses another index than pypi.org, and no \
+    lockfile shows that this one is from pypi.org";
 
 /// `imports` are the dotted names imported by the kept files.
 pub(crate) fn packages<'a>(
@@ -186,12 +188,27 @@ pub(crate) fn packages<'a>(
     let mut install = BTreeSet::new();
     let mut missing = BTreeMap::new();
     for name in wanted {
+        let locked = declared.locked.get(&name);
         match declared.packages.get(&name) {
             Some(r) if r.source == Source::Address => {
                 missing.insert(name, ADDRESS);
             }
             Some(r) if r.source == Source::OtherIndex => {
                 missing.insert(name, OTHER_INDEX);
+            }
+            // A lockfile says where each one comes from.
+            _ if locked.is_some_and(Option::is_some) => {
+                let why = locked.copied().flatten();
+                let by_address = why == Some(crate::pypi::BY_ADDRESS);
+                missing.insert(name, if by_address { ADDRESS } else { OTHER_INDEX });
+            }
+            _ if locked.is_some() => {
+                install.insert(name);
+            }
+            // With another index set up, a name may be a private one that somebody else
+            // has published on pypi.org.
+            _ if declared.other_index && !essential(&name) && !known(&name) => {
+                missing.insert(name, UNPROVEN);
             }
             Some(_) => {
                 install.insert(name);

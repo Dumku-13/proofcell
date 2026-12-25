@@ -38,9 +38,19 @@ fn keyed(list: Option<&Table>, dev: bool, into: &mut Vec<Requirement>) {
         if name == "python" || !valid_name(name) {
             continue;
         }
-        let fields = spec.as_table();
-        let has = |key: &str| fields.is_some_and(|t| t.contains_key(key));
-        let source = if ["git", "path", "url", "file"].iter().any(|k| has(k)) {
+        // Poetry also takes a list, one entry per platform: the strictest one counts.
+        let (tables, readable): (Vec<&Table>, bool) = match spec {
+            Value::String(_) => (Vec::new(), true),
+            Value::Table(table) => (vec![table], true),
+            Value::Array(list) => (
+                list.iter().filter_map(Value::as_table).collect(),
+                list.iter().all(Value::is_table),
+            ),
+            _ => (Vec::new(), false),
+        };
+        let fields = tables.first().copied();
+        let has = |key: &str| tables.iter().any(|t| t.contains_key(key));
+        let source = if !readable || ["git", "path", "url", "file"].iter().any(|k| has(k)) {
             Source::Address
         } else if has("source") || has("index") {
             Source::OtherIndex
@@ -95,6 +105,7 @@ pub(crate) fn pyproject(file: &Table) -> Found {
         }
         found.other_index |= poetry.contains_key("source");
     }
+    found.other_index |= table(file, &["tool", "pdm"]).is_some_and(|p| p.contains_key("source"));
     // Where `uv` is told to take packages from.
     if let Some(uv) = table(file, &["tool", "uv"]) {
         found.other_index |= ["index", "index-url", "extra-index-url", "find-links"]

@@ -14,7 +14,10 @@ struct Naming {
 }
 
 /// Every class of a file, those inside blocks too.
-fn classes<'a>(node: Node<'a>, into: &mut Vec<Node<'a>>) {
+fn classes<'a>(node: Node<'a>, into: &mut Vec<Node<'a>>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
     for child in children(node) {
         match child.kind() {
             "class_definition" => into.push(child),
@@ -23,7 +26,7 @@ fn classes<'a>(node: Node<'a>, into: &mut Vec<Node<'a>>) {
             | "if_statement"
             | "try_statement"
             | "else_clause"
-            | "except_clause" => classes(child, into),
+            | "except_clause" => classes(child, into, depth + 1),
             _ => {}
         }
     }
@@ -148,7 +151,7 @@ pub(crate) fn add(interp: &mut Interp<'_>, facts: &mut [Facts]) {
             continue;
         }
         let mut found = Vec::new();
-        classes(source.root(), &mut found);
+        classes(source.root(), &mut found, 0);
         for node in found {
             let class = Def { file, node };
             if !interp.descends_from(class, &["BaseSettings"], 0) {

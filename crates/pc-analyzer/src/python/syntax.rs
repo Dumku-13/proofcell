@@ -17,7 +17,11 @@ pub(crate) fn children<'a>(node: Node<'a>) -> Vec<Node<'a>> {
 
 /// The text of a string literal without its quotes; `None` for an f-string with
 /// something put into it, or with escapes that would need decoding.
-pub(crate) fn string_value(file: &SourceFile, node: Node<'_>) -> Option<String> {
+pub(crate) fn string_value(file: &SourceFile, mut node: Node<'_>) -> Option<String> {
+    // In a loop: a file can hold more parentheses than the stack holds calls.
+    while node.kind() == "parenthesized_expression" {
+        node = *children(node).first()?;
+    }
     match node.kind() {
         "string" => {
             let mut text = String::new();
@@ -40,7 +44,6 @@ pub(crate) fn string_value(file: &SourceFile, node: Node<'_>) -> Option<String> 
             .into_iter()
             .map(|c| string_value(file, c))
             .collect(),
-        "parenthesized_expression" => string_value(file, *children(node).first()?),
         _ => None,
     }
 }
@@ -63,11 +66,17 @@ pub(crate) fn unwrapped(mut node: Node<'_>) -> Node<'_> {
 
 /// The last part of a dotted name: `status.HTTP_401` is `HTTP_401`.
 pub(crate) fn last_name<'a>(file: &'a SourceFile, node: Node<'_>) -> &'a str {
-    let node = unwrapped(node);
+    let mut node = unwrapped(node);
+    // `f()()`: the name of what is called first. In a loop, as above.
+    while node.kind() == "call" {
+        let Some(function) = field(node, "function") else {
+            return "";
+        };
+        node = unwrapped(function);
+    }
     match node.kind() {
         "attribute" => field(node, "attribute").map_or("", |a| file.text(a)),
         "identifier" | "dotted_name" => file.text(node).rsplit('.').next().unwrap_or_default(),
-        "call" => field(node, "function").map_or("", |f| last_name(file, f)),
         _ => "",
     }
 }
