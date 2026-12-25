@@ -1074,6 +1074,15 @@ async function route(method, url, body) {
   const run = () => need(db.sessions.get(id), "session");
 
   if (head === "__mock" && id === "reset" && method === "POST") return (reset(body), { ok: true });
+  if (head === "samples") {
+    const samples = [];
+    for (const name of ["vuln-express", "vuln-fastapi"]) {
+      const path = join(FIXTURES, name);
+      const stack = await stackOf(path);
+      if (stack) samples.push({ name, stack, path });
+    }
+    return { samples };
+  }
   if (head === "semgrep") return id === "install" && method === "POST" ? installSemgrep(body) : semgrepStatus();
   if (head === "health") return { ok: true, version: "mock", docker: db.docker, docker_version: db.docker ? "29.6.1 (mock)" : null, kill_switch: db.kill, mock: true };
   if (head === "stats") {

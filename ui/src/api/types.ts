@@ -75,6 +75,8 @@ export type SemgrepStatus = {
   /** Why the last installation failed. */
   error: string | null;
 };
+/** An app with planted flaws that comes with Proofcell. */
+export type SampleApp = { name: string; stack: import("./generated/Stack").Stack; path: string };
 export type TreeEntry = { path: string; dir: boolean; size: number };
 export type FileContent = { path: string; content: string };
 export type AuditLine = {

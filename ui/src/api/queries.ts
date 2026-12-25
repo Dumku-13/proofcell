@@ -16,6 +16,7 @@ import type {
   Session,
   SessionDiff,
   SessionEvent,
+  SampleApp,
   SemgrepStatus,
   SessionResult,
   Stats,
@@ -41,6 +42,12 @@ export const healthQuery = queryOptions({
   refetchInterval: (query) => (query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 5_000),
   refetchOnWindowFocus: (query) => !(query.state.error instanceof ApiError && query.state.error.status === 401),
   retry: false,
+});
+
+/** The apps that come with Proofcell. An older server answers 404, and then none are offered. */
+export const sampleAppsQuery = queryOptions({
+  queryKey: ["sample-apps"],
+  queryFn: async ({ signal }) => (await api<{ samples: SampleApp[] }>("/api/samples", { signal })).samples,
 });
 
 /** Whether the second source scanner is installed. Asked again while that is changing. */
