@@ -1,6 +1,6 @@
 # Handoff: lead
 
-Written by lead 8 (Claude Desktop), 2026-12-26 02:05, at 80% context, for lead 9.
+Kept by lead 8 (Claude Desktop), last changed 2026-12-26 02:35. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
 
 ## A. Project and role
 You lead Proofcell, in the project root on `build/proofcell`: architecture, contracts, server, merging, regression, documents, final report. Rules of this round for everyone:
@@ -19,28 +19,28 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 - `e2e.mjs` and `controls.mjs` take `--express` / `--fastapi`; without a flag both. `bfaee5f` decisions about Semgrep.
 - `6f551d3` merge: `run_tool`, `has_image`, `pull_image`; database containers end by themselves.
 
-**Placeholders in the server that must go** (search for "Until `pc_"):
-1. `real.rs`: the three Semgrep methods. The finished version is `.proofcell/lead8/real.rs` (local file; also needs its three changed `use` lines).
-2. `semgrep.rs`: `IMAGE`, `DOWNLOAD_MB` and `merge` come from `pc_scanners::semgrep` and `pc_scanners::merge`.
-3. `deps.rs`: `mod pypi` becomes `use pc_analyzer::pypi;`.
+- `f28ec31` Semgrep merged and connected: real image through `run_tool`, both Express apps scanned in 10 s (0.1 s again), three flaws our own analysis misses, nothing on the fixed app, nothing left behind.
+- `b6c06c4` UI task 1 merged.
+
+**One placeholder is left** in `deps.rs`: `mod pypi` becomes `use pc_analyzer::pypi;` when the analyzer is merged.
 
 ## C. Current work
-The usage limit stopped everybody at about 22:00; new window since 01:50 IST. All worktrees are clean. All four worker sessions are at or over 60% context: **each role needs a successor**, started
-with `start_session` (`user_asked`: the user wants a new session at about 60%, the old one stays), Sonnet, `source_branch` as below, the same build folder, the handoff as brief.
+Three Sonnet subagents of lead 8, each alone in the worktree of the old session (those sessions are full, idle and stay as they are). If one is gone: `git log`, `git status` in its worktree, then a new one.
 
-| Role | Old session (leave it) | Branch, head | Handoff | Build folder | State |
-|---|---|---|---|---|---|
-| scanners | (session id) | `claude/scanners-semgrep-b74bf5` `37eff8c` | none for this round: see F 1; `scanners-fastapi-samples.md` and `analyzer-for-sandbox-and-scanners.md` in the shared notes | `.claude/worktrees/scanners/target` | Semgrep `job`, `read`, `merge` committed (`fcb884a`), ready to review and merge. Its report: 111 fast tests, 4 Semgrep Docker tests passed on `fcb884a`; clippy, `run_tool` with the real image and anything after the merge not run |
-| analyzer | (session id) | `claude/analyzer-fastapi-0f6871` `d136c05` | `overnight/handoffs/analyzer.md` on the branch | `.claude/worktrees/engine-ac21cc/target` | the 12 review findings are open, except parts of 1 and 4 in `dbcde8d`, which is not verified. List: `review-analyzer-c1d9353.md` in the shared notes |
-| sandbox | (session id) | `claude/sandbox-fastapi-28ca01`, WIP commit at its head | `overnight/handoffs/sandbox.md` on the branch | `.claude/worktrees/ui-51aae2/target` | task 2 half done by a subagent of lead 8 that the limit ended: `src/python.rs`, `tests/docker/fastapi.rs`, changes in `image.rs` and `lib.rs`. Tests do not compile, nothing was run. `python:3.13-slim` is on the machine |
-| ui | (session id) | `claude/ui-round-3-d3fd3a` `8b9d2b3` | `overnight/handoffs/ui.md` in the root (newer than on the branch) | none | task 1 committed (`6a5364b`, `18ca855`), to be reviewed and merged; tasks 2 to 4 and section E of its handoff open |
+| Role | Worktree and branch | Task | Brief |
+|---|---|---|---|
+| analyzer | `.claude/worktrees/analyzer-fastapi-0f6871`, `claude/analyzer-fastapi-0f6871` | the 12 review findings (1 to 7, 9, 10 before the merge) | `overnight/handoffs/analyzer.md` on the branch, `review-analyzer-c1d9353.md` in the shared notes |
+| sandbox | `.claude/worktrees/sandbox-fastapi-28ca01`, `claude/sandbox-fastapi-28ca01` | tasks 2 (FastAPI runs) and 3, from the WIP commit `ccf9e3b` | `overnight/handoffs/sandbox.md` on the branch |
+| ui | `.claude/worktrees/ui-round-3-d3fd3a`, `claude/ui-round-3-d3fd3a` | handoff section E, then tasks 3, 2, 4 | `overnight/handoffs/ui.md` in the root |
+| scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | nobody at work; tasks 3 and 4 when analyzer and sandbox are merged | task list; `analyzer-for-sandbox-and-scanners.md` in the shared notes |
 
 Shared notes: a folder of the desktop app.
 
 ## D. Verification
 - `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
 - `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. 19 Docker tests (all tool runs, databases, isolation, orphans) passed in 471 s, nothing left behind; the other 20 of that suite not run.
-- Not run this round: the whole workspace after the merges, the whole Docker suites, `controls.mjs`, accuracy, anything FastAPI in Docker, UI, Semgrep's real image inside `run_tool`.
+- `f28ec31`: `pc-scanners`, `pc-server` 156 passed, clippy for both clean. `b6c06c4`: `pnpm check` passed; all browser specs started, result not known when this was written.
+- Not run this round: the whole workspace after the merges, the whole Docker suites, `controls.mjs`, accuracy, anything FastAPI in Docker.
 
 ## E. Outstanding
 - `vuln-fastapi` cannot be imported by the server of `build/proofcell`: `entry` `app.main:app` is only understood by the analyzer's branch (`config.rs`, `check_entry`). Check the import after that merge; a rebuild alone does not help.
@@ -51,17 +51,13 @@ Shared notes: a folder of the desktop app.
 - For the sandbox: `services::app_env` overwrites the database URL with `postgres://`, which SQLAlchemy refuses. For FastAPI the plan's value must stay.
 
 ## F. Next actions
-1. Review and merge `claude/scanners-semgrep-b74bf5`, remove placeholders 1 and 2, `fast-test.mjs`, clippy, `cargo build -p pc-server`, then try it for real: `node scripts/try.mjs fixtures/vuln-express "GET /users/search"` must show no
-   `static.semgrep` check (that means Semgrep ran). This is also the first run of the real image through `run_tool` (128 pids, 1 cpu, `/work` noexec). A scan of `fixed-express` must have nothing above `info`.
-   Start the successors of analyzer and sandbox first, so that they work meanwhile; the scanners successor (its tasks 3 and 4) once the analyzer and the sandbox are merged, before that task 4 alone.
+1. (done) Semgrep merged and connected.
 2. Analyzer: merge after findings 1 to 7, 9 and 10 are fixed and tested, remove placeholder 3, check that `vuln-fastapi` can be imported.
 3. Merge sandbox task 2, then `node scripts/e2e.mjs --fastapi`. Then scanners' task 3 (live checks on FastAPI) and 4.
 4. `project-security` once over `0e0fef2..HEAD -- crates/pc-sandbox crates/pc-server/src/semgrep.rs` (pip, `run_tool`, `pull_image`).
-5. UI: review and merge task 1 now (small), then a successor for its handoff's section E and tasks 2 to 4.
+5. UI: review and merge what the subagent commits; look at the screens.
 6. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
 7. `README.md` (Python, Semgrep, limits), `DECISIONS.md`, `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
-
-Start the successors in your first turn: on a turn that another session's message began, a session can only be proposed. Then a Sonnet subagent in the worktree of the finished session is the way.
 
 ## G. Constraints
 - Test traffic stays inside sandboxes Proofcell made. Imported projects are never changed. No made-up results; untested never looks like passed. Isolation, limits, clean-up, audit log and kill switch are never weakened. No evasion,

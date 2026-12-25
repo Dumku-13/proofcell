@@ -33,7 +33,7 @@ then every suite on one commit. Contracts first: `API.md`, sections "Rust interf
 
 ## Scanners
 
-1. [ ] **Semgrep.** `pc_scanners::semgrep` and `merge` as in `API.md`. Our own rules only, for JavaScript/TypeScript and for Python (FastAPI sources: handler parameters, model fields, `Request`):
+1. [x] **Semgrep.** `pc_scanners::semgrep` and `merge` as in `API.md`. Our own rules only, for JavaScript/TypeScript and for Python (FastAPI sources: handler parameters, model fields, `Request`):
    SQL, command, path, SSRF, redirect, template, `eval`, unsafe deserialization, secrets in code, weak JWT, debug and CORS settings. Fixed fixture stays quiet. Offline (`--metrics off`, no registry).
    A file Semgrep could not parse or that timed out is in `skipped`.
 2. [x] **Sample apps `vuln-fastapi` and `fixed-fastapi`**: same routes and flaws as the Express pair where Python has them, with `proofcell.json`, pinned `requirements.txt` whose packages have wheels.
@@ -43,7 +43,7 @@ then every suite on one commit. Contracts first: `API.md`, sections "Rust interf
 
 ## UI
 
-1. [ ] **Second stack and Semgrep**: `Project.stack` where it helps (import screen, project head, wording that says "Express" or "npm" everywhere), `Finding.tool`, a place to install Semgrep that
+1. [x] **Second stack and Semgrep**: `Project.stack` where it helps (import screen, project head, wording that says "Express" or "npm" everywhere), `Finding.tool`, a place to install Semgrep that
    says what is downloaded and what is not sent (`GET /api/semgrep`, `POST /api/semgrep/install`, poll while `installing`). Mock server and tests too.
 2. [ ] **Go through every screen as a first-time user** at 1440, 1024 and 375 px, with the mock server and the real one, and mend what is unclear, slow, cramped or ugly. Keep the design idea
    (`overnight/roles/ui.md`). Known: a match in a cut-off inputs column shows only in the tooltip; "ResizeObserver loop" notices; the "Filter endpoints" switcher was never looked at.
