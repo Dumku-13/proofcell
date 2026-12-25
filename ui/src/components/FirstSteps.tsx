@@ -80,14 +80,17 @@ export function Steps({ className }: { className?: string }) {
   );
 }
 
-/** On a project nothing is known about yet: the two ways to a first result. Gone once there is one. */
+/**
+ * On a project without a finding or a run: the two ways to a first result. It does not say that nothing
+ * was checked: the server keeps no record of a scan that found nothing.
+ */
 export function FirstResult({ projectId }: { projectId: string }) {
   const runs = useQuery(sessionsQuery()).data;
   const findings = useQuery(findingsQuery({ project: projectId })).data;
   if (!runs || !findings || findings.length || runs.some((s) => s.project_id === projectId)) return null;
   return (
     <section aria-label="First result" className="border-b border-line bg-surface px-4 py-2 text-sm">
-      <p className="font-semibold">Nothing has been checked yet</p>
+      <p className="font-semibold">No endpoint has been tested yet</p>
       <p className="max-w-[80ch] text-ink-2">
         <Link to="/projects/$projectId" params={{ projectId }} search={{ tab: "scan" }} className="link link-target">
           Scan the source

@@ -66,7 +66,7 @@ export function ImportScreen() {
               </p>
             )}
           </form>
-        <SampleApps className="mt-4 border-t border-line pt-3" />
+          <SampleApps className="mt-4 border-t border-line pt-3" />
         </div>
 
         <Panel
