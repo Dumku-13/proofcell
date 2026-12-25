@@ -32,6 +32,8 @@ pub(crate) const DEPS_LABEL: &str = "proofcell.deps";
 /// On every step built by a version that removes its steps itself. Only such steps are removed.
 pub(crate) const SWEEP_LABEL: &str = "proofcell.sweep";
 pub(crate) const NODE_IMAGE: &str = "node:24-slim";
+/// Docker's own name for no network at all.
+pub(crate) const NO_NETWORK: &str = "none";
 
 pub(crate) fn connect() -> Result<Docker> {
     Docker::connect_with_local_defaults().context("cannot reach Docker; is Docker Desktop running?")
@@ -69,7 +71,37 @@ pub(crate) async fn ensure_image(docker: &Docker, image: &str, sink: &dyn EventS
         return Ok(());
     }
     sink.log("build", &format!("pulling {image} (first time only)"));
-    let (name, tag) = image.rsplit_once(':').unwrap_or((image, "latest"));
+    pull(docker, image).await
+}
+
+/// The name of an image reference, and its digest if it has one, else its tag.
+pub(crate) fn split_reference(image: &str) -> (&str, &str) {
+    // The colon of a registry's port is followed by a path.
+    let tagged = |name: &str| {
+        name.rsplit_once(':')
+            .filter(|(_, tag)| !tag.contains('/'))
+            .map(|(name, tag)| (name.len(), tag.len()))
+    };
+    let (name, digest) = match image.split_once('@') {
+        Some((name, digest)) => (name, Some(digest)),
+        None => (image, None),
+    };
+    let (end, tag) = match tagged(name) {
+        Some((end, length)) => (end, &name[name.len() - length..]),
+        None => (name.len(), "latest"),
+    };
+    (&name[..end], digest.unwrap_or(tag))
+}
+
+/// The two put together again. A digest says which image, so a tag next to it is left out.
+pub(crate) fn reference(name: &str, tag: &str) -> String {
+    let join = if tag.contains(':') { '@' } else { ':' };
+    format!("{name}{join}{tag}")
+}
+
+/// Downloads an image. Dropping the future stops it.
+pub(crate) async fn pull(docker: &Docker, image: &str) -> Result<()> {
+    let (name, tag) = split_reference(image);
     let options = CreateImageOptionsBuilder::default()
         .from_image(name)
         .tag(tag)
@@ -189,6 +221,10 @@ pub(crate) async fn create(docker: &Docker, owner: Owner<'_>, spec: ContainerSpe
         aliases: Some(spec.aliases),
         ..Default::default()
     };
+    // There is nothing to say about a network that is none.
+    let networking = (spec.network != NO_NETWORK).then(|| NetworkingConfig {
+        endpoints_config: Some(HashMap::from([(spec.network, endpoint)])),
+    });
     let body = ContainerCreateBody {
         image: Some(spec.image),
         entrypoint: spec.entrypoint,
@@ -203,9 +239,7 @@ pub(crate) async fn create(docker: &Docker, owner: Owner<'_>, spec: ContainerSpe
         attach_stderr: Some(spec.stdin),
         stdin_once: Some(spec.stdin),
         host_config: Some(host),
-        networking_config: Some(NetworkingConfig {
-            endpoints_config: Some(HashMap::from([(spec.network, endpoint)])),
-        }),
+        networking_config: networking,
         ..Default::default()
     };
     let options = CreateContainerOptionsBuilder::default()
@@ -433,4 +467,29 @@ pub(crate) async fn remove_labelled(docker: &Docker, label: &str, value: &str) -
         "could not remove everything: {}",
         failure.unwrap_or_else(|| "new resources keep appearing".to_owned())
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_reference_is_taken_apart() {
+        for (image, name, tag) in [
+            ("node:24-slim", "node", "24-slim"),
+            ("node", "node", "latest"),
+            (
+                "semgrep/semgrep:1.2.3@sha256:ab",
+                "semgrep/semgrep",
+                "sha256:ab",
+            ),
+            ("python@sha256:ab", "python", "sha256:ab"),
+            ("host:5000/a/b", "host:5000/a/b", "latest"),
+            ("host:5000/a/b:1", "host:5000/a/b", "1"),
+        ] {
+            assert_eq!(split_reference(image), (name, tag), "{image}");
+        }
+        assert_eq!(reference("node", "24-slim"), "node:24-slim");
+        assert_eq!(reference("python", "sha256:ab"), "python@sha256:ab");
+    }
 }

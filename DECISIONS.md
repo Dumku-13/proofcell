@@ -39,3 +39,8 @@
 | For an endpoint that refuses some callers, an example value is told only if everything else is refused plainly at that place and the code speaks of the value nowhere else | A value the code compares with can be the very one that opens a closed door. The rule is an allow list, because judging forms one by one kept missing some |
 | A redirect that is the same as the ordinary request's never passes an access check | A sign-in page and a granted page can both be a 302, and "passed" stood on routes that let everyone in |
 | Files the running app looks for and does not find are named, never made up on their own | A stand-in changes what is tested, so the user asks for it with `placeholders` |
+| Semgrep comes as a Docker image, runs without any network and with our own rules only | Nothing is installed on the machine and no source leaves it. Rules of its registry would need the network and carry a licence of their own |
+| Semgrep is downloaded only when the user says so, and every scan or run without it says that it was missing | 449 MB nobody asked for would be a surprise, and a scan that silently did less would look like a cleaner project |
+| What only Semgrep found is closed only by a scan or run in which Semgrep took part. What our own analysis found does not wait for it | A finding must not disappear because the tool that sees it was not there |
+| Semgrep's result is kept for each copy of a project, in memory | A copy never changes, and a run per endpoint would repeat the same minute of work |
+| The source of a FastAPI project is read by Semgrep alone | A second analysis of our own, for Python, would be as large as the first. Without Semgrep the static suite is inconclusive |

@@ -1,12 +1,15 @@
-// Full run against a real server and Docker: imports both fixtures, tests endpoints, and
+// Full run against a real server and Docker: imports the sample apps, tests endpoints, and
 // checks findings, clean-up and isolation. Starts two servers per fixture, side by side, each with a throwaway data folder.
 //
-//   node scripts/e2e.mjs                 every endpoint of both fixtures
+//   node scripts/e2e.mjs                 every endpoint of both stacks
+//   node scripts/e2e.mjs --fastapi       one stack, so that the two can run side by side (or --express)
 //   node scripts/e2e.mjs "GET /users/search"   only this one
 import { join } from "node:path";
 import { finished, leftovers, root, startServer } from "./server.mjs";
 
-const only = process.argv.slice(2);
+const flags = ["--express", "--fastapi"], asked = flags.filter((f) => process.argv.includes(f));
+const stacks = (asked.length ? asked : flags).map((f) => f.slice(2));
+const only = process.argv.slice(2).filter((a) => !flags.includes(a));
 const suites = ["injection", "validation", "authentication", "authorization", "canary", "static"];
 const problems = [];
 const check = (ok, text) => { if (!ok) problems.push(text); return ok; };
@@ -44,7 +47,7 @@ async function fixture(name, part, parts) {
     check(endpoints.length > 0 || only.length > 0, `${name}: no endpoints`);
     for (const endpoint of endpoints) {
       const found = await test(api, project, endpoint);
-      if (name === "vuln-express") check(found.length > 0, `${name} ${endpoint.id}: nothing found`);
+      if (name.startsWith("vuln-")) check(found.length > 0, `${name} ${endpoint.id}: nothing found`);
       else check(found.length === 0, `${name} ${endpoint.id}: false positives: ${found.map((f) => `${f.rule_id} (${f.param ?? f.file})`)}`);
     }
   } catch (e) {
@@ -54,6 +57,7 @@ async function fixture(name, part, parts) {
   }
 }
 
-await Promise.all(["vuln-express", "fixed-express"].flatMap((name) => [fixture(name, 0, 2), fixture(name, 1, 2)]));
+// One stack after the other: four servers at a time are enough for the machine.
+for (const stack of stacks) await Promise.all([`vuln-${stack}`, `fixed-${stack}`].flatMap((name) => [fixture(name, 0, 2), fixture(name, 1, 2)]));
 console.log(problems.length ? `\nFAILED\n- ${problems.join("\n- ")}` : "\nOK");
 process.exit(problems.length ? 1 : 0);

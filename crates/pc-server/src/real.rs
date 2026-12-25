@@ -1,6 +1,6 @@
 //! The production engine: the analyzer, sandbox and scanner crates.
 
-use crate::engine::{DynamicRun, Engine, SandboxRequest};
+use crate::engine::{DynamicRun, Engine, SandboxRequest, ToolRun};
 use anyhow::Result;
 use async_trait::async_trait;
 use pc_analyzer::Workspace;
@@ -87,6 +87,24 @@ impl Engine for RealEngine {
 
     fn reproduces(&self, finding: &Finding, response: &HttpResponse) -> Option<bool> {
         pc_scanners::reproduces(finding, response)
+    }
+
+    // Until `pc_sandbox::run_tool` and `pc_scanners::semgrep` are merged.
+    async fn semgrep_ready(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    async fn install_semgrep(&self, _: Guard) -> Result<()> {
+        anyhow::bail!("this version cannot install it yet")
+    }
+
+    async fn semgrep(
+        &self,
+        _: ToolRun,
+        _: Guard,
+        _: Arc<dyn EventSink>,
+    ) -> Result<pc_scanners::StaticScan> {
+        anyhow::bail!("this version cannot run it yet")
     }
 
     async fn docker_version(&self) -> Option<String> {
