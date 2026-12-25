@@ -113,8 +113,8 @@ pub(crate) struct Context_ {
     pub placeholders: Vec<String>,
     /// Python packages that may be left out if pypi.org has no wheel of them.
     pub optional: Vec<String>,
-    /// Python packages that the plan asks for and that are not installed.
-    pub missing: Vec<String>,
+    /// Python packages that are not installed, each with why.
+    pub missing: Vec<(String, &'static str)>,
 }
 
 /// Refuses anything but a relative path that stays where it is put.

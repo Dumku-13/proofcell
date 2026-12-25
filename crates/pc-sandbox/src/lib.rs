@@ -39,14 +39,14 @@ use watch::Watch;
 /// the container does not give it a new lifetime.
 const UNTIL_DEADLINE: &str = r#"read -r up _ < /proc/uptime; left=$(($1 - ${up%.*})); shift
 [ "$left" -gt 0 ] || exit 124
-exec timeout -s KILL "$left" "$@""#;
+exec /usr/bin/timeout -s KILL "$left" "$@""#;
 /// The app may write next to its own files, as it can where it normally runs. The image
 /// stays read-only: `/app` is filled from `/srv` in memory at every start, so nothing the
 /// app writes outlives it. Installed packages are not copied.
 const FROM_A_COPY: &str = r#"for entry in /srv/* /srv/.[!.]* /srv/..?*; do
   [ -e "$entry" ] || continue
-  if [ "${entry##*/}" = node_modules ]; then ln -s "$entry" /app/node_modules
-  else cp -R "$entry" /app/ || exit 1; fi
+  if [ "${entry##*/}" = node_modules ]; then /bin/ln -s "$entry" /app/node_modules
+  else /bin/cp -R "$entry" /app/ || exit 1; fi
 done
 cd /app || exit 1
 "#;
@@ -365,16 +365,7 @@ async fn launch(
         let (tag, typescript) = (context.app.tag.clone(), context.typescript);
         let (scripted, missing) = (context.scripted.clone(), context.missing.clone());
         let optional = context.optional.clone();
-        let placeholders = context.placeholders.iter();
-        let placeholders =
-            placeholders.map(|path| format!("{path}: {}", pc_analyzer::placeholder(path).1));
-        info.mocked = pc_analyzer::STAND_INS
-            .iter()
-            .filter(|(name, _)| context.stand_ins.contains(name))
-            .map(|(name, why)| format!("{name}: {why}"))
-            .chain(placeholders)
-            .chain(values.clone())
-            .collect();
+        info.mocked = not_the_real_thing(&context, values.as_deref());
         let Err(error) = image::build(&docker, context, images, guard, sink.as_ref()).await else {
             break (tag, typescript, scripted, missing);
         };
@@ -426,7 +417,7 @@ async fn launch(
             network: network.clone(),
             aliases: vec![CALLBACK_HOST.to_owned()],
             entrypoint: Some(
-                ["timeout", "-s", "KILL", &lifetime, "node", "-e"]
+                ["/usr/bin/timeout", "-s", "KILL", &lifetime, "node", "-e"]
                     .map(str::to_owned)
                     .to_vec(),
             ),
@@ -507,7 +498,7 @@ async fn launch(
         // No access log: what is in the log is what the app said, as for Node.
         let port = port.to_string();
         let command = [
-            "python",
+            "/usr/local/bin/python",
             "-m",
             "uvicorn",
             asgi,
@@ -549,7 +540,7 @@ async fn launch(
             aliases: vec!["app".to_owned()],
             entrypoint: Some(
                 [
-                    "sh",
+                    "/bin/sh",
                     "-c",
                     &format!("{FROM_A_COPY}{UNTIL_DEADLINE}"),
                     "sh",
@@ -612,7 +603,11 @@ async fn launch(
         let error = if !missing.is_empty() && said.contains("ModuleNotFoundError") {
             anyhow!(
                 "{error:#}\n\nNot installed in the sandbox: {}. The log says why for each.",
-                missing.join(", ")
+                missing
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         } else {
             error
@@ -689,6 +684,27 @@ async fn launch(
             },
         ],
     })
+}
+
+/// Everything in the sandbox that differs from the project, for `SandboxInfo::mocked`: a
+/// result must not be read as if the real thing had been there.
+fn not_the_real_thing(context: &image::Context_, values: Option<&str>) -> Vec<String> {
+    let stand_ins = pc_analyzer::STAND_INS
+        .iter()
+        .filter(|(name, _)| context.stand_ins.contains(name))
+        .map(|(name, why)| format!("{name}: {why}"));
+    let placeholders = context.placeholders.iter();
+    let placeholders =
+        placeholders.map(|path| format!("{path}: {}", pc_analyzer::placeholder(path).1));
+    let missing = context
+        .missing
+        .iter()
+        .map(|(name, why)| format!("{name}: NOT INSTALLED in the sandbox: {why}"));
+    stand_ins
+        .chain(placeholders)
+        .chain(missing)
+        .chain(values.map(str::to_owned))
+        .collect()
 }
 
 /// The names of the variables the app reads that neither the user nor a service of the
@@ -861,7 +877,7 @@ impl Doing {
 async fn doing(docker: &Docker, container: &str) -> Doing {
     let stat = "grep usage_usec /sys/fs/cgroup/cpu.stat";
     let script = format!("{stat}; sleep 1; {stat}; cat /proc/net/tcp /proc/net/tcp6");
-    let command = ["sh", "-c", &script];
+    let command = ["/bin/sh", "-c", &script];
     let output = docker::output(docker, container, &command);
     let output = tokio::time::timeout(Duration::from_secs(10), output).await;
     Doing::read(&output.ok().and_then(Result::ok).unwrap_or_default())
@@ -949,5 +965,34 @@ mod tests {
         for bad in ["", "-x", "a b", "a/b", "a=b", "../x", &"x".repeat(65)] {
             assert!(!valid_id(bad), "{bad:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mocked_tests {
+    use super::*;
+
+    #[test]
+    fn a_package_that_is_not_installed_is_said_to_be_missing() {
+        let image = || image::Image {
+            tar: Vec::new(),
+            tag: String::new(),
+        };
+        let context = image::Context_ {
+            app: image(),
+            deps: None,
+            typescript: false,
+            stand_ins: Vec::new(),
+            scripted: Vec::new(),
+            placeholders: Vec::new(),
+            optional: Vec::new(),
+            missing: vec![("docopt".to_owned(), python::NO_WHEEL)],
+        };
+        let said = not_the_real_thing(&context, None);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("docopt: NOT INSTALLED in the sandbox: pypi.org has no wheel"),
+            "{said:?}"
+        );
     }
 }

@@ -273,9 +273,10 @@ pub(crate) async fn upload(
     then: &str,
 ) -> Result<()> {
     // Counted, because a named pipe cannot signal the end of the input.
-    const RECEIVE: &str = r#"head -c "$1" > "$2" && [ "$(wc -c < "$2")" -eq "$1" ] && : > "$3""#;
+    const RECEIVE: &str =
+        r#"/usr/bin/head -c "$1" > "$2" && [ "$(wc -c < "$2")" -eq "$1" ] && : > "$3""#;
     let length = content.len().to_string();
-    let command = ["sh", "-c", RECEIVE, "sh", &length, path, then];
+    let command = ["/bin/sh", "-c", RECEIVE, "sh", &length, path, then];
     let exec = docker
         .create_exec(
             name,
@@ -358,7 +359,7 @@ pub(crate) async fn write_file(
     content: &str,
 ) -> Result<()> {
     let script = r#"umask 077 && printf '%s\n' "$1" > "$2""#;
-    let command = ["sh", "-c", script, "sh", content, path];
+    let command = ["/bin/sh", "-c", script, "sh", content, path];
     let exec = docker
         .create_exec(
             name,

@@ -134,7 +134,7 @@ async fn a_fastapi_app_is_isolated_and_hardened_like_the_node_one() {
     assert!(!ids.contains(".pyc"), "{ids}");
     let expected = Expected {
         probe: &["python", "-c", PROBE],
-        user: "app",
+        user: "1000:1000",
         listening: "Uvicorn running on",
         variables: &[
             "APP_SECRET",
@@ -374,4 +374,113 @@ def create_app():
         assert!(!dir.path().join("dist").exists(), "the project was changed");
     }
     remove_images(&owner, &owner).await.unwrap();
+}
+
+/// What the install user could write to would be what it could put in the app's way.
+const WRITES: &str = "for dir in /usr/local /usr/local/bin /usr/local/lib/python3.13 \
+    /usr/local/lib/python3.13/site-packages /bin /usr/bin /opt/pc; do
+  if /usr/bin/touch $dir/pc-probe 2>/dev/null; then echo writable $dir; fi
+done
+command -v timeout; command -v sh";
+
+/// Output of a command in a container made from `image` with a writable root, so that
+/// only the permissions of the files can refuse.
+async fn run_in(image: &str, user: &str, command: &str) -> String {
+    let docker = docker();
+    let name = format!("pc-test-{}", new_id());
+    let _remove = RemoveContainer(name.clone());
+    let body = ContainerCreateBody {
+        image: Some(image.to_owned()),
+        user: Some(user.to_owned()),
+        cmd: Some(owned(&["/bin/sh", "-c", command])),
+        labels: Some(test_label()),
+        host_config: Some(HostConfig {
+            network_mode: Some("none".to_owned()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let options = CreateContainerOptionsBuilder::default().name(&name).build();
+    docker.create_container(Some(options), body).await.unwrap();
+    docker
+        .start_container(&name, None::<StartContainerOptions>)
+        .await
+        .unwrap();
+    let _ = docker
+        .wait_container(&name, None::<WaitContainerOptions>)
+        .next()
+        .await;
+    let options = LogsOptionsBuilder::default().stdout(true).build();
+    let mut logs = docker.logs(&name, Some(options));
+    let mut text = String::new();
+    while let Some(Ok(chunk)) = logs.next().await {
+        text.push_str(&String::from_utf8_lossy(&chunk.into_bytes()));
+    }
+    text
+}
+
+/// SQLAlchemy on the sandbox's Postgres, with a real address in proofcell.json that must not
+/// arrive. setuptools brings a `.pth` file of its own, which has to be read.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_fastapi_app_reaches_its_database_and_pip_cannot_touch_the_system() {
+    let _shared = EVERYONE.read().await;
+    let main = "import os, sys
+from fastapi import FastAPI
+from sqlalchemy import create_engine, text
+
+engine = create_engine(os.environ['DATABASE_URL'])
+app = FastAPI()
+
+
+@app.get('/db')
+def db():
+    with engine.connect() as connection:
+        one = connection.execute(text('select 1')).scalar()
+    return [one, os.environ['DATABASE_URL'], '_distutils_hack' in sys.modules]
+";
+    let real = r#"{"env":{"DATABASE_URL":"postgresql+psycopg://me:s3cret@db.example/prod"}}"#;
+    let dir = project(&[
+        (
+            "requirements.txt",
+            "fastapi==0.168.5\npsycopg[binary]\nsetuptools\nsqlalchemy\n",
+        ),
+        ("proofcell.json", real),
+        ("app/__init__.py", ""),
+        ("app/main.py", main),
+    ]);
+    let mut wanted = plan(
+        &["app/__init__.py", "app/main.py"],
+        &["fastapi", "psycopg", "setuptools", "sqlalchemy"],
+        &[],
+    );
+    wanted.services = vec![ServiceSpec {
+        kind: ServiceKind::Postgres,
+        env: "DATABASE_URL".to_owned(),
+        seed: None,
+    }];
+    let run = start_plan(dir.path(), wanted).await.unwrap();
+    assert_eq!(
+        get(&run.sandbox, "/db").await.body,
+        "[1,\"postgresql+psycopg://proofcell:proofcell-fake@postgres:5432/app\",true]"
+    );
+
+    let events = run.sink.events();
+    let (_, ready) = events
+        .iter()
+        .rfind(|(kind, _)| *kind == EventKind::Sandbox)
+        .unwrap();
+    let image = ready["image"].as_str().unwrap();
+    let said = run_in(image, "1500:1500", WRITES).await;
+    let lines: Vec<&str> = said.lines().collect();
+    // Its own prefix is writable, which shows that the probe can tell.
+    assert_eq!(lines[0], "writable /opt/pc", "{said}");
+    assert_eq!(lines[1], "/usr/bin/timeout", "{said}");
+    assert!(["/usr/bin/sh", "/bin/sh"].contains(&lines[2]), "{said}");
+    assert_eq!(lines.len(), 3, "{said}");
+    let said = run_in(image, "1000:1000", WRITES).await;
+    assert!(!said.contains("writable"), "{said}");
+    // Nothing that was installed stands before a folder of the system.
+    let path = exec(&format!("proofcell-{}-app", run.id), &["printenv", "PATH"]).await;
+    assert!(path.trim().ends_with(":/opt/pc/bin"), "{path}");
 }

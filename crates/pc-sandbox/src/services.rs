@@ -128,13 +128,18 @@ pub(crate) fn definition(kind: ServiceKind) -> Service {
     }
 }
 
-/// Connection variables the app needs for its databases. With `keep`, what `env` already
-/// says stands: a Python app's address names its driver, which only the plan knows.
-pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>, keep: bool) {
+/// Connection variables the app needs for its databases. The address is always the sandbox's,
+/// whatever `env` said. For a Python app (`drivers`) the scheme of what it said is kept,
+/// because it names the library that connects, and nothing else of it.
+pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>, drivers: bool) {
     for spec in specs {
         let service = definition(spec.kind);
-        if !spec.env.is_empty() && !(keep && env.contains_key(&spec.env)) {
-            env.insert(spec.env.clone(), service.url.to_owned());
+        if !spec.env.is_empty() {
+            let url = match drivers {
+                true => with_scheme(spec.kind, env.get(&spec.env), service.url),
+                false => service.url.to_owned(),
+            };
+            env.insert(spec.env.clone(), url);
         }
         // `new Pool()` with no arguments reads these.
         if spec.kind == ServiceKind::Postgres {
@@ -150,6 +155,26 @@ pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>,
             }
         }
     }
+}
+
+/// `url` with the scheme of `said`, if that is one of this database, such as
+/// `postgresql+asyncpg`. Otherwise the scheme that SQLAlchemy and the drivers take.
+fn with_scheme(kind: ServiceKind, said: Option<&String>, url: &str) -> String {
+    let (usual, rest) = url.split_once("://").unwrap_or(("", url));
+    let (usual, known): (&str, &[&str]) = match kind {
+        // SQLAlchemy refuses `postgres://`.
+        ServiceKind::Postgres => ("postgresql", &["postgresql", "postgres"]),
+        ServiceKind::Mysql => (usual, &["mysql", "mariadb"]),
+        ServiceKind::Mongo | ServiceKind::Redis => (usual, &[]),
+    };
+    let of_this = |scheme: &&str| {
+        let (name, driver) = scheme.split_once('+').unwrap_or((scheme, "driver"));
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        known.contains(&name) && !driver.is_empty() && driver.chars().all(plain)
+    };
+    let said = said.and_then(|value| value.split_once("://"));
+    let scheme = said.map(|(scheme, _)| scheme).filter(of_this);
+    format!("{}://{rest}", scheme.unwrap_or(usual))
 }
 
 /// What the container may write to, all of it in memory and bounded.
@@ -272,4 +297,48 @@ fn read_seed(root: &Path, seed: &str) -> Result<Vec<u8>> {
         "seed file {seed} holds a private key"
     );
     Ok(data)
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    fn address(kind: ServiceKind, said: Option<&str>, drivers: bool) -> String {
+        let spec = ServiceSpec {
+            kind,
+            env: "DATABASE_URL".to_owned(),
+            seed: None,
+        };
+        let said = said.map(|v| ("DATABASE_URL".to_owned(), v.to_owned()));
+        let mut env: BTreeMap<String, String> = said.into_iter().collect();
+        app_env(std::slice::from_ref(&spec), &mut env, drivers);
+        env["DATABASE_URL"].clone()
+    }
+
+    #[test]
+    fn only_the_sandbox_address_reaches_the_app() {
+        use ServiceKind::{Mysql, Postgres};
+        let at = "://proofcell:proofcell-fake@postgres:5432/app";
+        for (said, scheme) in [
+            (
+                Some("postgresql+asyncpg://me:s3cret@db.prod/x"),
+                "postgresql+asyncpg",
+            ),
+            (Some("postgres://me:s3cret@db.prod/x"), "postgres"),
+            (Some("sqlite:///./x.db"), "postgresql"),
+            (Some("s3cret"), "postgresql"),
+            (Some("postgresql+s3cret@x://y"), "postgresql"),
+            (None, "postgresql"),
+        ] {
+            assert_eq!(address(Postgres, said, true), format!("{scheme}{at}"));
+        }
+        let mysql = address(Mysql, Some("mysql+pymysql://me:s3cret@db/x"), true);
+        assert_eq!(
+            mysql,
+            "mysql+pymysql://proofcell:proofcell-fake@mysql:3306/app"
+        );
+        // Node: the sandbox's own form, as before.
+        let node = address(Postgres, Some("postgresql://me:s3cret@db/x"), false);
+        assert_eq!(node, format!("postgres{at}"));
+    }
 }

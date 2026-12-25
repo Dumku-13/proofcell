@@ -16,10 +16,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
+/// Why a package without a wheel is not installed.
+pub(crate) const NO_WHEEL: &str =
+    "pypi.org has no wheel of it that fits, and building it would run its code during the install";
+/// Where pip puts the packages: the only place its user can write to. Not on pip's own path.
+const PREFIX: &str = "/opt/pc";
+/// Who runs pip: neither root nor the app.
+const BUILD_USER: &str = "1500:1500";
+/// Added to the system's packages after the install, so that the app, and nothing that ran
+/// during the install, finds what was installed. `addsitedir` also reads the `.pth` files of
+/// the packages themselves, which a plain path would not.
+const PTH: &str = "import site; site.addsitedir('/opt/pc/lib/python3.13/site-packages')\n";
 /// Marks installed packages that are on the Python image, for the cache's arithmetic.
 pub(crate) const FROM_LABEL: &str = "proofcell.from";
-/// The user of the app, which the Python image does not have.
-pub(crate) const USER: &str = "app";
+/// The app's user, by number: a name would be looked up in a file of the image.
+pub(crate) const USER: &str = "1000:1000";
 /// Any list of packages larger than this is not read.
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
 const MAX_LISTS: usize = 20;
@@ -40,9 +51,9 @@ def __getattr__(name):
 "#;
 /// `--isolated`: no environment variable and no configuration of a user. `--only-binary`:
 /// no package is built, so none of its code runs.
-const PIP_INSTALL: &str = "python -I -m pip --isolated install --only-binary :all: \
+const PIP_INSTALL: &str = "/usr/local/bin/python -I -m pip --isolated install --only-binary :all: \
     --index-url https://pypi.org/simple --no-input --no-cache-dir --disable-pip-version-check \
-    -r requirements.txt -c constraints.txt";
+    --ignore-installed --no-warn-script-location -r requirements.txt -c constraints.txt";
 
 fn rx(pattern: &str) -> Regex {
     // Constant patterns, all built by the tests.
@@ -275,8 +286,8 @@ struct Install {
     constraints: String,
     /// May be left out if there is no wheel.
     optional: Vec<String>,
-    /// Asked for by the plan and not installed.
-    missing: Vec<String>,
+    /// Not installed, with why.
+    missing: BTreeMap<String, &'static str>,
     unpinned: Vec<String>,
 }
 
@@ -306,11 +317,10 @@ fn install(
                 "build",
                 &format!("refused {name}, which is not installed: {BY_ADDRESS}"),
             );
-            install.missing.push(name);
             continue;
         }
         if without.contains(&name) {
-            install.missing.push(name);
+            install.missing.insert(name, NO_WHEEL);
             continue;
         }
         let extras = listed.packages.get(&name).into_iter().flatten();
@@ -326,6 +336,10 @@ fn install(
         if !ESSENTIAL.contains(&name.as_str()) {
             install.optional.push(name);
         }
+    }
+    // Also those the plan already leaves out: the app may run without them, differently.
+    for name in &listed.by_address {
+        install.missing.insert(name.clone(), BY_ADDRESS);
     }
     for (name, lines) in &listed.versions {
         if !without.contains(name) && !listed.by_address.contains(name) {
@@ -423,6 +437,7 @@ pub(crate) fn context(
     }
 
     let installed = BTreeMap::from([
+        ("pc-site/pc_deps.pth".to_owned(), PTH.as_bytes().to_vec()),
         (
             "deps/requirements.txt".to_owned(),
             install.requirements.into_bytes(),
@@ -438,12 +453,19 @@ pub(crate) fn context(
     ];
     let steps = [
         format!(
-            "RUN useradd --uid 1000 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin \
-             {USER}"
+            "RUN /usr/sbin/useradd --uid 1000 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin \
+             app && /usr/sbin/useradd --uid 1500 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin \
+             build && /bin/mkdir {PREFIX} && /bin/chown build: {PREFIX}"
         ),
         "WORKDIR /pc-deps".to_owned(),
         "COPY deps/ ./".to_owned(),
-        format!("RUN {PIP_INSTALL}"),
+        format!("USER {BUILD_USER}"),
+        format!("RUN {PIP_INSTALL} --prefix {PREFIX}"),
+        // Nothing of Python runs after this.
+        "USER 0:0".to_owned(),
+        "COPY pc-site/ /usr/local/lib/python3.13/site-packages/".to_owned(),
+        // Behind the system's folders: no package can stand in for a program of the system.
+        format!("ENV PATH=$PATH:{PREFIX}/bin"),
         "WORKDIR /app".to_owned(),
         "WORKDIR /srv".to_owned(),
     ];
@@ -461,7 +483,7 @@ pub(crate) fn context(
         scripted: Vec::new(),
         placeholders,
         optional: install.optional,
-        missing: install.missing,
+        missing: install.missing.into_iter().collect(),
     })
 }
 
@@ -523,7 +545,7 @@ mod tests {
             given.constraints,
             "fastapi==1.0\ninject==1\nmarker==1 ; python_version > '3'\n"
         );
-        assert_eq!(given.missing, ["gitpkg", "urlpkg"]);
+        assert!(given.missing.keys().eq(["gitpkg", "urlpkg"]));
         assert!(found.other_index);
         let said = format!("{:?} {:?}", found.left_out, sink.events());
         assert!(!said.contains("hunter2"), "{said}");
@@ -537,7 +559,7 @@ mod tests {
         let given = install(&found, &plan, &without, &MemorySink::default());
         assert_eq!(given.requirements, "fastapi\nuvicorn\n");
         assert_eq!(given.constraints, "fastapi==1.0\n");
-        assert_eq!(given.missing, ["docopt"]);
+        assert!(given.missing.keys().eq(["docopt"]));
         assert!(given.optional.is_empty());
 
         let said = "ERROR: No matching distribution found for Doc_Opt==0.6.2";
@@ -553,18 +575,47 @@ mod tests {
     }
 
     #[test]
-    fn a_python_app_keeps_the_database_address_of_the_plan() {
-        let spec = pc_core::ServiceSpec {
-            kind: pc_core::ServiceKind::Postgres,
-            env: "DATABASE_URL".to_owned(),
-            seed: None,
+    fn every_package_that_is_not_installed_is_reported_with_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let lists = "docopt==0.6.2\nhidden @ https://x.invalid/h.whl\nfastapi==1.0\n";
+        std::fs::write(dir.path().join("requirements.txt"), lists).unwrap();
+        let plan = BuildPlan {
+            stack: pc_core::Stack::Fastapi,
+            entry: "main.py".to_owned(),
+            asgi: Some("main:app".to_owned()),
+            files: Vec::new(),
+            excluded: 0,
+            stub_modules: Vec::new(),
+            placeholders: Vec::new(),
+            // `hidden` is not in the plan: the analyzer already left it out.
+            packages: vec!["docopt".to_owned(), "fastapi".to_owned()],
+            env: BTreeMap::new(),
+            services: Vec::new(),
         };
-        let planned = "postgresql+psycopg://u:p@postgres/db".to_owned();
-        for keep in [true, false] {
-            let mut env = BTreeMap::from([("DATABASE_URL".to_owned(), planned.clone())]);
-            crate::services::app_env(std::slice::from_ref(&spec), &mut env, keep);
-            assert_eq!(env["DATABASE_URL"] == planned, keep, "{env:?}");
-        }
+        let owner = ImageOwner {
+            instance: "i",
+            project: "p",
+        };
+        let root = dir.path().canonicalize().unwrap();
+        let built = context(
+            dir.path(),
+            &root,
+            &plan,
+            BTreeMap::new(),
+            Vec::new(),
+            owner,
+            "base",
+            &BTreeSet::from(["docopt".to_owned()]),
+            &MemorySink::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            built.missing,
+            [
+                ("docopt".to_owned(), NO_WHEEL),
+                ("hidden".to_owned(), BY_ADDRESS)
+            ]
+        );
     }
 
     #[test]
