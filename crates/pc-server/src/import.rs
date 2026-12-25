@@ -1,22 +1,11 @@
 //! Copies a repository into our workspace. The original is only ever read.
 
 use anyhow::{Context, Result, ensure};
-use pc_analyzer::is_plain_file;
+use pc_analyzer::{is_plain_file, is_python_leftover};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const SKIP_DIRS: [&str; 4] = ["node_modules", ".git", ".next", "coverage"];
-
-/// Installed packages and caches of Python. A folder that is only called `env` can be the
-/// project's own, so what tells a virtual environment is the file that every one has.
-fn is_python_leftover(dir: &Path, name: &str) -> bool {
-    match name {
-        "env" => is_plain_file(&dir.join("pyvenv.cfg")),
-        _ => {
-            pc_analyzer::PYTHON_SKIP_DIRS.contains(&name) || is_plain_file(&dir.join("pyvenv.cfg"))
-        }
-    }
-}
 
 /// Shown in the folder picker, so it only looks at what is in the folder itself.
 pub fn looks_like_a_project(dir: &Path) -> bool {

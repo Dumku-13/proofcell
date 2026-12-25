@@ -197,7 +197,7 @@ fn python_files(root: &Path, skipped: &mut Vec<(String, String)>) -> Vec<String>
                 continue;
             };
             if kind.is_dir() {
-                let left_out = pc_analyzer::PYTHON_SKIP_DIRS.contains(&name.as_str())
+                let left_out = pc_analyzer::is_python_leftover(&path, &name)
                     || matches!(name.as_str(), "node_modules" | ".git");
                 if !left_out {
                     folders.push(path);

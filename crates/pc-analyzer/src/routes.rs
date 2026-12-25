@@ -349,6 +349,7 @@ impl<'a> Walk<'_, 'a> {
                         file: path_file.clone(),
                         line,
                         examples: vec![],
+                        form: false,
                     })
             })
             .collect();

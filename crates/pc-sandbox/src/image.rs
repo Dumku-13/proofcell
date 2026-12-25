@@ -114,7 +114,7 @@ pub(crate) struct Context_ {
     /// Python packages that may be left out if pypi.org has no wheel of them.
     pub optional: Vec<String>,
     /// Python packages that are not installed, each with why.
-    pub missing: Vec<(String, &'static str)>,
+    pub missing: Vec<(String, String)>,
 }
 
 /// Refuses anything but a relative path that stays where it is put.
@@ -1303,6 +1303,7 @@ mod tests {
             entry: "server.js".into(),
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             packages: vec!["express".into(), "ghost".into()],
+            not_installed: BTreeMap::new(),
             ..Default::default()
         }
     }

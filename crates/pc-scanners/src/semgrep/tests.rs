@@ -135,6 +135,19 @@ fn a_fastapi_job_leaves_out_the_dependencies_of_the_project() {
 }
 
 #[test]
+fn a_folder_of_the_project_called_env_is_read() {
+    let dir = project(&[
+        ("main.py", "import env.keys\n"),
+        ("env/keys.py", "x = 1\n"),
+        ("sandbox/pyvenv.cfg", ""),
+        ("sandbox/lib/x.py", "x = 1\n"),
+    ]);
+    let job = job(dir.path(), Stack::Fastapi).unwrap();
+    assert!(names(&job).contains(&"code/env/keys.py"));
+    assert!(!names(&job).contains(&"code/sandbox/lib/x.py"));
+}
+
+#[test]
 fn a_file_that_cannot_go_into_the_job_is_named() {
     let dir = project(&[("server.js", "1;\n"), ("big.js", "")]);
     std::fs::write(dir.path().join("big.js"), vec![b' '; 1024 * 1024 + 1]).unwrap();

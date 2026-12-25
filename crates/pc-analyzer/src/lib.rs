@@ -35,7 +35,7 @@ mod usage_tests;
 pub use config::load_config;
 
 pub use select::is_secret;
-pub use stack::{PYTHON_SKIP_DIRS, is_plain_file, is_python_leftover, stack};
+pub use stack::{is_plain_file, is_python_leftover, stack};
 
 /// Packages the sandbox replaces with a stand-in of its own, and why. Each needs an install
 /// script for its native part, and those are never run.
@@ -174,6 +174,7 @@ impl Express {
             stub_modules: selection.stubbed.into_iter().collect(),
             placeholders: selection.placeholders,
             packages: selection.packages.into_iter().collect(),
+            not_installed: Default::default(),
             env,
             services: selection.services,
         })

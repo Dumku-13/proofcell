@@ -231,6 +231,7 @@ mod tests {
                     file: "server.js".into(),
                     line: 1,
                     examples: examples.iter().map(|e| (*e).to_owned()).collect(),
+                    form: false,
                 })
                 .collect(),
         }

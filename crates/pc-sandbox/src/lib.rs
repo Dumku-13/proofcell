@@ -986,7 +986,7 @@ mod mocked_tests {
             scripted: Vec::new(),
             placeholders: Vec::new(),
             optional: Vec::new(),
-            missing: vec![("docopt".to_owned(), python::NO_WHEEL)],
+            missing: vec![("docopt".to_owned(), python::NO_WHEEL.to_owned())],
         };
         let said = not_the_real_thing(&context, None);
         assert_eq!(said.len(), 1, "{said:?}");

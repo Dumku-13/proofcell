@@ -75,6 +75,8 @@ pub fn trace(root: &Path, endpoint: &Endpoint) -> anyhow::Result<DependencyGraph
 pub fn load_config(root: &Path) -> anyhow::Result<ProjectConfig>; // default when absent; entry detected
 pub fn plan(root: &Path, endpoint: &Endpoint) -> anyhow::Result<BuildPlan>;
 
+// `Endpoint.params`: `Param.form` is true for a body field that FastAPI takes from a form, so the body is sent urlencoded.
+
 /// What the sandbox must contain for one endpoint.
 pub struct BuildPlan {
     pub stack: Stack,
@@ -84,6 +86,7 @@ pub struct BuildPlan {
     pub excluded: u32,               // project files left out
     pub stub_modules: Vec<String>,   // sibling routers replaced by an empty router
     pub packages: Vec<String>,       // npm or PyPI packages the kept files need, by the name they are installed under
+    pub not_installed: BTreeMap<String, String>, // left out on purpose, with why; the sandbox names them in `mocked`
     pub env: BTreeMap<String, String>, // fake values for every variable that is read
     pub services: Vec<ServiceSpec>,
     pub placeholders: Vec<String>,   // files to make up, from proofcell.json: empty, a .json file holds {}

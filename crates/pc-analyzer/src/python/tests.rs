@@ -1009,3 +1009,19 @@ fn the_engine_fixtures_are_read_whole() {
         }
     }
 }
+
+#[test]
+fn fields_of_a_form_are_marked_and_fields_of_json_are_not() {
+    let form = "from fastapi import FastAPI, Form\napp = FastAPI()\n@app.post('/a')\n\
+                def a(q: str, title: str = Form(...)):\n    return title\n";
+    let json = "from fastapi import FastAPI\nfrom pydantic import BaseModel\napp = FastAPI()\n\
+                class Note(BaseModel):\n    title: str\n@app.post('/a')\n\
+                def a(note: Note):\n    return note\n";
+    for (source, expected) in [(form, true), (json, false)] {
+        let (endpoint, _, _) = looked_at(source, "POST /a");
+        let title = endpoint.params.iter().find(|p| p.name == "title").unwrap();
+        assert_eq!(title.location, ParamLocation::Body);
+        assert_eq!(title.form, expected);
+        assert!(!endpoint.params.iter().any(|p| p.name == "q" && p.form));
+    }
+}

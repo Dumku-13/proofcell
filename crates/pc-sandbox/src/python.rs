@@ -287,7 +287,7 @@ struct Install {
     /// May be left out if there is no wheel.
     optional: Vec<String>,
     /// Not installed, with why.
-    missing: BTreeMap<String, &'static str>,
+    missing: BTreeMap<String, String>,
     unpinned: Vec<String>,
 }
 
@@ -320,7 +320,7 @@ fn install(
             continue;
         }
         if without.contains(&name) {
-            install.missing.insert(name, NO_WHEEL);
+            install.missing.insert(name, NO_WHEEL.to_owned());
             continue;
         }
         let extras = listed.packages.get(&name).into_iter().flatten();
@@ -339,7 +339,7 @@ fn install(
     }
     // Also those the plan already leaves out: the app may run without them, differently.
     for name in &listed.by_address {
-        install.missing.insert(name.clone(), BY_ADDRESS);
+        install.missing.insert(name.clone(), BY_ADDRESS.to_owned());
     }
     for (name, lines) in &listed.versions {
         if !without.contains(name) && !listed.by_address.contains(name) {
@@ -414,7 +414,12 @@ pub(crate) fn context(
              pypi.org only",
         );
     }
-    let install = install(&listed, &plan.packages, without, sink);
+    let mut install = install(&listed, &plan.packages, without, sink);
+    for (name, why) in &plan.not_installed {
+        let why = why.strip_prefix("not installed: ").unwrap_or(why);
+        let known = install.missing.entry(name.clone());
+        known.or_insert_with(|| why.to_owned());
+    }
     let in_project_file = || {
         let file = read_inside(root, canonical_root, "pyproject.toml");
         file.is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("uvicorn"))
@@ -589,6 +594,10 @@ mod tests {
             placeholders: Vec::new(),
             // `hidden` is not in the plan: the analyzer already left it out.
             packages: vec!["docopt".to_owned(), "fastapi".to_owned()],
+            not_installed: BTreeMap::from([(
+                "ourlib".to_owned(),
+                "not installed: from another index".to_owned(),
+            )]),
             env: BTreeMap::new(),
             services: Vec::new(),
         };
@@ -612,8 +621,9 @@ mod tests {
         assert_eq!(
             built.missing,
             [
-                ("docopt".to_owned(), NO_WHEEL),
-                ("hidden".to_owned(), BY_ADDRESS)
+                ("docopt".to_owned(), NO_WHEEL.to_owned()),
+                ("hidden".to_owned(), BY_ADDRESS.to_owned()),
+                ("ourlib".to_owned(), "from another index".to_owned()),
             ]
         );
     }

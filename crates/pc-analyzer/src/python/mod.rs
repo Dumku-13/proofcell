@@ -280,6 +280,11 @@ impl Workspace {
                 .collect(),
             placeholders: selection.placeholders,
             packages: selection.packages.into_iter().collect(),
+            not_installed: selection
+                .not_installed
+                .into_iter()
+                .map(|(name, why)| (name, why.to_owned()))
+                .collect(),
             env: selection.env,
             services: selection.services,
         })

@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use pc_analyzer::npm::{Inventory, inventory, inventory_from};
+use pc_analyzer::pypi;
 use pc_core::guard::GuardError;
 use pc_core::{Advisory, DependencyReport, Project, Stack};
 use pc_deps::{Component, Ecosystem, MAX_PACKAGES, Osv, PackageVersion, sbom};
@@ -25,13 +26,6 @@ use uuid::Uuid;
 struct Checked {
     at: DateTime<Utc>,
     advisories: Vec<Advisory>,
-}
-
-// Until `pc_analyzer::pypi` is merged.
-mod pypi {
-    pub fn inventory(_: &std::path::Path) -> Result<super::Inventory, String> {
-        Err("Python packages cannot be listed yet".into())
-    }
 }
 
 type Reply<T> = Result<T, Response>;

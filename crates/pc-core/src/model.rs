@@ -93,6 +93,10 @@ pub struct Param {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<String>>")]
     pub examples: Vec<String>,
+    /// A body field that the endpoint takes from a form and not from JSON (FastAPI's `Form`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub form: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -372,6 +376,10 @@ pub struct BuildPlan {
     pub placeholders: Vec<String>,
     /// npm or PyPI packages the kept files need, by the name they are installed under.
     pub packages: Vec<String>,
+    /// Packages the kept files import that are left out on purpose, each with why. The app
+    /// may behave differently without them, so the sandbox says so in `mocked`.
+    #[serde(default)]
+    pub not_installed: BTreeMap<String, String>,
     /// Fake values for every variable the kept files read.
     pub env: BTreeMap<String, String>,
     pub services: Vec<ServiceSpec>,

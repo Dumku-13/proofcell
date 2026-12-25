@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// Folders of a virtual environment, a build or a tool. `env` among them is only one if it
 /// says so itself: ask [`is_python_leftover`].
-pub const PYTHON_SKIP_DIRS: [&str; 10] = [
+const PYTHON_SKIP_DIRS: [&str; 10] = [
     ".venv",
     "venv",
     "env",

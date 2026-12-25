@@ -386,6 +386,7 @@ impl<'a> Walk<'_, 'a> {
                     file: paths[i.file].clone(),
                     line: i.line,
                     examples: told(name, i.examples.clone(), closed, &self.secrets),
+                    form: false,
                 },
                 None => Param {
                     name: name.clone(),
@@ -393,6 +394,7 @@ impl<'a> Walk<'_, 'a> {
                     file: file.clone(),
                     line: route.line,
                     examples: Vec::new(),
+                    form: false,
                 },
             });
         }
@@ -402,6 +404,8 @@ impl<'a> Walk<'_, 'a> {
             }
             params.push(Param {
                 examples: told(&input.name, input.examples, closed, &self.secrets),
+                // FastAPI reads a body either as a form or as JSON, never partly.
+                form: read.form && input.location == ParamLocation::Body,
                 name: input.name,
                 location: input.location,
                 file: paths[input.file].clone(),

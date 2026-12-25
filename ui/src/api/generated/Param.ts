@@ -10,4 +10,8 @@ name: string, location: ParamLocation, file: string, line: number,
  * A few values the source says the endpoint accepts, best first, e.g. from a comparison, a
  * list or a validator. For forming an ordinary request; never a secret. Empty if unknown.
  */
-examples?: Array<string>, };
+examples?: Array<string>, 
+/**
+ * A body field that the endpoint takes from a form and not from JSON (FastAPI's `Form`).
+ */
+form?: boolean, };

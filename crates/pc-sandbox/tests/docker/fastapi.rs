@@ -38,6 +38,7 @@ fn plan(files: &[&str], packages: &[&str], stubs: &[&str]) -> BuildPlan {
         stub_modules: owned(stubs),
         placeholders: Vec::new(),
         packages: owned(packages),
+        not_installed: BTreeMap::new(),
         env: BTreeMap::new(),
         services: Vec::new(),
     }

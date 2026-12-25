@@ -75,6 +75,7 @@ pub(crate) fn uploads(
         file: file.clone(),
         line: *line,
         examples: vec![],
+        form: false,
     };
     if !names.is_empty() {
         read.retain(|p| p.location != ParamLocation::File);
@@ -301,6 +302,7 @@ impl<'a> Scan<'_, 'a, '_> {
             file: self.interp.files[self.func.file].path.clone(),
             line: node.start_position().row as u32 + 1,
             examples: vec![],
+            form: false,
         });
     }
 
