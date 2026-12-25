@@ -4,7 +4,9 @@
 mod common;
 
 use common::{DockerTarget, config, endpoint};
-use pc_core::{AuthzMatrix, CheckResult, Endpoint, EventKind, Finding, MemorySink, Suite};
+use pc_core::{
+    AuthzMatrix, CheckOutcome, CheckResult, Endpoint, EventKind, Finding, MemorySink, Suite,
+};
 use pc_scanners::{DynamicContext, run_dynamic};
 
 struct Run {
@@ -307,4 +309,23 @@ async fn template_injection_computed_result() {
         &["ssti.computed"],
     )
     .await;
+}
+
+/// FastAPI refuses JSON with 422 where it expects a form, so every request has to be one.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_fastapi_form_is_sent_as_a_form() {
+    let endpoint = endpoint(
+        "POST",
+        "/v1/notes",
+        "src/notes/routes.py",
+        &[],
+        &["form:title", "form:body"],
+    );
+    let run = run("engine-fastapi-src", &endpoint).await;
+    assert!(run.findings.is_empty(), "{}", run.describe());
+    let sql = run.checks.iter().find(|c| c.rule_id == "sqli.error-based");
+    let sql = sql.unwrap();
+    assert_eq!(sql.outcome, CheckOutcome::Passed, "{}", run.describe());
+    assert_eq!(sql.covered, ["body", "title"], "{}", run.describe());
 }

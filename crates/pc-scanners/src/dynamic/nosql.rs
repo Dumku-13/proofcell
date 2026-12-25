@@ -34,10 +34,7 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
         return Ok(());
     }
     if base.spec.is_form() {
-        r.skip(
-            META,
-            "the endpoint takes an upload form, which carries only text",
-        );
+        r.skip(META, "the endpoint takes a form, which carries only text");
         return Ok(());
     }
     let has_body_input = base

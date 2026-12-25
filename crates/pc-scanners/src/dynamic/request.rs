@@ -57,6 +57,9 @@ pub(crate) struct Spec {
     pub body: Option<Value>,
     /// The name of the file in each upload field. The endpoint then gets a form, not JSON.
     pub files: Option<BTreeMap<String, String>>,
+    /// The endpoint takes the body's fields from a form (FastAPI's `Form`), so they are sent
+    /// url-encoded; multipart if it also takes a file.
+    urlencoded: bool,
     /// Sent instead of `body`, with this content type.
     pub raw_body: Option<(String, String)>,
     /// Key of the input that was replaced or left out last.
@@ -172,20 +175,41 @@ const BOUNDARY: &str = "----proofcell-form-7d1f0c52";
 /// The name of an uploaded file where the sample gives none.
 const FILE_NAME: &str = "test.txt";
 
+/// The fields of a form, in order. A list is its values under the same name, which is how
+/// FastAPI reads one; anything else that is not text is written as JSON.
+fn form_fields(fields: Option<&Value>, lists: bool) -> Vec<(&str, String)> {
+    let mut out = Vec::new();
+    for (name, value) in fields.and_then(Value::as_object).into_iter().flatten() {
+        match value {
+            Value::Array(items) if lists => {
+                out.extend(items.iter().map(|item| (name.as_str(), text_of(item))));
+            }
+            other => out.push((name.as_str(), text_of(other))),
+        }
+    }
+    out
+}
+
+fn urlencoded(fields: Option<&Value>) -> String {
+    let pairs: Vec<String> = form_fields(fields, true)
+        .iter()
+        .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
+        .collect();
+    pairs.join("&")
+}
+
 /// A form as a browser sends it. The files hold a line of text; their type follows their name.
-fn multipart(fields: Option<&Value>, files: &BTreeMap<String, String>) -> String {
+fn multipart(fields: Option<&Value>, lists: bool, files: &BTreeMap<String, String>) -> String {
     let quoted = |name: &str| {
         name.replace('"', "%22")
             .replace('\r', "%0D")
             .replace('\n', "%0A")
     };
     let mut form = String::new();
-    let fields = fields.and_then(Value::as_object).into_iter().flatten();
-    for (name, value) in fields {
+    for (name, value) in form_fields(fields, lists) {
         form.push_str(&format!(
-            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
-            quoted(name),
-            text_of(value)
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n",
+            quoted(name)
         ));
     }
     for (name, file) in files {
@@ -212,9 +236,9 @@ fn multipart(fields: Option<&Value>, files: &BTreeMap<String, String>) -> String
 }
 
 impl Spec {
-    /// Whether the endpoint gets an upload form, so that JSON would say nothing about it.
+    /// Whether the endpoint gets a form, so that JSON would say nothing about it.
     pub fn is_form(&self) -> bool {
-        self.files.is_some()
+        self.files.is_some() || self.urlencoded
     }
 
     pub fn method(&self) -> &str {
@@ -245,7 +269,14 @@ impl Spec {
             (None, fields) if let Some(files) = &self.files => {
                 let kind = format!("multipart/form-data; boundary={BOUNDARY}");
                 headers.insert("content-type".into(), kind);
-                Some(multipart(fields.as_ref(), files))
+                Some(multipart(fields.as_ref(), self.urlencoded, files))
+            }
+            (None, fields)
+                if self.urlencoded && !matches!(self.method.as_str(), "GET" | "HEAD") =>
+            {
+                let kind = "application/x-www-form-urlencoded".into();
+                headers.insert("content-type".into(), kind);
+                Some(urlencoded(fields.as_ref()))
             }
             (Some((kind, text)), _) => {
                 headers.insert("content-type".into(), kind.clone());
@@ -548,6 +579,10 @@ pub(crate) fn spec_with_values(
         method,
         template: endpoint.path.clone(),
         body: sample.body.clone(),
+        urlencoded: endpoint
+            .params
+            .iter()
+            .any(|p| p.location == ParamLocation::Body && p.form),
         ..Spec::default()
     };
     for name in path_params(&endpoint.path) {
@@ -1021,6 +1056,87 @@ mod tests {
         assert!(form.contains("filename=\"cat.png\"\r\nContent-Type: image/png"));
         assert!(form.contains("name=\"title\"\r\n\r\nCat\r\n"));
         assert_eq!(form.matches("name=\"photo\"").count(), 1);
+    }
+
+    #[test]
+    fn form_fields_are_sent_as_a_form_in_every_request() {
+        let param = |name: &str, location, form| pc_core::Param {
+            name: name.into(),
+            location,
+            file: "main.py".into(),
+            line: 1,
+            examples: vec![],
+            form,
+        };
+        let mut endpoint = Endpoint {
+            id: "POST /notes".into(),
+            method: "POST".into(),
+            path: "/notes".into(),
+            file: "main.py".into(),
+            line: 1,
+            handler: None,
+            handler_file: None,
+            handler_line: None,
+            middlewares: vec![],
+            params: vec![
+                param("title", ParamLocation::Body, true),
+                param("body", ParamLocation::Body, true),
+            ],
+        };
+        let config = ProjectConfig::default();
+        let spec = spec_for(&endpoint, &config, None);
+        let sent = spec.build();
+        assert_eq!(
+            sent.headers["content-type"],
+            "application/x-www-form-urlencoded"
+        );
+        assert_eq!(sent.body.as_deref(), Some("body=test&title=test"));
+        assert!(spec.is_form());
+
+        // A probe is encoded like the rest, and cannot add a field of its own.
+        let title = Input {
+            name: "title".into(),
+            location: ParamLocation::Body,
+        };
+        let probed = spec.with(&title, "a b&body=x'").build();
+        assert_eq!(probed.headers, sent.headers);
+        assert_eq!(
+            probed.body.as_deref(),
+            Some("body=test&title=a%20b%26body%3Dx%27")
+        );
+        assert_eq!(
+            spec.without(&title).build().body.as_deref(),
+            Some("body=test")
+        );
+        let body = Input {
+            name: "body".into(),
+            location: ParamLocation::Body,
+        };
+        let empty = spec.without(&title).without(&body).build();
+        assert_eq!(empty.body.as_deref(), Some(""));
+        assert_eq!(empty.headers, sent.headers);
+        // A list is its values under one name.
+        let listed = spec.with(&title, serde_json::json!(["a", "b"])).build();
+        assert_eq!(listed.body.as_deref(), Some("body=test&title=a&title=b"));
+
+        // With a file it is multipart.
+        endpoint
+            .params
+            .push(param("doc", ParamLocation::File, true));
+        let upload = spec_for(&endpoint, &config, None).build();
+        assert!(upload.headers["content-type"].starts_with("multipart/form-data; boundary="));
+        assert!(
+            upload
+                .body
+                .unwrap()
+                .contains("name=\"title\"\r\n\r\ntest\r\n")
+        );
+
+        // Without the mark a body is JSON, as before.
+        endpoint.params = vec![param("title", ParamLocation::Body, false)];
+        let json = spec_for(&endpoint, &config, None).build();
+        assert_eq!(json.headers["content-type"], "application/json");
+        assert_eq!(json.body.as_deref(), Some(r#"{"title":"test"}"#));
     }
 
     #[test]

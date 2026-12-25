@@ -40,7 +40,7 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
             continue;
         }
         if needs_body && base.spec.is_form() {
-            r.skip(meta, "the endpoint takes an upload form, not JSON");
+            r.skip(meta, "the endpoint takes a form, not JSON");
             continue;
         }
         r.begin(meta);

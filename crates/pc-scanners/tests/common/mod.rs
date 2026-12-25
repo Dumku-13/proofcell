@@ -16,10 +16,11 @@ use pc_core::{
     ProjectConfig, Target, TargetError,
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
@@ -37,8 +38,24 @@ pub fn fixtures() -> PathBuf {
 }
 
 pub fn config(fixture: &str) -> ProjectConfig {
-    let text = std::fs::read_to_string(fixtures().join(fixture).join("proofcell.json")).unwrap();
-    serde_json::from_str(&text).unwrap()
+    let path = fixtures().join(fixture).join("proofcell.json");
+    if !path.exists() {
+        return ProjectConfig::default();
+    }
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// How a FastAPI fixture is served: the app for uvicorn and, where the fixture does not list
+/// them itself, its packages.
+fn python_app(fixture: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match fixture {
+        "vuln-fastapi" | "fixed-fastapi" => Some(("app.main:app", None)),
+        "engine-fastapi-src" => Some((
+            "notes.main:app",
+            Some("fastapi==0.168.5\nuvicorn==0.58.0\njinja2==3.1.6\npython-multipart==0.0.32\n"),
+        )),
+        _ => None,
+    }
 }
 
 /// An endpoint as the analyzer would describe it. `params` are `location:name`.
@@ -63,19 +80,20 @@ pub fn endpoint(
             .iter()
             .map(|p| {
                 let (location, name) = p.split_once(':').unwrap();
+                let form = location == "form";
                 Param {
                     name: name.into(),
                     location: match location {
                         "path" => ParamLocation::Path,
                         "query" => ParamLocation::Query,
-                        "body" => ParamLocation::Body,
+                        "body" | "form" => ParamLocation::Body,
                         "header" => ParamLocation::Header,
                         _ => ParamLocation::Cookie,
                     },
                     file: file.into(),
                     line: 1,
                     examples: vec![],
-                    form: false,
+                    form,
                 }
             })
             .collect(),
@@ -110,31 +128,40 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// One cell per fixture, so that each image is built once.
+type Images = HashMap<&'static str, Arc<OnceLock<String>>>;
+
 /// Builds one image per fixture, once per test run. Dependencies are installed
 /// here, with install scripts off; the containers that run them have no network.
 fn image(fixture: &'static str) -> String {
-    static VULN: OnceLock<String> = OnceLock::new();
-    static FIXED: OnceLock<String> = OnceLock::new();
-    let cell = if fixture == "vuln-express" {
-        &VULN
-    } else {
-        &FIXED
-    };
+    static BUILT: LazyLock<std::sync::Mutex<Images>> = LazyLock::new(Default::default);
+    let cell = Arc::clone(BUILT.lock().unwrap().entry(fixture).or_default());
     cell.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
         copy_dir(&fixtures().join(fixture), &dir.path().join("app"));
-        std::fs::write(dir.path().join("relay.js"), include_str!("relay.js")).unwrap();
-        std::fs::write(
-            dir.path().join("Dockerfile"),
+        let dockerfile = if let Some((_, packages)) = python_app(fixture) {
+            if let Some(packages) = packages {
+                std::fs::write(dir.path().join("app/requirements.txt"), packages).unwrap();
+            }
+            std::fs::write(dir.path().join("relay.py"), include_str!("relay.py")).unwrap();
+            "FROM python:3.13-slim\n\
+             WORKDIR /app\n\
+             COPY app/requirements.txt ./\n\
+             RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt\n\
+             COPY app/ ./\n\
+             COPY relay.py /opt/relay.py\n\
+             USER nobody\n"
+        } else {
+            std::fs::write(dir.path().join("relay.js"), include_str!("relay.js")).unwrap();
             "FROM node:24-slim\n\
              WORKDIR /app\n\
              COPY app/package.json app/package-lock.json ./\n\
              RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund\n\
              COPY app/ ./\n\
              COPY relay.js /opt/relay.js\n\
-             USER node\n",
-        )
-        .unwrap();
+             USER node\n"
+        };
+        std::fs::write(dir.path().join("Dockerfile"), dockerfile).unwrap();
         let tag = format!("proofcell-test-{fixture}:scanners");
         let mut args = vec!["build", "-q", "-t", &tag];
         args.extend(LABELS);
@@ -194,8 +221,20 @@ impl DockerTarget {
         let mut env: Vec<String> = config.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
         env.push(format!("SERVICE_TOKEN={}", canaries[0].value));
         env.push(format!("PC_FILE_CANARY={}", canaries[1].value));
+        let python = python_app(fixture);
+        let serve = match python {
+            Some((app, _)) => {
+                env.push("PYTHONUNBUFFERED=1".into());
+                env.push("PYTHONDONTWRITEBYTECODE=1".into());
+                env.push("PYTHONPATH=/app:/app/src".into());
+                let port = config.port.unwrap_or(8000);
+                env.push(format!("PC_PORT={port}"));
+                format!("uvicorn {app} --host 127.0.0.1 --port {port}")
+            }
+            None => "node server.js".to_owned(),
+        };
         let start = format!(
-            "printf %s \"$PC_FILE_CANARY\" > {CANARY_FILE}; unset PC_FILE_CANARY; exec node server.js"
+            "printf %s \"$PC_FILE_CANARY\" > {CANARY_FILE}; unset PC_FILE_CANARY; exec {serve}"
         );
         let mut args = vec![
             "run",
@@ -209,7 +248,7 @@ impl DockerTarget {
             "--security-opt",
             "no-new-privileges",
             "--user",
-            "node",
+            if python.is_some() { "nobody" } else { "node" },
             "--read-only",
             "--tmpfs",
             "/tmp",
@@ -230,8 +269,13 @@ impl DockerTarget {
         args.extend([tag.as_str(), "sh", "-c", &start]);
         docker(&args);
 
+        let relay_command = match python {
+            Some(_) => ["python", "/opt/relay.py"],
+            None => ["node", "/opt/relay.js"],
+        };
         let mut child = tokio::process::Command::new("docker")
-            .args(["exec", "-i", &name, "node", "/opt/relay.js"])
+            .args(["exec", "-i", &name])
+            .args(relay_command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
