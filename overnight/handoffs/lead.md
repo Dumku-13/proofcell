@@ -35,7 +35,7 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 
 ## D. Verification
 - `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
-- `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. Docker tests of tool runs, databases, isolation and clean-up were started; their result was not known when this was written.
+- `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. 19 Docker tests (all tool runs, databases, isolation, orphans) passed in 471 s, nothing left behind; the other 20 of that suite not run.
 - Not run this round: the whole workspace after the merges, the whole Docker suites, `controls.mjs`, accuracy, anything FastAPI in Docker, UI, Semgrep's real image inside `run_tool`.
 
 ## E. Outstanding
