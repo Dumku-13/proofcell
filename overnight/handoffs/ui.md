@@ -1,43 +1,46 @@
 # Handoff: ui
 
-Written by ui 4 on 2026-12-24 at 53% context (pause over).
+Written by ui (round 3) on 2026-12-25 at 56% context, 5-hour plan limit at 96% (resets about 01:50 local).
 
 ## A. Project and role
-UI: everything in `ui/` except `ui/src/api/generated` (made by `cargo test -p pc-core`). React 19, TypeScript, Vite, Tailwind 4, TanStack.
-Worktree `.claude/worktrees/ui-51aae2`, branch `claude/ui-51aae2`. The design idea, decided and built: a lab instrument. Plate (a well per
-endpoint), lanes (a band per request), flush panes and a status bar instead of cards; petrol surfaces, warm off-white primary action,
-Archivo and Commit Mono; no all-caps labels, no decoration. Keep it. Details in `overnight/roles/ui.md`. No Python on this machine.
-The lead is "Proofcell lead 4".
+UI: everything in `ui/` except `ui/src/api/generated`. Round 3 rules `overnight/roles/round-3.md`, tasks "UI" in `OVERNIGHT_TASKS.md`,
+design direction `overnight/roles/ui.md`. Worktree `.claude/worktrees/ui-round-3-d3fd3a`, branch `claude/ui-round-3-d3fd3a`.
 
 ## B. Completed
-Earlier: redesign of every screen; tour; the form for a request that works (merged).
-Task 3 `544a487` (merged by the lead). Task 4 `6c87b7a` + `649abd5` (map lines followable, tab strips wrap on a phone, a filtered
-row says what matched, counts do not break). Tour step for the sample form `1cb1ceb` (never run).
+Task 1 (FastAPI as second stack, Semgrep): `6a5364b` + `18ca855`. `build/proofcell` merged in (`8b9d2b3`, no ui changes by that merge).
 
 ## C. Current work
-None. Head `1cb1ceb`, worktree clean. No processes or watchers of mine running (the memory watcher was stopped).
-Lead 4 is reviewing `649abd5` and `1cb1ceb`, merges, and does the remaining runs on the merged commit themselves.
+None. Head `8b9d2b3`, worktree clean, no uncommitted files, no processes of mine running (mock and pc-server stopped, ports checked).
 
-## D. Verification
-- `649abd5`: flow 8/8, screens 4/4, run 12/12, changed map test 1/1, typecheck, lint.
-- `6c87b7a`: plate 5/5, map 12/12, unit 95/95.
-- `1cb1ceb`: `node --check` and eslint of tour.mjs.
-- Not run: sample and dependencies specs, `pnpm check` build on task 4, screenshots of a followed map line and phone tabs, the tour.
-- "ResizeObserver loop" notices logged in flow.spec while passing; not checked whether older.
+## D. Verification (on the ui/ content of `18ca855`)
+- Passed: `pnpm check` (101 unit tests, build); e2e stack, screens, run (23 tests, axe and phone width included).
+- Passed on `6a5364b`, not rerun after `18ca855`: flow, dependencies, sample, map, plate. `18ca855` changes the Semgrep block's layout
+  and when a result says "Source not tested".
+- Real server (binary of 21:16, its Semgrep a stub): Express sample imported, scan, static-only run, install failure shown; no console errors.
+- Not run: FastAPI against the real server (that binary could not import `fixtures/vuln-fastapi`: "`entry` app.main:app is not a file");
+  a real Semgrep installation (not clicked through, the image download is the user's to start).
+- Screenshots: `.proofcell/ui-r3/before/` and `after/` (names end -d 1440, -m 1024, -p 375; `real-*` are the real server).
 
 ## E. Outstanding
-- Desktop: a filtered match in a cut-off inputs column shows only in the tooltip.
-- Switcher's "Filter endpoints" placeholder not looked at.
+- Tasks 2, 3, 4 not started.
+- Task 2 ideas seen so far: the Changes tab asks for `/sessions/{id}/diff` with no earlier run and logs a 404; "ResizeObserver loop"
+  notices in flow.spec (likely `DependencyMap.tsx` setting state inside its ResizeObserver: wrap in requestAnimationFrame); on the real
+  Express sample the map puts server.js beside the endpoint with crossing lines; on a result, the reason and the Semgrep offer both say
+  "not installed"; a match in a cut-off inputs column only in the tooltip; the "Filter endpoints" switcher never looked at.
+- Task 3: `GET /api/samples` now exists (API.md) and the real server answers it; neither the UI nor the mock uses it yet.
+
+- From lead 8, not yet in the UI or mock: a run without Semgrep has one more check, `static.semgrep` (skipped, or inconclusive if it
+  failed), and for FastAPI `static` is then inconclusive with "0 files read". The mock does not emit it, and `SourceNotTested` shows the
+  first static note, so on the real server it would say "0 files read" instead of why. Take the `static.semgrep` note first, add it to the mock.
+- Lead 8 asked to wait with tasks 2 to 4 until they say to go on (usage is scarce).
 
 ## F. Next actions
-1. Nothing queued. Start nothing; act only if Proofcell lead 4 reports a failure from their runs (all e2e specs, `pnpm check`,
-   screenshots, tour) on the merged commit, and fix only that.
+1. In `ui/dev/mock-server.mjs` add `GET /api/samples` as in API.md, then a `samplesQuery` in `ui/src/api/queries.ts` and offer the
+   samples on the empty Overview and on Import (404 or empty list: no offer). Failing browser test first.
+2. Task 2, every screen at 1440/1024/375, starting with the list in E. 3. Task 4.
+4. After the lead rebuilds `pc-server`, run the FastAPI screens against it.
 
 ## G. Constraints
-Real Docker runs are allowed again (lead 3), only with a server built from build/proofcell with `2307918`. The tour waits for the lead.
-Own only `ui/`. No API of your own invention; the mock server is for development and tests only. Every Playwright run through
-`overnight/heavy.mjs`, in the foreground and in parts (memory is short). Install nothing. Stop your own servers, delete your own projects.
-Weekly usage 87% on 2026-12-24: keep reads and runs targeted.
-
----
-Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack ui --code d7f478 --next "<your first action, in your own words>"`
+Own only `ui/`. Every Playwright run and build through `node overnight/heavy.mjs`. Vite allows one dev server per project: stop `dev:mock`
+before the specs. Stop only your own processes, by id. No installs without cause; downloads are the user's to approve.
+`ui/dev/mock-fastapi/` is made-up source the mock only displays (it has a planted shell=True on purpose).
