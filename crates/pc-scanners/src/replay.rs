@@ -113,7 +113,8 @@ fn judge(finding: &Finding, response: &HttpResponse) -> Option<bool> {
             // not, from this alone.
             let before = finding.evidence.response.as_ref().map(|r| r.status);
             match before {
-                Some(before) if ok(before) && matches!(response.status, 401 | 403 | 404) => {
+                // 422 is how FastAPI refuses an input that does not fit.
+                Some(before) if ok(before) && matches!(response.status, 401 | 403 | 404 | 422) => {
                     Some(false)
                 }
                 _ => None,
@@ -363,6 +364,7 @@ mod tests {
             &["old-file-content"],
         );
         assert_eq!(reproduces(&found, &response(404, "not found")), Some(false));
+        assert_eq!(reproduces(&found, &response(422, "not valid")), Some(false));
         // Still 200, but the content is a fresh sandbox's own canary: unsettled.
         assert_eq!(reproduces(&found, &response(200, "new-file-content")), None);
     }

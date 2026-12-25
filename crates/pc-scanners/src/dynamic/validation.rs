@@ -6,7 +6,7 @@
 
 use super::injection::probe;
 use super::request::{Baseline, Input};
-use super::response::stack_trace;
+use super::response::{sandbox_failure, stack_trace};
 use super::runner::{Draft, Meta, Reply, Runner, Stop};
 use pc_core::{Confidence, Severity, Suite};
 use serde_json::json;
@@ -40,7 +40,7 @@ pub(crate) async fn run(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
             continue;
         }
         if needs_body && base.spec.is_form() {
-            r.skip(meta, "the endpoint takes an upload form, not JSON");
+            r.skip(meta, "the endpoint takes a form, not JSON");
             continue;
         }
         r.begin(meta);
@@ -72,6 +72,18 @@ fn crashed(reply: &Reply) -> bool {
     reply.status() >= 500 && stack_trace(reply.body()).is_some()
 }
 
+/// Whether the crash is one the sandbox brought about, so that it says nothing about what was
+/// sent. Noted on the check, which then cannot pass.
+fn sandbox_caused(r: &mut Runner<'_>, reply: &Reply, value: &str, sent: &str) -> bool {
+    let Some(why) = sandbox_failure(reply.body(), value) else {
+        return false;
+    };
+    r.inconclusive(format!(
+        "{sent} ended in an error that the sandbox seems to have caused ({why}), so it says nothing about the input; the response did include a stack trace"
+    ));
+    true
+}
+
 async fn stack_trace_leak(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> {
     if crashed(&base.reply) {
         // No value is to blame: the ordinary request does it.
@@ -96,6 +108,10 @@ async fn stack_trace_leak(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Sto
         ] {
             let reply = probe(r, base, base.spec.with(input, broken.clone())).await?;
             if !crashed(&reply) {
+                continue;
+            }
+            let sent = format!("a payload in {} `{}`", input.place(), input.name);
+            if sandbox_caused(r, &reply, &value, &sent) {
                 continue;
             }
             let again = probe(r, base, base.spec.with(input, broken)).await?;
@@ -146,6 +162,10 @@ async fn missing_field(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop> 
         if !crashed(&reply) {
             continue;
         }
+        let sent = format!("leaving out {} `{}`", input.place(), input.name);
+        if sandbox_caused(r, &reply, &base.spec.value(input), &sent) {
+            continue;
+        }
         let again = probe(r, base, spec).await?;
         if !crashed(&again) {
             r.inconclusive(format!(
@@ -187,7 +207,10 @@ async fn malformed_body(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
         let mut spec = base.spec.clone();
         spec.raw_body = Some(("application/json".into(), raw.to_owned()));
         let reply = r.send(base.identity, spec.build()).await?;
-        if plain_server_error(&reply) || !crashed(&reply) {
+        if plain_server_error(&reply)
+            || !crashed(&reply)
+            || sandbox_caused(r, &reply, "", "a broken body")
+        {
             continue;
         }
         r.report(malformed_draft(
@@ -200,7 +223,7 @@ async fn malformed_body(r: &mut Runner<'_>, base: &Baseline) -> Result<(), Stop>
     let mut spec = base.spec.clone();
     spec.raw_body = Some(("application/json".into(), huge));
     let reply = r.send(base.identity, spec.build()).await?;
-    if crashed(&reply) {
+    if crashed(&reply) && !sandbox_caused(r, &reply, "", "an oversized body") {
         r.report(malformed_draft(
             input_or_body(),
             &reply,
@@ -246,7 +269,7 @@ async fn prototype_pollution(r: &mut Runner<'_>, base: &Baseline) -> Result<(), 
         let mut spec = base.spec.clone();
         spec.body = Some(body);
         let reply = r.send(base.identity, spec.build()).await?;
-        if crashed(&reply) {
+        if crashed(&reply) && !sandbox_caused(r, &reply, "", "a `__proto__` body") {
             r.report(Draft {
                 rule_id: PROTO_POLLUTION.rule_id,
                 title: "A crafted body crashes the handler (possible prototype pollution)".into(),

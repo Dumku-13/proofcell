@@ -9,12 +9,40 @@
     "POST /tools/ping": { "flaws": { "command injection": ["cmdi.marker", "static.command-injection"] }, "also": ["validation.stack-trace"] },
     "GET /tools/fetch": { "flaws": { "SSRF": ["ssrf.callback", "static.ssrf"] }, "also": ["validation.stack-trace"] },
     "GET /tools/go": { "flaws": { "open redirect": ["redirect.open", "static.open-redirect"] } },
-    "GET /tools/render": { "flaws": { "template injection": ["ssti.computed", "static.code-injection"] }, "also": ["static.dangerous-call"] },
+    "GET /tools/render": { "flaws": { "template injection": ["ssti.computed", "static.code-injection", "static.template-injection"] }, "also": ["static.dangerous-call"] },
     "GET /orders/:id": { "flaws": { "another user's order": ["authz.idor"] } },
     "GET /admin/stats": { "flaws": { "no role check": ["authz.role-bypass"] } },
-    "GET /debug": { "flaws": { "environment leak": ["canary.leak"] } }
+    "GET /debug": { "flaws": { "environment leak": ["canary.leak", "static.env-exposed"] } }
   },
   "fixed-express": {
+    "GET /users/search": {},
+    "GET /users/greet": {},
+    "GET /users/profile": {},
+    "POST /users/login": { "note": "nosqli.operator can only show a refusal turning into a success and this request already succeeds; validation.prototype-pollution can only show a crash, not a quietly polluted object" },
+    "GET /tools/files": {},
+    "POST /tools/ping": { "note": "nosqli.operator can only show a refusal turning into a success and this request already succeeds; validation.prototype-pollution can only show a crash, not a quietly polluted object" },
+    "GET /tools/fetch": {},
+    "GET /tools/go": {},
+    "GET /tools/render": {},
+    "GET /orders/:id": {},
+    "GET /admin/stats": {},
+    "GET /debug": {}
+  },
+  "vuln-fastapi": {
+    "GET /users/search": { "flaws": { "SQL injection": ["sqli.error-based", "sqli.boolean", "static.sqli"], "stack trace in errors": ["validation.stack-trace"] } },
+    "GET /users/greet": { "flaws": { "reflected XSS": ["xss.reflected", "static.xss"] } },
+    "GET /users/profile": { "flaws": { "header injection": ["header.injection", "static.header-injection"] } },
+    "POST /users/login": { "flaws": { "NoSQL operator injection": ["nosqli.operator", "static.nosqli"] }, "also": ["static.regex-injection"] },
+    "GET /tools/files": { "flaws": { "path traversal": ["path.traversal", "static.path-traversal"] } },
+    "POST /tools/ping": { "flaws": { "command injection": ["cmdi.marker", "static.command-injection"] } },
+    "GET /tools/fetch": { "flaws": { "SSRF": ["ssrf.callback", "static.ssrf"] } },
+    "GET /tools/go": { "flaws": { "open redirect": ["redirect.open", "static.open-redirect"] } },
+    "GET /tools/render": { "flaws": { "template injection": ["ssti.computed", "static.template-injection"] } },
+    "GET /orders/:id": { "flaws": { "another user's order": ["authz.idor"] } },
+    "GET /admin/stats": { "flaws": { "no role check": ["authz.role-bypass"] } },
+    "GET /debug": { "flaws": { "environment leak": ["canary.leak", "static.env-exposed"] } }
+  },
+  "fixed-fastapi": {
     "GET /users/search": {},
     "GET /users/greet": {},
     "GET /users/profile": {},

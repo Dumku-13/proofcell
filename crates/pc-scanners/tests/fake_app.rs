@@ -481,3 +481,85 @@ async fn a_public_redirect_leaves_no_role_to_get_past() {
     let roles = run.check("authz.role-bypass");
     assert_eq!(roles.outcome, CheckOutcome::Passed, "{:?}", run.checks);
 }
+
+fn crash(error: &str) -> (u16, Value) {
+    (500, json!({ "stack": error }))
+}
+
+fn search() -> [Endpoint; 1] {
+    [endpoint("GET", "/search", "server.js", &[], &["query:q"])]
+}
+
+/// Whether the request's `q` was changed by a probe or left out.
+fn probed(request: &HttpRequest) -> bool {
+    request.path != "/search?q=test"
+}
+
+/// What an app says when it needs a host, a service, a package or a file that the sandbox
+/// does not have. With them it might have answered the same input in the ordinary way.
+const SANDBOX_FAILURES: [App; 5] = [
+    |r| match probed(r) {
+        true => crash("Error: getaddrinfo ENOTFOUND api.example.com\n    at x (/app/a.js:1:1)"),
+        false => (200, json!([])),
+    },
+    |r| match probed(r) {
+        true => crash("Error: connect ECONNREFUSED 127.0.0.1:6379\n    at x (/app/a.js:1:1)"),
+        false => (200, json!([])),
+    },
+    |r| match probed(r) {
+        true => crash("Error: Cannot find module 'sharp'\n    at x (/app/a.js:1:1)"),
+        false => (200, json!([])),
+    },
+    |r| match probed(r) {
+        true => crash(
+            "Traceback (most recent call last):\n  File \"/app/a.py\", line 1, in f\nModuleNotFoundError: No module named 'magic'",
+        ),
+        false => (200, json!([])),
+    },
+    |r| match probed(r) {
+        true => crash(
+            "Traceback (most recent call last):\n  File \"/app/a.py\", line 1, in f\nFileNotFoundError: [Errno 2] No such file or directory: '/app/dist/en.json'",
+        ),
+        false => (200, json!([])),
+    },
+];
+
+#[tokio::test]
+async fn a_failure_of_the_sandbox_is_not_blamed_on_an_input() {
+    for app in SANDBOX_FAILURES {
+        let run = run(app, &search(), json!({})).await;
+        let said = |rule| run.check(rule).note.clone().unwrap_or_default();
+        assert!(run.findings.is_empty(), "{:?}", run.findings);
+        for rule in ["validation.stack-trace", "validation.missing-field"] {
+            assert_eq!(
+                run.check(rule).outcome,
+                CheckOutcome::Inconclusive,
+                "{rule}"
+            );
+            assert!(said(rule).contains("sandbox"), "{}", said(rule));
+        }
+    }
+}
+
+/// A file or package that the input itself names is the input's doing.
+#[tokio::test]
+async fn a_failure_the_input_names_is_still_its_own() {
+    let file: App = |r| match probed(r) {
+        true => crash(
+            "Error: ENOENT: no such file or directory, open 'notes/test'x'\n    at x (/app/a.js:1:1)",
+        ),
+        false => (200, json!([])),
+    };
+    let module: App = |r| match probed(r) {
+        true => crash("Error: Cannot find module './plugins/test'\n    at x (/app/a.js:1:1)"),
+        false => (200, json!([])),
+    };
+    let other: App = |r| match probed(r) {
+        true => crash("TypeError: x is not a function\n    at x (/app/a.js:1:1)"),
+        false => (200, json!([])),
+    };
+    for app in [file, module, other] {
+        let run = run(app, &search(), json!({})).await;
+        assert!(run.found("validation.stack-trace"), "{:?}", run.checks);
+    }
+}

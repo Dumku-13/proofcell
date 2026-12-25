@@ -24,7 +24,7 @@ static SQL_ERROR: LazyLock<Regex> = LazyLock::new(|| {
         // probe, say) can say the same thing. The longer, database-specific
         // phrasings below (with "at or near", or naming the character
         // string) are not things a shell says, so they stay.
-        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|syntax error at or near|unterminated quoted string at or near|unclosed quotation mark (after|before) the character string|SQLSTATE\[|ORA-0\d{4}|PSQLException|SequelizeDatabaseError"#,
+        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|pymysql\.err\.ProgrammingError: \(1064|(psycopg2?\.errors\.|asyncpg\.exceptions\.Postgres)SyntaxError|syntax error at or near|unterminated quoted (string|identifier) at or near|unclosed quotation mark (after|before) the character string|SQLSTATE\[|ORA-0\d{4}|PSQLException|SequelizeDatabaseError"#,
     )
 });
 
@@ -35,7 +35,7 @@ pub(crate) fn sql_error(text: &str) -> Option<&str> {
 
 static STACK: LazyLock<Regex> = LazyLock::new(|| {
     rx(
-        r#"\bat\s+(?:[^\s()<>]+(?:\s[^\s()<>]+){0,3}\s+)?\(?(?:file://)?(?:/|[A-Za-z]:\\|node:)[^\s():<>]*:\d+:\d+|"stack"\s*:\s*"|Traceback \(most recent call last\)"#,
+        r#"\bat\s+(?:[^\s()<>]+(?:\s[^\s()<>]+){0,3}\s+)?\(?(?:file://)?(?:/|[A-Za-z]:\\|node:)[^\s():<>]*:\d+:\d+|"stack"\s*:\s*"|Traceback \(most recent call last\)|File \\?"[^"\\\n]+\.py\\?", line \d+, in "#,
     )
 });
 
@@ -50,7 +50,7 @@ static VOLATILE: LazyLock<Regex> =
 
 static MISSING: LazyLock<Regex> = LazyLock::new(|| {
     rx(
-        r"ENOENT: no such file or directory, \w+ (?:'|&#39;|&#x27;)([^'&\n]{1,200})(?:'|&#39;|&#x27;)",
+        r"(?:ENOENT: no such file or directory, \w+|FileNotFoundError: \[Errno 2\] No such file or directory:) (?:'|&#39;|&#x27;)([^'&\n]{1,200})(?:'|&#39;|&#x27;)",
     )
 });
 
@@ -59,6 +59,33 @@ pub(crate) fn missing_file(text: &str) -> Option<&str> {
     let path = MISSING.captures(text)?.get(1)?.as_str();
     let path = path.trim_start_matches("/app/").trim_start_matches("./");
     (!path.starts_with('/')).then_some(path)
+}
+
+static UNREACHABLE: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r"\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)\b|ConnectionRefusedError|socket\.gaierror|httpx\.Connect(Error|Timeout)|\[Errno 1(01|11|13)\]|Name or service not known|Temporary failure in name resolution",
+    )
+});
+
+static NO_PACKAGE: LazyLock<Regex> = LazyLock::new(|| {
+    rx(r"(?:Cannot find (?:module|package)|No module named) (?:'|&#39;|&#x27;)([^'&\n]{1,200})")
+});
+
+/// Why an error looks like the sandbox's doing and not the request's: it has no way to other
+/// hosts and may lack a service, a package or a file of the real setup. `value` is what the
+/// input ordinarily holds: a file or package named after it was chosen by the request.
+pub(crate) fn sandbox_failure(text: &str, value: &str) -> Option<&'static str> {
+    let chosen = |name: &str| value.len() >= 3 && name.contains(value);
+    if UNREACHABLE.is_match(text) {
+        return Some("another host or service could not be reached");
+    }
+    let package = NO_PACKAGE.captures(text).and_then(|c| c.get(1));
+    if package.is_some_and(|name| !chosen(name.as_str())) {
+        return Some("a package is missing");
+    }
+    missing_file(text)
+        .filter(|path| !chosen(path))
+        .map(|_| "a file is missing")
 }
 
 /// A body with the parts that change between identical requests blanked out.
@@ -117,6 +144,33 @@ mod tests {
         let html = "<pre>SyntaxError: x<br> &nbsp; &nbsp;at parse (/app/node_modules/body-parser/lib/types/json.js:77:19)</pre>";
         assert!(stack_trace(html).is_some());
         assert!(stack_trace("meet me at 10:30:00").is_none());
+    }
+
+    #[test]
+    fn recognises_the_errors_of_python_database_drivers() {
+        for text in [
+            r#"sqlite3.OperationalError: near "x": syntax error"#,
+            r#"sqlite3.OperationalError: incomplete input"#,
+            r#"psycopg.errors.SyntaxError: syntax error at or near "x""#,
+            "psycopg2.errors.SyntaxError",
+            "asyncpg.exceptions.PostgresSyntaxError",
+            "sqlalchemy.exc.ProgrammingError: unterminated quoted identifier at or near",
+            r#"pymysql.err.ProgrammingError: (1064, "check the manual")"#,
+        ] {
+            assert!(sql_error(text).is_some(), "{text}");
+        }
+        // Errors of the same drivers that say nothing about the statement's syntax.
+        assert!(sql_error("sqlite3.OperationalError: database is locked").is_none());
+        assert!(sql_error(r#"pymysql.err.ProgrammingError: (1146, "no such table")"#).is_none());
+    }
+
+    #[test]
+    fn recognises_python_tracebacks() {
+        let whole = "Traceback (most recent call last):\n  File \"/app/a.py\", line 3, in f";
+        assert!(stack_trace(whole).is_some());
+        let frames = r#"{"trace":["  File \"/app/routers/a.py\", line 3, in search\n"]}"#;
+        assert!(stack_trace(frames).is_some(), "{frames}");
+        assert!(stack_trace(r#"See File "notes.py" for the line"#).is_none());
     }
 
     #[test]
