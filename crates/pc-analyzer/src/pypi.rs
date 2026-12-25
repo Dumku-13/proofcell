@@ -191,11 +191,39 @@ fn index_settings(root: &Path) -> bool {
         .iter()
         .any(|name| match text(root, name) {
             Ok(None) => false,
-            Ok(Some(text)) => text.lines().map(str::trim).any(|line| {
-                KEYS.iter().any(|k| line.starts_with(k)) && !line.contains("//pypi.org/")
-            }),
+            Ok(Some(text)) => pip_uses_another_index(&text),
             Err(_) => true,
         })
+}
+
+/// Whether this `pip.conf` or `pip.ini` names any place but pypi.org to take packages from.
+/// An import asks this before it leaves the file out for the passwords it may hold.
+pub fn pip_uses_another_index(settings: &str) -> bool {
+    let mut of_index = false;
+    settings.lines().any(|line| {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with(['#', ';']) {
+            return false;
+        }
+        // A value can go on in indented lines below its key.
+        let value = match text.split_once(['=', ':']) {
+            Some((key, value)) if !line.starts_with([' ', '\t']) => {
+                let key = key.trim().to_ascii_lowercase().replace('_', "-");
+                of_index = ["index-url", "extra-index-url", "find-links"].contains(&key.as_str());
+                value
+            }
+            _ if text.starts_with('[') => {
+                of_index = false;
+                return false;
+            }
+            _ => text,
+        };
+        let public = |place: &str| {
+            let place = place.trim_end_matches('/');
+            place == "https://pypi.org/simple" || place == "https://pypi.python.org/simple"
+        };
+        of_index && value.split_whitespace().any(|place| !public(place))
+    })
 }
 
 fn installed(

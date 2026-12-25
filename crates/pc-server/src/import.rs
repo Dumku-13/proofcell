@@ -143,6 +143,34 @@ fn copy_registries(source: &Path, dest: &Path) -> Result<bool> {
     Ok(present)
 }
 
+fn is_pip_settings(name: &str) -> bool {
+    ["pip.conf", "pip.ini"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// Keeps in the copy that a `pip.conf` or `pip.ini` names another index than pypi.org, and
+/// nothing else of it: without that, private packages would pass for public ones, and their
+/// names would go to pypi.org. A file that cannot be read counts as one that does.
+fn copy_pip_index(from: &Path, to: &Path) -> Result<()> {
+    let read = || -> Result<bool> {
+        let kind = from.symlink_metadata()?;
+        ensure!(kind.is_file() && kind.len() <= 1024 * 1024, "not a file");
+        let mut bytes = Vec::new();
+        std::fs::File::open(from)?
+            .take(1024 * 1024)
+            .read_to_end(&mut bytes)?;
+        let text = String::from_utf8(bytes)?;
+        Ok(pc_analyzer::pypi::pip_uses_another_index(&text))
+    };
+    if read().unwrap_or(true) {
+        let kept = "# Written by Proofcell: this project uses another index than pypi.org.\n\
+                    [global]\nindex-url = https://another-index.invalid/simple\n";
+        std::fs::write(to, kept)?;
+    }
+    Ok(())
+}
+
 /// Copies `source` to `dest`. Returns notes for the user about what was left out.
 pub fn copy(source: &Path, dest: &Path, data_dir: &Path) -> Result<Vec<String>> {
     let data = std::path::absolute(data_dir)?;
@@ -170,6 +198,11 @@ pub fn copy(source: &Path, dest: &Path, data_dir: &Path) -> Result<Vec<String>> 
         };
         entries += 1;
         ensure!(entries <= MAX_ENTRIES, "{TOO_LARGE}");
+        // Also for a link, which is not followed.
+        if !kind.is_dir() && entry.file_name().to_str().is_some_and(is_pip_settings) {
+            let name = entry.file_name().to_ascii_lowercase();
+            copy_pip_index(entry.path(), &dest.join(rel).with_file_name(name))?;
+        }
         if kind.is_dir() {
             std::fs::create_dir_all(dest.join(rel))?;
         } else if !kind.is_file() {
@@ -227,6 +260,44 @@ pub fn copy_workspace(from: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_private_python_index_is_still_known_in_the_copy_and_its_password_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("requirements.txt"),
+            "fastapi==0.115.0\nacme==1.0\n",
+        )
+        .unwrap();
+        let private =
+            "[global]\nextra-index-url =\n    https://u:hunter2@pkgs.example.com/simple\n";
+        let public = "[global]\nindex-url = https://pypi.org/simple/\ntimeout = 60\n";
+        // Not text: what it says is not known, so it counts as another index.
+        let unreadable: &[u8] = &[0xff, 0xfe, b'[', 0];
+        for (name, settings, known_public) in [
+            ("pip.conf", private.as_bytes(), false),
+            ("PIP.INI", private.as_bytes(), false),
+            ("pip.conf", unreadable, false),
+            ("pip.conf", public.as_bytes(), true),
+        ] {
+            fs::write(src.join(name), settings).unwrap();
+            let dest = tempfile::tempdir_in(dir.path()).unwrap();
+            copy(&src, dest.path(), &dir.path().join("data")).unwrap();
+            fs::remove_file(src.join(name)).unwrap();
+            let kept = dest.path().join(name.to_lowercase());
+            assert_eq!(kept.exists(), !known_public);
+            if kept.exists() {
+                assert!(!fs::read_to_string(kept).unwrap().contains("hunter2"));
+            }
+            let found = pc_analyzer::pypi::inventory(dest.path()).unwrap();
+            assert_eq!(found.packages.len(), 2);
+            for package in found.packages {
+                assert_eq!(package.unknown_source.is_none(), known_public, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn a_python_project_comes_without_its_environment_and_sign_in_data() {

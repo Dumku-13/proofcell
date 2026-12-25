@@ -234,3 +234,30 @@ d = 3
     assert_eq!(source("c"), Some(Source::PyPi));
     assert_ne!(source("d"), Some(Source::PyPi));
 }
+
+#[test]
+fn a_pip_setting_names_another_index_wherever_it_stands() {
+    for (settings, other) in [
+        ("[global]\nindex-url = https://pypi.org/simple\n", false),
+        (
+            "[global]\ntimeout = 60\n# index-url = https://x.invalid/\n",
+            false,
+        ),
+        ("[global]\nindex_url: https://x.invalid/simple\n", true),
+        (
+            "[global]\nextra-index-url = https://pypi.org/simple https://x.invalid/simple\n",
+            true,
+        ),
+        (
+            "[global]\nextra-index-url =\n  https://pypi.org/simple\n  https://x.invalid/?a=b\n",
+            true,
+        ),
+        (
+            "[global]\nindex-url = https://pypi.org.x.invalid/simple\n",
+            true,
+        ),
+        ("[install]\nfind-links = ./wheels\n", true),
+    ] {
+        assert_eq!(super::pip_uses_another_index(settings), other, "{settings}");
+    }
+}
