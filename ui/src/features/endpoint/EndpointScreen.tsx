@@ -4,6 +4,7 @@ import { PlayIcon } from "@phosphor-icons/react";
 import { Fragment, useMemo, useRef, useState } from "react";
 import { configQuery, endpointsQuery, graphQuery, healthQuery, projectQuery, semgrepQuery, sessionsQuery, useStartSession } from "../../api/queries";
 import type { Endpoint, GraphNode, Session, Suite } from "../../api/types";
+import { FIRST_RUN_TIME } from "../../components/FirstSteps";
 import { SampleButton } from "../../components/SampleDialog";
 import { SemgrepOffer } from "../../components/Semgrep";
 import { SessionLink } from "../../components/SessionTable";
@@ -330,6 +331,7 @@ function RunPanel({
               ? "Only source analysis can run without Docker."
               : "Builds a temporary sandbox with no internet route and removes it afterwards.")}
         </p>
+        {!blocker && !noDocker && sessions.isSuccess && !last && <p className="mt-1 text-xs text-ink-3">{FIRST_RUN_TIME}</p>}
       </div>
       {/* Below the start button, which it does not hold up: the other suites run without it. */}
       {unread && <SemgrepOffer className="border-t border-line px-4 py-3" />}

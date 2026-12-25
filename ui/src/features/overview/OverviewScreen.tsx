@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { Fragment, type ReactNode } from "react";
 import { endpointsQuery, findingsQuery, healthQuery, projectsQuery, sessionsQuery, statsQuery } from "../../api/queries";
 import type { Finding, Health, Project, Session, Stats } from "../../api/types";
+import { SampleApps, Steps } from "../../components/FirstSteps";
 import { Plate, PlateLegend, WellGlyph } from "../../components/Plate";
 import { SessionLink } from "../../components/SessionTable";
 import { cx, ErrorNote, Loading, Page, Prose, Screen, SeveritySummary, SeverityTag, StatusTag, FoundBy } from "../../components/ui";
@@ -285,6 +286,8 @@ function FirstRun({ health }: { health: Health | undefined }) {
             Import a project
           </Link>
         </div>
+        <SampleApps className="mt-8" />
+        <Steps className="mt-8" />
         <dl className="mt-8 divide-y divide-line border-y border-line">
           {checks.map(([name, ok, detail]) => (
             <div key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">

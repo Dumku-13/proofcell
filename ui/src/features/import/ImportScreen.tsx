@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpIcon, FolderIcon, PackageIcon } from "@phosphor-icons/react";
 import { useState, type SyntheticEvent } from "react";
 import { fsQuery, useImportProject } from "../../api/queries";
+import { SampleApps } from "../../components/FirstSteps";
 import { cx, Empty, ErrorNote, Field, Loading, Panel, Screen } from "../../components/ui";
 import { useTitle } from "../../lib/useTitle";
 
@@ -37,33 +38,36 @@ export function ImportScreen() {
       bodyClass="lg:overflow-hidden"
     >
       <div className="grid lg:h-full lg:grid-cols-[22rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
-        <form onSubmit={submit} className="flex h-fit min-w-0 flex-col gap-3 px-4 py-3 lg:col-start-1 lg:row-start-1">
-          <Field label="Folder path" hint="Paste a path or choose a folder from the list.">
-            {(id) => (
-              <input
-                id={id}
-                className="input font-mono"
-                value={path}
-                onChange={(e) => choose(e.target.value)}
-                spellCheck={false}
-                autoComplete="off"
-                required
-              />
+        <div className="h-fit min-w-0 px-4 py-3 lg:col-start-1 lg:row-start-1 lg:max-h-full lg:overflow-auto">
+          <form onSubmit={submit} className="flex min-w-0 flex-col gap-3">
+            <Field label="Folder path" hint="Paste a path or choose a folder from the list.">
+              {(id) => (
+                <input
+                  id={id}
+                  className="input font-mono"
+                  value={path}
+                  onChange={(e) => choose(e.target.value)}
+                  spellCheck={false}
+                  autoComplete="off"
+                  required
+                />
+              )}
+            </Field>
+            <Field label="Name (optional)">
+              {(id) => <input id={id} className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />}
+            </Field>
+            {importProject.isError && <ErrorNote error={importProject.error} />}
+            <button type="submit" className="btn btn-primary" disabled={!path.trim() || importProject.isPending}>
+              {importProject.isPending ? "Copying and analyzing..." : "Import"}
+            </button>
+            {importProject.isPending && (
+              <p role="status" className="text-sm text-ink-3">
+                Large folders take longer. Keep this page open.
+              </p>
             )}
-          </Field>
-          <Field label="Name (optional)">
-            {(id) => <input id={id} className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />}
-          </Field>
-          {importProject.isError && <ErrorNote error={importProject.error} />}
-          <button type="submit" className="btn btn-primary" disabled={!path.trim() || importProject.isPending}>
-            {importProject.isPending ? "Copying and analyzing..." : "Import"}
-          </button>
-          {importProject.isPending && (
-            <p role="status" className="text-sm text-ink-3">
-              Large folders take longer. Keep this page open.
-            </p>
-          )}
-        </form>
+          </form>
+          <SampleApps className="mt-4 border-t border-line pt-3" />
+        </div>
 
         <Panel
           title="Choose a folder"

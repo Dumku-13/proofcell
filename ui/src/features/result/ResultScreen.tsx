@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { ArrowClockwiseIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { enc } from "../../api/client";
 import { projectQuery, healthQuery, resultQuery, semgrepQuery, useStartSession } from "../../api/queries";
-import type { SessionResult, SessionStatus, Stack } from "../../api/types";
+import type { SessionResult, SessionStatus, Stack, CheckResult } from "../../api/types";
 import { RESULT_TABS } from "../../lib/resultTabs";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
 import { SampleButton } from "../../components/SampleDialog";
@@ -126,7 +126,7 @@ function Result({ result }: { result: SessionResult }) {
           />
         )}
         {unread && (
-          <SourceNotTested stack={project.data?.stack} reason={checks.find((c) => c.suite === "static" && c.note)?.note ?? null} />
+          <SourceNotTested stack={project.data?.stack} reason={notReadReason(checks)} />
         )}
         {done && !checks.length && !findings.length ? (
           <p className="font-medium">No check ran</p>
@@ -206,6 +206,12 @@ function Result({ result }: { result: SessionResult }) {
   );
 }
 
+/** Semgrep's own note says why nothing was read; the count of files read would not. */
+function notReadReason(checks: CheckResult[]): string | null {
+  const own = checks.find((c) => c.rule_id === "static.semgrep") ?? checks.find((c) => c.suite === "static" && c.note);
+  return own?.note ?? null;
+}
+
 /** The source part of a run that read nothing: it must not be lost among the figures of the rest. */
 function SourceNotTested({ stack, reason }: { stack: Stack | undefined; reason: string | null }) {
   const semgrep = useQuery(semgrepQuery).data?.state;
@@ -222,7 +228,7 @@ function SourceNotTested({ stack, reason }: { stack: Stack | undefined; reason: 
         {/* It may have been installed since, or have failed in this run: what the run said stays above. */}
         {python && semgrep === "ready" && <p className="text-ink-2">Semgrep is installed. Run again to test the source.</p>}
       </div>
-      {python && <SemgrepOffer className="min-w-0 max-w-[60ch]" />}
+      {python && <SemgrepOffer className="min-w-0 max-w-[60ch]" told={!!reason?.includes("not installed")} />}
     </div>
   );
 }

@@ -46,7 +46,9 @@ test("a folder of more than eight files is one box until it is opened", async ({
   await expect(node(page, "file:lib/mock-001.js")).toBeVisible();
 
   // From the drawing, and closed again above it.
-  await node(page, "folder:data").click();
+  // Not a pointer click: the box is below the edge of the map. Playwright would scroll the clipped canvas,
+  // which puts itself back, and retry for up to a minute; a drag first can be undone by a late refit.
+  await node(page, "folder:data").dispatchEvent("click");
   await expect(node(page, "file:data/mock-001.js")).toHaveCount(1);
   await page.getByRole("button", { name: "Close data/" }).click();
   await expect(node(page, "folder:data")).toHaveCount(1);

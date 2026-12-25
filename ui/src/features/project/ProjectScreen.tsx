@@ -7,6 +7,7 @@ import { Dialog, ErrorNote, Loading, Page, Screen, TabPanel, Tabs, Prose } from 
 import { formatDateTime } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
 import { words } from "../../lib/stack";
+import { FirstResult } from "../../components/FirstSteps";
 import { SyncProject } from "../../components/SyncProject";
 import { EndpointList } from "./EndpointList";
 import { FileBrowser } from "./FileBrowser";
@@ -86,7 +87,12 @@ export function ProjectScreen() {
         />
       </div>
       <TabPanel id="project" tab={tab} className={fills ? "lg:flex lg:flex-1 lg:flex-col" : ""}>
-        {tab === "endpoints" && <EndpointList projectId={projectId} />}
+        {tab === "endpoints" && (
+          <>
+            <FirstResult projectId={projectId} />
+            <EndpointList projectId={projectId} />
+          </>
+        )}
         {tab === "files" && <FileBrowser projectId={projectId} />}
         {tab === "scan" && <ScanTab projectId={projectId} />}
         {tab === "dependencies" && <DependenciesTab projectId={projectId} />}

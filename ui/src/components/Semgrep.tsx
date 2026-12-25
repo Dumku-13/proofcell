@@ -62,16 +62,19 @@ export function SemgrepSetup({ stack, className }: { stack: Stack; className?: s
 
 /**
  * The short form, inside something that already says what is not tested. Nothing is shown once it is
- * installed, or where the server cannot install it.
+ * installed, or where the server cannot install it. `told`: the text above already says that it is not
+ * installed, so the title would say it again.
  */
-export function SemgrepOffer({ className }: { className?: string }) {
+export function SemgrepOffer({ className, told = false }: { className?: string; told?: boolean }) {
   const status = useQuery(semgrepQuery).data;
   if (!status || status.state === "ready") return null;
   return (
     <section aria-label="Semgrep" className={cx("text-sm", className)}>
-      <p className="font-semibold text-ink">
-        <span role="status">{titleOf(status.state)}</span>
-      </p>
+      {!(told && status.state === "missing") && (
+        <p className="font-semibold text-ink">
+          <span role="status">{titleOf(status.state)}</span>
+        </p>
+      )}
       <SemgrepInstall status={status}>
         {(downloading) => (
           <>
