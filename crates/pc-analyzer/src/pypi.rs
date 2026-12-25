@@ -4,6 +4,7 @@
 
 mod locks;
 mod requirements;
+pub use requirements::{decoded, logical_lines, names_another_index};
 
 use crate::npm::{self, Installed, Inventory};
 use pc_core::Dependency;
@@ -92,11 +93,13 @@ impl Declared {
 
 fn text(root: &Path, name: &str) -> Result<Option<String>, String> {
     // The same limits as for npm's files.
-    let bytes = npm::read(&root.join(name), name)?;
-    Ok(bytes.map(|b| {
-        let text = String::from_utf8_lossy(&b);
-        text.trim_start_matches('\u{feff}').to_owned()
-    }))
+    let Some(bytes) = npm::read(&root.join(name), name)? else {
+        return Ok(None);
+    };
+    match requirements::decoded(&bytes) {
+        (text, true) => Ok(Some(text)),
+        _ => Err(format!("{name} is not text in UTF-8 or UTF-16")),
+    }
 }
 
 /// The folders above `file` in the project, the nearest first, the root last.
@@ -123,7 +126,7 @@ fn within(folder: &str, name: &str) -> String {
 pub(crate) fn declared(root: &Path, folders: &[String]) -> Declared {
     let mut declared = Declared::default();
     for folder in folders {
-        add_folder(&root.join(folder), &mut declared);
+        add_folder(root, folder, &mut declared);
     }
     // After all lists, so that what a lockfile reaches is known.
     for folder in folders {
@@ -144,8 +147,9 @@ pub(crate) fn declared(root: &Path, folders: &[String]) -> Declared {
     declared
 }
 
-fn add_folder(root: &Path, declared: &mut Declared) {
-    let listed = requirements::read(root);
+fn add_folder(root: &Path, folder: &str, declared: &mut Declared) {
+    let listed = requirements::read(root, folder);
+    let root = &root.join(folder);
     declared.other_index |= listed.other_index;
     declared.listed |= listed.files > 0;
     for requirement in listed.requirements {
@@ -177,14 +181,11 @@ fn add_folder(root: &Path, declared: &mut Declared) {
 
 /// Whether `uv` or `pip` are told of another place to take packages from.
 fn index_settings(root: &Path) -> bool {
-    const KEYS: [&str; 4] = ["index", "index-url", "extra-index-url", "find-links"];
     let uv = match text(root, "uv.toml") {
         Ok(None) => false,
-        Ok(Some(text)) => text.parse::<toml::Table>().map_or(true, |table| {
-            let pip = table.get("pip").and_then(toml::Value::as_table);
-            KEYS.iter()
-                .any(|k| table.contains_key(*k) || pip.is_some_and(|p| p.contains_key(*k)))
-        }),
+        Ok(Some(text)) => text
+            .parse()
+            .map_or(true, |settings| locks::uv_uses_another_index(&settings)),
         Err(_) => true,
     };
     uv || ["pip.conf", "pip.ini"]
@@ -309,7 +310,7 @@ pub fn inventory(root: &Path) -> Result<Inventory, String> {
 
     let mut listed = requirements::Listed::default();
     for folder in &folders {
-        let found = requirements::read(&root.join(folder));
+        let found = requirements::read(root, folder);
         listed.files += found.files;
         listed.requirements.extend(found.requirements);
         listed.unlisted.extend(found.unlisted);

@@ -1,6 +1,6 @@
 # Handoff: lead
 
-Kept by lead 8 (Claude Desktop), last changed 2026-12-26 03:15. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
+Kept by lead 8 (Claude Desktop), last changed 2026-12-26 03:28. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
 
 ## A. Project and role
 You lead Proofcell, in the project root on `build/proofcell`: architecture, contracts, server, merging, regression, documents, final report. Rules of this round for everyone:
@@ -24,7 +24,7 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 
 - Merged after 02:50: UI first run (`ui-round-3`, 70 browser specs passed), sandbox with the fixes of the security review (`315b655`), analyzer with all review findings (`217dc7b`; the endless loop was quadratic work in `facts.rs`).
 - `8ad1ad6` lead: no placeholder left; `Param.form`, `BuildPlan.not_installed` (named in `SandboxInfo.mocked`), `is_python_leftover` everywhere. Then: a private Python index stays known after the import (`pip.conf`, no password),
-  and packages that another server clears from the cache are installed again. Head `945eedf`.
+  and packages that another server clears from the cache are installed again. Then one shared, fail-closed rule for private Python indexes (`6ae56cd`).
 
 ## C. Current work
 | Role | Worktree and branch | State |
@@ -44,19 +44,20 @@ Shared notes: a folder of the desktop app.
 - Sandbox Docker suite 44 of 44 on `315b655` (its author's report). Not run since the merges: Docker suites, `controls.mjs`, accuracy, browser specs, tour.
 
 ## E. Outstanding
+- Next step for the user's list: the sandbox installs exact versions from `requirements*.txt` only. Using `pypi::inventory` as constraints needs a way back when a locked version has no wheel for Python 3.13 (else an app that runs today would stop starting). README says so.
 - Decided: copies from before the `pip.conf` change need no marker, because no FastAPI project could be imported then.
 - Open, small: old-style `-nspkg.pth` packages, FastAPI with MySQL, Mongo or Redis not tried; refused npm packages are only in the log; no overall time budget for the analysis; the limit of 200 inputs cuts silently;
   sandbox: lines without a package name (a bare Git address) are only in the log.
-- Usage: 11% to 34% between 02:20 and 02:32; reset 06:50, a one-shot wakes lead 8 at 06:54. One window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
+- Usage: 67% at 03:27 (all sessions); reset 06:50, a one-shot wakes lead 8 at 06:54. One window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
 - Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
 
 
 ## F. Next actions
-1. Read the e2e result of both stacks.
+1. (done) e2e of both stacks on `945eedf`: 48 of 48 runs as expected, exit 0 (check `.proofcell/e2e-both.log`).
 2. Scanners: review and merge what the subagent commits.
 3. UI tasks 2 and 4, also on the real server with the FastAPI sample (first run was only seen on the mock server).
 4. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
-5. `README.md` (Python, Semgrep, limits), `DECISIONS.md`, `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
+5. (`README.md` and `DECISIONS.md` done 03:30, update if behaviour changes) `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
 
 ## G. Constraints
 - Test traffic stays inside sandboxes Proofcell made. Imported projects are never changed. No made-up results; untested never looks like passed. Isolation, limits, clean-up, audit log and kill switch are never weakened. No evasion,

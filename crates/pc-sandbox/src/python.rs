@@ -192,9 +192,8 @@ struct Listed {
 impl Listed {
     fn read(&mut self, file: &str, text: &str) {
         let mut here: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
-        let text = text.replace("\\\n", " ");
-        for (number, line) in text.lines().take(MAX_LINES).enumerate() {
+        let lines = pc_analyzer::pypi::logical_lines(text);
+        for (number, line) in lines.iter().take(MAX_LINES).enumerate() {
             match read_line(line) {
                 None => {}
                 Some(Line::Package(found)) => {
@@ -212,7 +211,7 @@ impl Listed {
                         .extend(found.extras);
                 }
                 Some(Line::LeftOut(why, name)) => {
-                    self.other_index |= why.contains("-index-url") || why.contains(" -i ");
+                    self.other_index |= pc_analyzer::pypi::names_another_index(line);
                     self.left_out
                         .push(format!("{file}, entry {}: {why}", number + 1));
                     self.by_address
@@ -268,7 +267,11 @@ fn listed(root: &Path, canonical_root: &Path, sink: &dyn EventSink) -> Listed {
             .is_ok_and(|m| m.is_file() && m.len() <= MAX_LIST_BYTES);
         let read = small.then(|| read_inside(root, canonical_root, &file));
         match read {
-            Some(Ok(bytes)) => listed.read(&file, &String::from_utf8_lossy(&bytes)),
+            Some(Ok(bytes)) => {
+                let (text, certain) = pc_analyzer::pypi::decoded(&bytes);
+                listed.other_index |= !certain;
+                listed.read(&file, &text);
+            }
             Some(Err(error)) => sink.log("build", &format!("{file} is not read: {error}")),
             None => sink.log(
                 "build",

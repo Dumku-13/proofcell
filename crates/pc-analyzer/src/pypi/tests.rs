@@ -37,7 +37,7 @@ fn pinned_requirements_are_listed_and_nothing_is_guessed() {
         ),
         (
             "requirements/db.txt",
-            "SQLAlchemy==2.0.30\n-r ../requirements.txt\n-r ../../outside.txt\n",
+            "SQLAlchemy==2.0.30\n-r ../requirements.txt\n",
         ),
         ("requirements-dev.txt", "pytest==8.2.0\nfastapi==0.115.0\n"),
     ]);
@@ -266,5 +266,148 @@ fn a_pip_setting_names_another_index_wherever_it_stands() {
         ),
     ] {
         assert_eq!(super::pip_uses_another_index(settings), other, "{settings}");
+    }
+}
+
+#[test]
+fn every_way_to_name_another_index_in_a_requirements_file_counts() {
+    for (line, other) in [
+        ("--index-url https://pypi.org/simple", false),
+        ("-i https://pypi.org/simple/", false),
+        ("--only-binary=:all:", false),
+        ("--hash=sha256:00", false),
+        ("fastapi==1.0", false),
+        ("-ihttps://x.invalid/simple", true),
+        ("-i\thttps://x.invalid/simple", true),
+        ("--pypi-url=https://x.invalid/simple", true),
+        ("--extra-index https://x.invalid/simple", true),
+        ("--index-url https://pypi.org.x.invalid/simple", true),
+        ("-f ./wheels", true),
+        (
+            "-i https://pypi.org/simple --extra-index-url https://x.invalid/simple",
+            true,
+        ),
+        (
+            "--trusted-host x --index-url https://x.invalid/simple",
+            true,
+        ),
+        ("--index-url \"https://pypi.org/simple\" --pre", false),
+        ("-r base.txt", false),
+        ("--pre --index-url=https://x.invalid/simple", true),
+    ] {
+        assert_eq!(names_another_index(line), other, "{line}");
+    }
+    let dir = project(&[
+        ("requirements.txt", "-c limits.txt\nacme==1.0\n"),
+        (
+            "limits.txt",
+            "acme==1.0\n--pypi-url https://x.invalid/simple\n",
+        ),
+    ]);
+    let found = inventory(dir.path()).unwrap();
+    assert_eq!(found.packages[0].unknown_source, Some(PRIVATE));
+}
+
+#[test]
+fn uv_settings_count_wherever_they_are() {
+    let index = "extra-index-url = [\"https://x.invalid/simple\"]\n";
+    let list = "[project]\nname = \"a\"\n";
+    for (file, text) in [
+        ("uv.toml", index.to_owned()),
+        ("uv.toml", format!("[pip]\n{index}")),
+        ("pyproject.toml", format!("{list}[tool.uv]\n{index}")),
+        ("pyproject.toml", format!("{list}[tool.uv.pip]\n{index}")),
+    ] {
+        let dir = project(&[("requirements.txt", "acme==1.0\n"), (file, &text)]);
+        let found = inventory(dir.path()).unwrap();
+        assert_eq!(found.packages[0].unknown_source, Some(PRIVATE), "{text}");
+    }
+}
+
+#[test]
+fn an_included_list_that_is_not_read_could_name_another_index() {
+    let unknown = |files: &[(&str, &str)]| {
+        let found = inventory(project(files).path()).unwrap();
+        found.packages[0].unknown_source.is_some()
+    };
+    let index = "--index-url https://x.invalid/simple\n";
+    let main = |line: &str| format!("acme==1.0\n{line}\n");
+    // Followed through both kinds, one inside the other.
+    let nested = [
+        ("requirements.txt", &*main("-c a.txt")),
+        ("a.txt", "-r b.txt\n"),
+        ("b.txt", index),
+    ];
+    assert!(unknown(&nested));
+    assert!(!unknown(&[nested[0], nested[1], ("b.txt", "other==1\n")]));
+    for line in [
+        "-c https://x.invalid/limits.txt",
+        "-r ../outside.txt",
+        "-r missing.txt",
+        "--pre -r missing.txt",
+    ] {
+        assert!(unknown(&[("requirements.txt", &main(line))]), "{line}");
+    }
+    // A list in another folder of the same project is read.
+    let dir = project(&[
+        ("base.txt", "acme==1.0\n"),
+        ("backend/requirements.txt", "-r ../base.txt\n"),
+    ]);
+    let listed = requirements::read(dir.path(), "backend");
+    assert_eq!((listed.requirements.len(), listed.other_index), (1, false));
+}
+
+#[test]
+fn lines_are_split_and_joined_as_pip_does() {
+    for (text, expected) in [
+        ("a==1 \\\n --hash=x\r\nb", vec!["a==1  --hash=x", "b"]),
+        // A comment does not go on in the next line.
+        ("# note \\\n-i x", vec![" # note \\", "-i x"]),
+        ("a\r-i x\u{c}b", vec!["a", "-i x", "b"]),
+        ("--index-\\\nurl x", vec!["--index-url x"]),
+        ("a \\", vec!["a "]),
+    ] {
+        assert_eq!(logical_lines(text), expected, "{text:?}");
+    }
+    assert!(names_another_index(r"--no-\binary x"));
+    assert!(names_another_index("${OPTIONS}"));
+}
+
+#[test]
+fn a_list_written_by_powershell_is_read_and_one_that_is_no_text_is_not_trusted() {
+    let found = |bytes: Vec<u8>| {
+        let dir = project(&[("requirements.txt", "")]);
+        std::fs::write(dir.path().join("requirements.txt"), bytes).unwrap();
+        inventory(dir.path()).unwrap()
+    };
+    let text = "acme==1.0\r\n";
+    let wide = |unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        let text = format!("\u{feff}{text}");
+        text.encode_utf16().flat_map(unit).collect()
+    };
+    for bytes in [wide(u16::to_le_bytes), wide(u16::to_be_bytes)] {
+        let found = found(bytes);
+        assert_eq!(rows(&found), [("acme", "1.0", true, false, None)]);
+    }
+    let latin = [text.as_bytes(), b"# caf\xe9\n"].concat();
+    let found = found(latin);
+    assert_eq!(rows(&found), [("acme", "1.0", true, false, Some(PRIVATE))]);
+}
+
+#[test]
+fn a_line_that_only_pip_can_read_makes_the_source_unknown() {
+    for (line, unknown) in [
+        ("# encoding of the café: none", false),
+        ("# -*- coding: utf-8 -*-", false),
+        ("# -*- coding: utf-7 -*-", true),
+        ("# encoding coding: utf-7", true),
+        ("${OPTIONS}", true),
+        ("--pre ${OPTIONS}", true),
+        ("\u{1f}-i https://x.invalid/simple", true),
+    ] {
+        let dir = project(&[("requirements.txt", &format!("{line}\nacme==1.0\n"))]);
+        let found = inventory(dir.path()).unwrap();
+        let source = found.packages[0].unknown_source;
+        assert_eq!(source.is_some(), unknown, "{line:?}");
     }
 }
