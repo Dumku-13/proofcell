@@ -24,7 +24,7 @@ static SQL_ERROR: LazyLock<Regex> = LazyLock::new(|| {
         // probe, say) can say the same thing. The longer, database-specific
         // phrasings below (with "at or near", or naming the character
         // string) are not things a shell says, so they stay.
-        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|syntax error at or near|unterminated quoted string at or near|unclosed quotation mark (after|before) the character string|SQLSTATE\[|ORA-0\d{4}|PSQLException|SequelizeDatabaseError"#,
+        r#"(?i)sqlite_(error|constraint)|SqliteError|ERR_SQLITE|unrecognized token|incomplete input|near \\?"[^"]{0,80}\\?": syntax error|you have an error in your sql syntax|ER_PARSE_ERROR|pymysql\.err\.ProgrammingError: \(1064|(psycopg2?\.errors\.|asyncpg\.exceptions\.Postgres)SyntaxError|syntax error at or near|unterminated quoted (string|identifier) at or near|unclosed quotation mark (after|before) the character string|SQLSTATE\[|ORA-0\d{4}|PSQLException|SequelizeDatabaseError"#,
     )
 });
 
@@ -35,7 +35,7 @@ pub(crate) fn sql_error(text: &str) -> Option<&str> {
 
 static STACK: LazyLock<Regex> = LazyLock::new(|| {
     rx(
-        r#"\bat\s+(?:[^\s()<>]+(?:\s[^\s()<>]+){0,3}\s+)?\(?(?:file://)?(?:/|[A-Za-z]:\\|node:)[^\s():<>]*:\d+:\d+|"stack"\s*:\s*"|Traceback \(most recent call last\)"#,
+        r#"\bat\s+(?:[^\s()<>]+(?:\s[^\s()<>]+){0,3}\s+)?\(?(?:file://)?(?:/|[A-Za-z]:\\|node:)[^\s():<>]*:\d+:\d+|"stack"\s*:\s*"|Traceback \(most recent call last\)|File \\?"[^"\\\n]+\.py\\?", line \d+, in "#,
     )
 });
 
@@ -117,6 +117,33 @@ mod tests {
         let html = "<pre>SyntaxError: x<br> &nbsp; &nbsp;at parse (/app/node_modules/body-parser/lib/types/json.js:77:19)</pre>";
         assert!(stack_trace(html).is_some());
         assert!(stack_trace("meet me at 10:30:00").is_none());
+    }
+
+    #[test]
+    fn recognises_the_errors_of_python_database_drivers() {
+        for text in [
+            r#"sqlite3.OperationalError: near "x": syntax error"#,
+            r#"sqlite3.OperationalError: incomplete input"#,
+            r#"psycopg.errors.SyntaxError: syntax error at or near "x""#,
+            "psycopg2.errors.SyntaxError",
+            "asyncpg.exceptions.PostgresSyntaxError",
+            "sqlalchemy.exc.ProgrammingError: unterminated quoted identifier at or near",
+            r#"pymysql.err.ProgrammingError: (1064, "check the manual")"#,
+        ] {
+            assert!(sql_error(text).is_some(), "{text}");
+        }
+        // Errors of the same drivers that say nothing about the statement's syntax.
+        assert!(sql_error("sqlite3.OperationalError: database is locked").is_none());
+        assert!(sql_error(r#"pymysql.err.ProgrammingError: (1146, "no such table")"#).is_none());
+    }
+
+    #[test]
+    fn recognises_python_tracebacks() {
+        let whole = "Traceback (most recent call last):\n  File \"/app/a.py\", line 3, in f";
+        assert!(stack_trace(whole).is_some());
+        let frames = r#"{"trace":["  File \"/app/routers/a.py\", line 3, in search\n"]}"#;
+        assert!(stack_trace(frames).is_some(), "{frames}");
+        assert!(stack_trace(r#"See File "notes.py" for the line"#).is_none());
     }
 
     #[test]

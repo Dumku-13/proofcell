@@ -265,7 +265,19 @@ impl<'a> Runner<'a> {
         }
         let silent = reply.response.is_none() || reply.status() == 429;
         if silent {
-            self.inconclusive(format!("a payload in {input} got no answer from the app"));
+            // Python servers drop the connection where the app puts such a value into a
+            // header of its answer, which Node answers with a server error.
+            let refused_header = reply.logs.iter().any(|line| {
+                line.contains("Illegal header value") || line.contains("Invalid HTTP header value")
+            });
+            let why = if refused_header {
+                ": its server cannot write the value into a header of the answer, and closed the connection"
+            } else {
+                ""
+            };
+            self.inconclusive(format!(
+                "a payload in {input} got no answer from the app{why}"
+            ));
         }
         if let Some(c) = &mut self.current {
             // The same answers `send` does not count as reaching the handler.
