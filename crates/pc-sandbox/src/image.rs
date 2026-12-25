@@ -1234,9 +1234,16 @@ async fn build_within(
 ) -> Result<bool> {
     if exists(docker, &image.tag).await {
         // Measured again: a build that was stopped may have left it unmeasured.
-        check_size(docker, &image.tag, limits.image).await?;
-        sink.log("build", reused);
-        return Ok(false);
+        match check_size(docker, &image.tag, limits.image).await {
+            Ok(()) => {
+                sink.log("build", reused);
+                return Ok(false);
+            }
+            // Cleared from the cache just now by another server on this machine, which our
+            // locks do not reach: built again.
+            Err(error) if error.downcast_ref().is_some_and(is_gone) => {}
+            Err(error) => return Err(error),
+        }
     }
     // The label is in the Dockerfile; asking the builder for it too adds a step.
     let options = BuildImageOptionsBuilder::default()
@@ -2056,6 +2063,27 @@ mod tests {
         let kept = count("fake-3");
         left_over().retain(|s| !s.starts_with("fake-"));
         assert_eq!((noted, refused, kept), (1, true, 1));
+    }
+
+    /// Two servers on one machine share the installed packages: one may clear away what the
+    /// other has just found there.
+    #[tokio::test]
+    async fn an_image_that_vanishes_after_it_was_found_is_built_again() {
+        let docker = fake_docker(|request| match request {
+            r if r.contains("/history") => Some((404, r#"{"message":"No such image"}"#)),
+            r if r.starts_with("GET") => Some((200, "{}")),
+            _ => Some((500, r#"{"message":"it was asked to build"}"#)),
+        })
+        .await;
+        let image = Image {
+            tag: "fake:1".to_owned(),
+            tar: Vec::new(),
+        };
+        let sink = MemorySink::default();
+        let built = build_within(&docker, image, &guard(), &sink, BUILD_LIMITS, "reused").await;
+        let error = format!("{:#}", built.unwrap_err());
+        assert!(error.contains("it was asked to build"), "{error}");
+        assert!(!format!("{:?}", sink.events()).contains("reused"));
     }
 
     /// Every image and step of a test, by the mark its first step carries.
