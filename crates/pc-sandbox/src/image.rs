@@ -453,7 +453,6 @@ pub(crate) fn deps_image(
     files: &BTreeMap<String, Vec<u8>>,
     head: &[String; 2],
     steps: &[String],
-    base_id: &str,
 ) -> Result<Image> {
     let body = head.iter().chain(steps).cloned().collect::<Vec<_>>();
     let key = hash(&archive(files, &body.join("\n"))?);
@@ -732,7 +731,7 @@ pub(crate) fn context(
     }
 
     let (deps, base) = if installs {
-        let image = deps_image(&installed, &from_node(base_id), &steps, base_id)?;
+        let image = deps_image(&installed, &from_node(base_id), &steps)?;
         let base = vec![format!("FROM {}", image.tag)];
         (Some(image), base)
     } else {
@@ -1382,6 +1381,7 @@ mod tests {
                 "",
                 OWNER,
                 BASE,
+                &BTreeSet::new(),
                 &pc_core::NullSink,
             )
         };
@@ -1733,6 +1733,8 @@ mod tests {
                 stand_ins: Vec::new(),
                 scripted: Vec::new(),
                 placeholders: Vec::new(),
+                optional: Vec::new(),
+                missing: Vec::new(),
             };
             let (docker, guard) = (docker.clone(), guard.clone());
             async move { build(&docker, context, OWNER, &guard, &pc_core::NullSink).await }
@@ -1807,6 +1809,8 @@ mod tests {
             stand_ins: Vec::new(),
             scripted: Vec::new(),
             placeholders: Vec::new(),
+            optional: Vec::new(),
+            missing: Vec::new(),
         };
         let sinks = [
             pc_core::MemorySink::default(),
@@ -2113,6 +2117,8 @@ mod tests {
             stand_ins: Vec::new(),
             scripted: Vec::new(),
             placeholders: Vec::new(),
+            optional: Vec::new(),
+            missing: Vec::new(),
         }
     }
 

@@ -361,8 +361,12 @@ pub(crate) fn app_dir(entry: &str, asgi: &str) -> Result<String> {
 /// The package pip found no wheel of, if that is why the build failed. A build that could
 /// not reach the index says the same, and is not taken for this.
 pub(crate) fn without_wheel(error: &str) -> Option<String> {
-    static NONE: LazyLock<Regex> =
-        LazyLock::new(|| rx(r"No matching distribution found for ([A-Za-z0-9._-]+)"));
+    // The second form is what pip says when a constraint pins the version.
+    static NONE: LazyLock<Regex> = LazyLock::new(|| {
+        rx(
+            r"(?:No matching distribution found for |no matching distributions available for your environment:\s+)([A-Za-z0-9._-]+)",
+        )
+    });
     let offline = ["Retrying (", "NewConnectionError", "name resolution"];
     if offline.iter().any(|sign| error.contains(sign)) {
         return None;
@@ -443,7 +447,7 @@ pub(crate) fn context(
         "WORKDIR /app".to_owned(),
         "WORKDIR /srv".to_owned(),
     ];
-    let deps: Image = deps_image(&installed, &head, &steps, base_id)?;
+    let deps: Image = deps_image(&installed, &head, &steps)?;
     let lines = vec![format!("FROM {}", deps.tag), "COPY app/ ./".to_owned()];
     let tar = archive(&entries, &app_steps(lines, USER, owner))?;
     Ok(Context_ {
@@ -538,11 +542,29 @@ mod tests {
 
         let said = "ERROR: No matching distribution found for Doc_Opt==0.6.2";
         assert_eq!(without_wheel(said).as_deref(), Some("doc-opt"));
+        let pinned = "Additionally, some packages in these conflicts have no matching \
+            distributions available for your environment:\n    docopt\nTo fix this";
+        assert_eq!(without_wheel(pinned).as_deref(), Some("docopt"));
         assert_eq!(
             without_wheel(&format!("WARNING: Retrying (x)\n{said}")),
             None
         );
         assert_eq!(without_wheel("ERROR: ResolutionImpossible"), None);
+    }
+
+    #[test]
+    fn a_python_app_keeps_the_database_address_of_the_plan() {
+        let spec = pc_core::ServiceSpec {
+            kind: pc_core::ServiceKind::Postgres,
+            env: "DATABASE_URL".to_owned(),
+            seed: None,
+        };
+        let planned = "postgresql+psycopg://u:p@postgres/db".to_owned();
+        for keep in [true, false] {
+            let mut env = BTreeMap::from([("DATABASE_URL".to_owned(), planned.clone())]);
+            crate::services::app_env(std::slice::from_ref(&spec), &mut env, keep);
+            assert_eq!(env["DATABASE_URL"] == planned, keep, "{env:?}");
+        }
     }
 
     #[test]

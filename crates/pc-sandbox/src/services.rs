@@ -128,12 +128,15 @@ pub(crate) fn definition(kind: ServiceKind) -> Service {
     }
 }
 
-/// Connection variables the app needs for its databases.
-pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>) {
+/// Connection variables the app needs for its databases. With `keep`, what `env` already
+/// says stands: a Python app's address names its driver, which only the plan knows.
+pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>, keep: bool) {
     for spec in specs {
         let service = definition(spec.kind);
         if !spec.env.is_empty() {
-            env.insert(spec.env.clone(), service.url.to_owned());
+            if !keep || !env.contains_key(&spec.env) {
+                env.insert(spec.env.clone(), service.url.to_owned());
+            }
         }
         // `new Pool()` with no arguments reads these.
         if spec.kind == ServiceKind::Postgres {

@@ -65,14 +65,11 @@ fn fixture_plan(stubs: &[&str]) -> BuildPlan {
             "app/store.py",
             "app/routers/__init__.py",
             "app/routers/tools.py",
-            "app/templates/greet.html",
             "public/hello.txt",
         ],
         &["fastapi", "httpx", "jinja2", "pydantic", "uvicorn"],
         stubs,
     );
-    plan.env
-        .insert("INTERNAL_API_SECRET".to_owned(), "made-up".to_owned());
     for router in ["users", "orders", "admin"] {
         let file = format!("app/routers/{router}.py");
         if !stubs.contains(&file.as_str()) {
@@ -310,23 +307,39 @@ async fn only_checked_names_reach_pip_and_a_package_needing_a_build_is_named() {
 #[ignore = "needs Docker"]
 async fn a_fastapi_app_is_built_once_and_its_missing_files_are_named() {
     let _shared = EVERYONE.read().await;
+    // As a factory, with a module found through the plan's PYTHONPATH.
     let main = "from pathlib import Path
 from fastapi import FastAPI
+from helper import measure
 
 page = (Path(__file__).parent.parent / 'dist' / 'index.html').read_text()
-app = FastAPI()
 
+def create_app():
+    app = FastAPI()
 
-@app.get('/size')
-def size():
-    return len(page)
+    @app.get('/size')
+    def size():
+        return measure(page)
+
+    return app
 ";
     let dir = project(&[
         ("requirements.txt", "fastapi==0.168.5\nuvicorn==0.58.0\n"),
         ("app/__init__.py", ""),
         ("app/main.py", main),
+        (
+            "lib/helper.py",
+            "def measure(text):\n    return len(text)\n",
+        ),
     ]);
-    let wanted = || plan(&["app/__init__.py", "app/main.py"], &["fastapi"], &[]);
+    let wanted = || {
+        let files = ["app/__init__.py", "app/main.py", "lib/helper.py"];
+        let mut plan = plan(&files, &["fastapi"], &[]);
+        plan.asgi = Some("app.main:create_app".to_owned());
+        plan.env
+            .insert("PYTHONPATH".to_owned(), "/app/lib".to_owned());
+        plan
+    };
     let message = start_plan(dir.path(), wanted())
         .await
         .err()

@@ -488,7 +488,7 @@ async fn launch(
     // Planned fake values and canaries. Nothing of this process's environment.
     let mut env: BTreeMap<String, String> = spec.plan.env.clone();
     env.extend(spec.config.env.clone());
-    services::app_env(&spec.plan.services, &mut env);
+    services::app_env(&spec.plan.services, &mut env, fastapi);
     let env_canary = secret("env");
     let env_canary_name = if env.contains_key(ENV_CANARY_NAME) {
         "PROOFCELL_CANARY"
