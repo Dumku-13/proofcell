@@ -122,7 +122,7 @@ pub(crate) struct KeyCheck(Mutex<HashMap<String, (Stamp, bool)>>);
 type Stamp = (u64, SystemTime);
 
 impl KeyCheck {
-    fn holds(&self, root: &Path, path: &str) -> bool {
+    pub(crate) fn holds(&self, root: &Path, path: &str) -> bool {
         let found = std::fs::metadata(root.join(path));
         let stamp: Option<Stamp> = found.ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
         // Not held while the file is read, so that several can be read at once.
@@ -619,7 +619,7 @@ fn prisma_provider(analysis: &Analysis, known: &BTreeSet<&str>) -> Option<String
 }
 
 /// The variable the code reads its connection URL from, or the usual name.
-fn url_variable(kind: ServiceKind, env: &BTreeSet<&str>) -> String {
+pub(crate) fn url_variable(kind: ServiceKind, env: &BTreeSet<&str>) -> String {
     let (words, fallback): (&[&str], &str) = match kind {
         ServiceKind::Postgres => (&["POSTGRES", "PG", "DATABASE", "DB"], "DATABASE_URL"),
         ServiceKind::Mysql => (&["MYSQL", "MARIADB", "DATABASE", "DB"], "MYSQL_URL"),
@@ -640,7 +640,7 @@ fn url_variable(kind: ServiceKind, env: &BTreeSet<&str>) -> String {
         .map_or_else(|| fallback.to_owned(), |n| (*n).to_owned())
 }
 
-fn seed_for(kind: ServiceKind, known: &BTreeSet<&str>) -> Option<String> {
+pub(crate) fn seed_for(kind: ServiceKind, known: &BTreeSet<&str>) -> Option<String> {
     let names: &[&str] = match kind {
         ServiceKind::Postgres | ServiceKind::Mysql => &SEED_FILES,
         ServiceKind::Mongo => &["mongo-init.js", "db/mongo-init.js", "db/seed.mongo.js"],
@@ -745,7 +745,7 @@ pub(crate) fn service_url(kind: ServiceKind) -> &'static str {
     }
 }
 
-fn fake_value(name: &str, port: u16, services: &[ServiceSpec]) -> String {
+pub(crate) fn fake_value(name: &str, port: u16, services: &[ServiceSpec]) -> String {
     let upper = name.to_uppercase();
     let has = |words: &[&str]| words.iter().any(|w| upper.contains(w));
     let wants = |kind| services.iter().find(|s| s.kind == kind).map(|s| s.kind);

@@ -33,17 +33,17 @@ const NOT_PROVIDED: [(&str, &str); 6] = [
 ];
 
 #[derive(Default)]
-struct Builder {
-    graph: DependencyGraph,
-    ids: BTreeSet<String>,
+pub(crate) struct Builder {
+    pub graph: DependencyGraph,
+    pub ids: BTreeSet<String>,
     edges: BTreeSet<(String, String, &'static str)>,
-    used: BTreeSet<String>,
+    pub used: BTreeSet<String>,
     /// Nodes for which it is not told whether the endpoint uses them.
-    unsaid: BTreeSet<String>,
+    pub unsaid: BTreeSet<String>,
 }
 
 impl Builder {
-    fn node(
+    pub fn node(
         &mut self,
         kind: NodeKind,
         prefix: &str,
@@ -68,13 +68,13 @@ impl Builder {
         id
     }
 
-    fn mark(&mut self, id: &str, used: bool) {
+    pub fn mark(&mut self, id: &str, used: bool) {
         if used {
             self.used.insert(id.to_owned());
         }
     }
 
-    fn edge(&mut self, from: &str, to: &str, kind: &'static str) {
+    pub fn edge(&mut self, from: &str, to: &str, kind: &'static str) {
         if from != to && self.edges.insert((from.to_owned(), to.to_owned(), kind)) {
             self.graph.edges.push(GraphEdge {
                 from: from.to_owned(),
@@ -85,7 +85,7 @@ impl Builder {
     }
 }
 
-fn file_id(path: &str) -> String {
+pub(crate) fn file_id(path: &str) -> String {
     format!("file:{path}")
 }
 

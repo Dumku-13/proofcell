@@ -3,7 +3,8 @@
 use pc_core::Stack;
 use std::path::Path;
 
-/// Folders of a virtual environment, a build or a tool: never the project's own code.
+/// Folders of a virtual environment, a build or a tool. `env` among them is only one if it
+/// says so itself: ask [`is_python_leftover`].
 pub const PYTHON_SKIP_DIRS: [&str; 10] = [
     ".venv",
     "venv",
@@ -16,6 +17,13 @@ pub const PYTHON_SKIP_DIRS: [&str; 10] = [
     ".pytest_cache",
     ".ruff_cache",
 ];
+
+/// Installed packages and caches of Python. A folder that is only called `env` can be the
+/// project's own, so what tells a virtual environment is the file that every one has,
+/// whatever its folder is called.
+pub fn is_python_leftover(dir: &Path, name: &str) -> bool {
+    (name != "env" && PYTHON_SKIP_DIRS.contains(&name)) || is_plain_file(&dir.join("pyvenv.cfg"))
+}
 /// Python code is looked for this deep when no list of packages names the framework.
 const DEPTH: usize = 4;
 const MAX_FILES: usize = 2_000;
@@ -104,7 +112,7 @@ fn imports_fastapi(root: &Path) -> bool {
             let folder = e.file_type().is_some_and(|t| t.is_dir());
             !(e.depth() > 0
                 && folder
-                && (PYTHON_SKIP_DIRS.contains(&name.as_ref())
+                && (is_python_leftover(e.path(), &name)
                     || matches!(name.as_ref(), "node_modules" | ".git")))
         })
         .build()

@@ -228,7 +228,7 @@ fn is_uuid(text: &str) -> bool {
 }
 
 /// Short, printable, without markup, and not made like a key or a password.
-fn is_plain(text: &str) -> bool {
+pub(crate) fn is_plain(text: &str) -> bool {
     let has = |test: fn(&char) -> bool| text.chars().any(|c| test(&c));
     let known = [
         "eyJ", "sk_", "sk-", "pk_", "rk_", "ghp_", "gho_", "xox", "AKIA", "AIza", "$2",

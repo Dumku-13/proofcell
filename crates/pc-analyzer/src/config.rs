@@ -97,22 +97,34 @@ pub(crate) fn clean_relative(path: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+/// proofcell.json, with the entry file found if it names none.
 pub fn load_config(root: &Path) -> Result<ProjectConfig> {
+    let mut config = read_config(root)?;
+    if config.entry.is_none() {
+        config.entry = match crate::stack(root) {
+            Some(pc_core::Stack::Fastapi) => crate::python::Project::load(root)?.detected_entry(),
+            _ => detect_entry(root, &package_json(root)?),
+        };
+    }
+    Ok(config)
+}
+
+/// What proofcell.json says, checked.
+pub(crate) fn read_config(root: &Path) -> Result<ProjectConfig> {
     let mut config = match std::fs::read_to_string(root.join(CONFIG_FILE)) {
         Ok(text) => parse_config(&text).with_context(|| format!("invalid {CONFIG_FILE}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ProjectConfig::default(),
         Err(e) => return Err(e).context(format!("read {CONFIG_FILE}")),
     };
-    match &config.entry {
-        Some(entry) => {
-            let clean = clean_relative(entry)
-                .filter(|e| resolved(root, e).is_some())
-                .with_context(|| {
-                    format!("invalid {CONFIG_FILE}: `entry` {entry:?} is not a file in the project")
-                })?;
-            config.entry = Some(clean);
-        }
-        None => config.entry = detect_entry(root, &package_json(root)?),
+    if let Some(entry) = &config.entry {
+        let clean = match crate::stack(root) {
+            // For FastAPI also `package.module:app`, as uvicorn takes it.
+            Some(pc_core::Stack::Fastapi) => crate::python::check_entry(root, entry),
+            _ => clean_relative(entry).filter(|e| resolved(root, e).is_some()),
+        };
+        config.entry = Some(clean.with_context(|| {
+            format!("invalid {CONFIG_FILE}: `entry` {entry:?} is not a file in the project")
+        })?);
     }
     for service in &mut config.services {
         if let Some(seed) = &service.seed {
@@ -150,7 +162,13 @@ pub(crate) fn placeholder(root: &Path, path: &str) -> Result<String> {
     if crate::select::is_secret(&file) {
         bail!("{path:?} looks like a secret file, and those never get into a sandbox");
     }
-    if file == "package.json" || file == CONFIG_FILE || crate::npm::LOCKFILES.contains(&&*file) {
+    if file == "package.json"
+        || file == CONFIG_FILE
+        || crate::npm::LOCKFILES.contains(&&*file)
+        || crate::pypi::LOCKFILES.contains(&&*file)
+        || crate::pypi::MANIFESTS.contains(&&*file)
+        || (file.starts_with("requirements") && file.ends_with(".txt"))
+    {
         bail!("{path:?} describes the project and cannot be made up");
     }
     if root.join(&file).is_dir() {
