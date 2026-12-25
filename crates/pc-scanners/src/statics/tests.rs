@@ -379,6 +379,39 @@ fn weak_configuration() {
     assert!(ids(r#"jwt.verify(token, process.env.KEY, { algorithms: ["HS256"] });"#).is_empty());
 }
 
+/// A `verify` elsewhere in the file says nothing about the token this one only decodes.
+#[test]
+fn jwt_decode_is_judged_by_the_function_it_is_in() {
+    let not_verified = ["static.jwt-not-verified"];
+    let ids = |source: &str| -> Vec<String> {
+        let found = scan(&[("a.js", source)]).into_iter();
+        found.map(|f| f.rule_id).collect()
+    };
+    assert_eq!(
+        ids(
+            r#"function weak(req) { return jwt.decode(req.headers.authorization); }
+function strong(req) { return jwt.verify(req.headers.authorization, KEY); }"#
+        ),
+        not_verified
+    );
+    assert_eq!(
+        ids(
+            r#"app.get("/a", (req, res) => res.json(jwt.decode(req.query.t)));
+app.get("/b", (req, res) => res.json(jwt.verify(req.query.t, KEY)));"#
+        ),
+        not_verified
+    );
+    // Read first to choose the key, then verified.
+    for fine in [
+        r#"function f(t) { const d = jwt.decode(t); return jwt.verify(t, keys[d.iss]); }"#,
+        r#"function f(t, done) { const d = jwt.decode(t); load(d, (key) => done(jwt.verify(t, key))); }"#,
+        r#"const kid = (t) => jwt.decode(t, { complete: true }).header.kid;
+const check = (t) => jwt.verify(t, keys[kid(t)]);"#,
+    ] {
+        assert!(ids(fine).is_empty(), "{fine}");
+    }
+}
+
 #[test]
 fn jwt_literal_secret_is_masked_in_evidence() {
     let dir = tempfile::tempdir().unwrap();

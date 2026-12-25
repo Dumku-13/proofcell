@@ -133,7 +133,6 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
     let mut out = Vec::new();
     let mut origin_any = None;
     let mut credentials_header = false;
-    let uses_jwt_verify = file.source.contains(".verify(");
     walk(file.root(), &mut |node| {
         let line = file.line(node);
         // `line_text` scans from the start of the file every call, so for a
@@ -340,7 +339,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                                 Some(literal),
                             );
                         }
-                        if name == "decode" && !uses_jwt_verify {
+                        if name == "decode" && !checked_elsewhere(file, node, &arguments) {
                             add(
                                 "static.jwt-not-verified",
                                 "A JWT is read without checking its signature",
@@ -387,6 +386,25 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
     }
     out.extend(manual_jwt(file));
     out
+}
+
+/// Whether the token that `jwt.decode` reads is also verified: by a function around the
+/// call, or, where only its header is wanted to choose the key (`complete: true`), by the
+/// same file. A `verify` that only some other route calls says nothing about this one.
+fn checked_elsewhere(file: &SourceFile, decode: Node<'_>, arguments: &[Node<'_>]) -> bool {
+    let verifies = |text: &str| text.contains(".verify(");
+    let for_the_header = arguments.iter().any(|a| {
+        a.kind() == "object"
+            && property(file, *a, "complete").is_some_and(|v| file.text(v) == "true")
+    });
+    let mut around = std::iter::successors(decode.parent(), Node::parent);
+    let mut in_a_function = false;
+    let checked = around.any(|node| {
+        let function = is_function(node);
+        in_a_function |= function;
+        function && verifies(file.text(node))
+    });
+    checked || ((for_the_header || !in_a_function) && verifies(&file.source))
 }
 
 /// A token's payload decoded by hand in a file that never checks a signature.

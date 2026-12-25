@@ -50,7 +50,7 @@ static VOLATILE: LazyLock<Regex> =
 
 static MISSING: LazyLock<Regex> = LazyLock::new(|| {
     rx(
-        r"ENOENT: no such file or directory, \w+ (?:'|&#39;|&#x27;)([^'&\n]{1,200})(?:'|&#39;|&#x27;)",
+        r"(?:ENOENT: no such file or directory, \w+|FileNotFoundError: \[Errno 2\] No such file or directory:) (?:'|&#39;|&#x27;)([^'&\n]{1,200})(?:'|&#39;|&#x27;)",
     )
 });
 
@@ -59,6 +59,33 @@ pub(crate) fn missing_file(text: &str) -> Option<&str> {
     let path = MISSING.captures(text)?.get(1)?.as_str();
     let path = path.trim_start_matches("/app/").trim_start_matches("./");
     (!path.starts_with('/')).then_some(path)
+}
+
+static UNREACHABLE: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r"\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)\b|ConnectionRefusedError|socket\.gaierror|httpx\.Connect(Error|Timeout)|\[Errno 1(01|11|13)\]|Name or service not known|Temporary failure in name resolution",
+    )
+});
+
+static NO_PACKAGE: LazyLock<Regex> = LazyLock::new(|| {
+    rx(r"(?:Cannot find (?:module|package)|No module named) (?:'|&#39;|&#x27;)([^'&\n]{1,200})")
+});
+
+/// Why an error looks like the sandbox's doing and not the request's: it has no way to other
+/// hosts and may lack a service, a package or a file of the real setup. `value` is what the
+/// input ordinarily holds: a file or package named after it was chosen by the request.
+pub(crate) fn sandbox_failure(text: &str, value: &str) -> Option<&'static str> {
+    let chosen = |name: &str| value.len() >= 3 && name.contains(value);
+    if UNREACHABLE.is_match(text) {
+        return Some("another host or service could not be reached");
+    }
+    let package = NO_PACKAGE.captures(text).and_then(|c| c.get(1));
+    if package.is_some_and(|name| !chosen(name.as_str())) {
+        return Some("a package is missing");
+    }
+    missing_file(text)
+        .filter(|path| !chosen(path))
+        .map(|_| "a file is missing")
 }
 
 /// A body with the parts that change between identical requests blanked out.
