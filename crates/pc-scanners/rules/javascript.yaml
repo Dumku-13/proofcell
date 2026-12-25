@@ -1,0 +1,680 @@
+# Proofcell's own rules for Express projects, in JavaScript and TypeScript. Written for
+# Proofcell; nothing here is taken from Semgrep's registry.
+#
+# The message is data, not text for a reader: `$PARAM` is the name of the input the flow
+# starts at (it stays `$PARAM` for a source without a name). Title, CWE, severity and
+# advice are in `metadata`.
+
+x-anchors:
+  # Each named input first, then the whole containers.
+  - &request
+    patterns:
+      - pattern-either:
+          - pattern: $REQ.query.$PARAM
+          - pattern: $REQ.body.$PARAM
+          - pattern: $REQ.params.$PARAM
+          - pattern: $REQ.cookies.$PARAM
+          - pattern: $REQ.headers.$PARAM
+          - pattern: $REQ.query[$PARAM]
+          - pattern: $REQ.body[$PARAM]
+          - pattern: $REQ.params[$PARAM]
+          - pattern: $REQ.headers[$PARAM]
+      - metavariable-regex:
+          metavariable: $REQ
+          regex: ^(req|request)$
+
+  - &request-whole
+    patterns:
+      - pattern-either:
+          - pattern: $REQ.query
+          - pattern: $REQ.body
+          - pattern: $REQ.params
+          - pattern: $REQ.cookies
+          - pattern: $REQ.headers
+          - pattern: $REQ.url
+          - pattern: $REQ.originalUrl
+          - pattern: $REQ.get(...)
+          - pattern: $REQ.header(...)
+      - metavariable-regex:
+          metavariable: $REQ
+          regex: ^(req|request)$
+
+  - &to-number
+    pattern-either:
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Boolean(...)
+      - pattern: $VALUE.length
+
+  # Checked against a fixed list or a pattern before it is used. A guard clears what follows
+  # it; a sanitizer by side effect would not see past the first operand of `||`.
+  - &allow-list
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      if (<... $ALLOWED.has($VALUE) ...>) ...
+                      ...
+                  - pattern-inside: |
+                      if (<... $ALLOWED.includes($VALUE) ...>) ...
+                      ...
+                  - pattern-inside: |
+                      if (<... /.../.test($VALUE) ...>) ...
+                      ...
+              - pattern: $VALUE
+          - pattern: '$ALLOWED.has($VALUE) ? $VALUE : $OTHER'
+          - pattern: '$ALLOWED.includes($VALUE) ? $VALUE : $OTHER'
+
+rules:
+  - id: pc.js.sqli
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.sqli
+      title: SQL injection
+      cwe: CWE-89
+      severity: critical
+      what: becomes part of a SQL statement
+      advice: Pass values as bound parameters instead of building the statement from them.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.query($SINK, ...)
+              - pattern: $DB.execute($SINK, ...)
+              - pattern: $DB.exec($SINK)
+              - pattern: $DB.prepare($SINK)
+              - pattern: $DB.all($SINK, ...)
+              - pattern: $DB.get($SINK, ...)
+              - pattern: $DB.run($SINK, ...)
+              - pattern: $DB.$$queryRawUnsafe($SINK, ...)
+              - pattern: $DB.$$executeRawUnsafe($SINK, ...)
+              - pattern: sequelize.literal($SINK)
+              - pattern: $DB.raw($SINK, ...)
+          # `map.get(id)`, `cache.run(x)` and the like are not databases.
+          - metavariable-regex:
+              metavariable: $DB
+              regex: (?i)^(this\.)?.*(db|database|sql|sqlite|pool|conn|connection|client|knex|sequelize|prisma|trx|tx|mysql|pg|postgres)\w*$
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+
+  - id: pc.js.command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.command-injection
+      title: Command injection
+      cwe: CWE-78
+      severity: critical
+      what: becomes part of a shell command
+      advice: Use `execFile` with an argument list and no shell, and check the value against an allow-list.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: child_process.exec($SINK, ...)
+              # `require("node:child_process")` is not resolved by Semgrep.
+              - pattern: exec($SINK, ...)
+              - pattern: execSync($SINK, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CP.exec($SINK, ...)
+                      - pattern: $CP.execSync($SINK, ...)
+                  - metavariable-regex:
+                      metavariable: $CP
+                      regex: (?i)^(cp|child_?process|childprocess)$
+              - pattern: child_process.execSync($SINK, ...)
+              - pattern: 'child_process.spawn($SINK, $ARGS, {..., shell: true, ...})'
+              - pattern: 'child_process.spawnSync($SINK, $ARGS, {..., shell: true, ...})'
+              - pattern: child_process.spawn("sh", ["-c", $SINK], ...)
+              - pattern: child_process.spawn("/bin/sh", ["-c", $SINK], ...)
+              - pattern: child_process.execFile("sh", ["-c", $SINK], ...)
+              - pattern: shell.exec($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+
+  - id: pc.js.code-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.code-injection
+      title: Code injection
+      cwe: CWE-94
+      severity: critical
+      what: is executed as code
+      advice: Never evaluate input. Parse it as data, or pick the behaviour from a fixed table.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($SINK)
+              - pattern: new Function(..., $SINK)
+              - pattern: vm.runInNewContext($SINK, ...)
+              - pattern: vm.runInThisContext($SINK, ...)
+              - pattern: vm.runInContext($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+
+  - id: pc.js.template-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.template-injection
+      title: Server-side template injection
+      cwe: CWE-1336
+      severity: critical
+      what: becomes part of a template that is rendered
+      advice: Keep the template fixed and pass the value to it as data.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: ejs.render($SINK, ...)
+              - pattern: ejs.compile($SINK, ...)
+              - pattern: pug.render($SINK, ...)
+              - pattern: pug.compile($SINK, ...)
+              - pattern: nunjucks.renderString($SINK, ...)
+              - pattern: Handlebars.compile($SINK, ...)
+              - pattern: handlebars.compile($SINK, ...)
+              - pattern: $ENGINE.renderString($SINK, ...)
+              # A renderer of the project's own that is given the template first.
+              - pattern: renderTemplate($SINK, ...)
+              - pattern: render($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+
+  - id: pc.js.unsafe-deserialization
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.unsafe-deserialization
+      title: Unsafe deserialization
+      cwe: CWE-502
+      severity: critical
+      what: is deserialized by a loader that can run code
+      advice: Read input as JSON. Never deserialize data a caller sends with a loader that builds functions.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: serialize.unserialize($SINK)
+              - pattern: nodeSerialize.unserialize($SINK)
+              - pattern: serialijse.deserialize($SINK)
+          - focus-metavariable: $SINK
+
+  - id: pc.js.path-traversal
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.path-traversal
+      title: Path traversal
+      cwe: CWE-22
+      severity: high
+      what: chooses a file path
+      advice: Reduce the value with `path.basename`, or resolve it and check that it stays under the intended folder.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.readFile($SINK, ...)
+              - pattern: fs.readFileSync($SINK, ...)
+              - pattern: fs.createReadStream($SINK, ...)
+              - pattern: fs.createWriteStream($SINK, ...)
+              - pattern: fs.writeFile($SINK, ...)
+              - pattern: fs.writeFileSync($SINK, ...)
+              - pattern: fs.appendFile($SINK, ...)
+              - pattern: fs.appendFileSync($SINK, ...)
+              - pattern: fs.unlink($SINK, ...)
+              - pattern: fs.unlinkSync($SINK)
+              - pattern: fs.readdir($SINK, ...)
+              - pattern: fs.readdirSync($SINK, ...)
+              - pattern: fs.promises.readFile($SINK, ...)
+              - pattern: readFile($SINK, ...)
+              - pattern: readFileSync($SINK, ...)
+              - pattern: createReadStream($SINK, ...)
+              - pattern: fsp.readFile($SINK, ...)
+              - pattern: fsPromises.readFile($SINK, ...)
+              - pattern: fs.promises.writeFile($SINK, ...)
+              - pattern: fs.promises.unlink($SINK)
+              - pattern: fs.promises.readdir($SINK, ...)
+              - pattern: $RES.sendFile($SINK)
+              - pattern: $RES.download($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - pattern: path.basename(...)
+      - patterns:
+          - pattern-inside: |
+              if (<... $VALUE.startsWith($BASE) ...>) ...
+              ...
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: (?i).*(dir|base|root|public|folder|path|upload|static).*
+          - pattern: $VALUE
+
+  - id: pc.js.xss
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.xss
+      title: Cross-site scripting
+      cwe: CWE-79
+      severity: high
+      what: is written into an HTML response
+      advice: Escape it for HTML, or send it with a non-HTML content type.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.send($SINK)
+              - pattern: $RES.write($SINK, ...)
+              - pattern: $RES.end($SINK, ...)
+              - pattern: $RES.status($CODE).send($SINK)
+          - metavariable-regex:
+              metavariable: $RES
+              regex: ^(res|response|reply)$
+          # Sent as something a browser does not run.
+          - pattern-not-inside: $RES.type("text/plain").$SEND(...)
+          - pattern-not-inside: $RES.type("application/json").$SEND(...)
+          - pattern-not-inside: $RES.type("text/plain").status($CODE).$SEND(...)
+          - pattern-not-inside: $RES.status($CODE).type("text/plain").$SEND(...)
+          - focus-metavariable: $SINK
+          # An object or an array is sent as JSON.
+          - metavariable-pattern:
+              metavariable: $SINK
+              patterns:
+                - pattern-not: '{...}'
+                - pattern-not: '[...]'
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - pattern: encodeURIComponent(...)
+      - pattern: escapeHtml(...)
+      - pattern: escape(...)
+      - pattern: JSON.stringify(...)
+      - pattern: $VALUE.replace(/[&<>"']/g, ...)
+      - pattern: $VALUE.replace(/</g, ...)
+
+  - id: pc.js.open-redirect
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: $PARAM
+    metadata:
+      rule_id: static.open-redirect
+      title: Open redirect
+      cwe: CWE-601
+      severity: medium
+      what: decides where the browser is redirected
+      advice: Redirect only to local paths, refusing `//` and backslashes, or to hosts on an allow-list.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.redirect($SINK)
+              - pattern: $RES.redirect($CODE, $SINK)
+              - pattern: $RES.location($SINK)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      # A check for a local path has to refuse backslashes too: browsers read `/\host` as `//host`.
+      - patterns:
+          - pattern-inside: |
+              if (<... $VALUE.includes("\\") ...>) ...
+              ...
+          - pattern: $VALUE
+      # The same check kept in a variable first, or in a function of this file.
+      - patterns:
+          - pattern-inside: |
+              $OK = <... $VALUE.includes("\\") ...>;
+              ...
+          - pattern-either:
+              - pattern: '$OK ? $VALUE : $OTHER'
+              - patterns:
+                  - pattern-inside: |
+                      if (<... $OK ...>) ...
+                      ...
+                  - pattern: $VALUE
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  const $CHECK = ($ARG) => <... $ARG.includes("\\") ...>;
+                  ...
+              - pattern-inside: |
+                  function $CHECK($ARG) {
+                    ...
+                    return <... $ARG.includes("\\") ...>;
+                  }
+                  ...
+          - pattern-either:
+              - pattern: '$CHECK($VALUE) ? $VALUE : $OTHER'
+              - patterns:
+                  - pattern-inside: |
+                      if (<... $CHECK($VALUE) ...>) ...
+                      ...
+                  - pattern: $VALUE
+
+  - id: pc.js.ssrf
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.ssrf
+      title: Server-side request forgery
+      cwe: CWE-918
+      severity: high
+      what: decides where the server sends a request
+      advice: Allow only known hosts and protocols, and never follow redirects to others.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($SINK, ...)
+              - pattern: http.get($SINK, ...)
+              - pattern: http.request($SINK, ...)
+              - pattern: https.get($SINK, ...)
+              - pattern: https.request($SINK, ...)
+              - pattern: axios($SINK, ...)
+              - pattern: axios.get($SINK, ...)
+              - pattern: axios.post($SINK, ...)
+              - pattern: axios.put($SINK, ...)
+              - pattern: axios.delete($SINK, ...)
+              - pattern: axios.request($SINK, ...)
+              - pattern: got($SINK, ...)
+              - pattern: got.get($SINK, ...)
+              - pattern: needle.get($SINK, ...)
+              - pattern: superagent.get($SINK)
+              - pattern: request.get($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if (<... $ALLOWED.has($URL.hostname) ...>) ...
+                  ...
+              - pattern-inside: |
+                  if (<... $ALLOWED.includes($URL.hostname) ...>) ...
+                  ...
+              - pattern-inside: |
+                  if (<... $ALLOWED.has($URL.host) ...>) ...
+                  ...
+              - pattern-inside: |
+                  if (<... $ALLOWED.includes($URL.host) ...>) ...
+                  ...
+          - pattern: $URL
+
+  - id: pc.js.header-injection
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: $PARAM
+    metadata:
+      rule_id: static.header-injection
+      title: Response header controlled by input
+      cwe: CWE-113
+      severity: medium
+      what: is written into a response header or cookie
+      advice: Encode the value with `encodeURIComponent` and never let input name a header.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.append($NAME, $SINK)
+              - pattern: $RES.append($SINK, $VALUE)
+              - pattern: $RES.setHeader($NAME, $SINK)
+              - pattern: $RES.setHeader($SINK, $VALUE)
+              - pattern: $RES.header($NAME, $SINK)
+              - pattern: $RES.set($NAME, $SINK)
+          - metavariable-regex:
+              metavariable: $RES
+              regex: ^(res|response|reply)$
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - pattern: encodeURIComponent(...)
+
+  - id: pc.js.dynamic-require
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.dynamic-require
+      title: Module chosen by the caller
+      cwe: CWE-98
+      severity: high
+      what: names a module that is loaded
+      advice: Map the input to a fixed set of modules.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: require($SINK)
+              - pattern: import($SINK)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *allow-list
+
+  - id: pc.js.regex-injection
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: $PARAM
+    metadata:
+      rule_id: static.regex-injection
+      title: Regular expression built from input
+      cwe: CWE-1333
+      severity: medium
+      what: is compiled into a regular expression, which can be made to run for ever
+      advice: Escape the value, or match it as plain text with `includes`.
+    mode: taint
+    pattern-sources: [*request, *request-whole]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: new RegExp($SINK, ...)
+              - pattern: RegExp($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - pattern: escapeRegExp(...)
+      - pattern: escapeStringRegexp(...)
+
+  # A query object that the caller shapes: a value from JSON can be an object of operators.
+  - id: pc.js.nosqli
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.nosqli
+      title: NoSQL injection
+      cwe: CWE-943
+      severity: high
+      what: reaches a database query as an object, so operators such as `$ne` are obeyed
+      advice: Convert each field to the expected type, for example with `String(value)`, before querying.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.body
+              - pattern: $REQ.query
+              - pattern: $REQ.body.$PARAM
+              - pattern: $REQ.query.$PARAM
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: '$STORE.find({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.findOne({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.countDocuments({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.deleteOne({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.deleteMany({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.updateOne({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.updateMany({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.findOneAndUpdate({..., $KEY: $SINK, ...}, ...)'
+              - pattern: $STORE.findOne($SINK, ...)
+              - pattern: $STORE.deleteOne($SINK, ...)
+              - pattern: $STORE.deleteMany($SINK, ...)
+              - pattern: $STORE.updateOne($SINK, ...)
+              - pattern: $STORE.updateMany($SINK, ...)
+              - pattern: $STORE.countDocuments($SINK, ...)
+              - patterns:
+                  # A whole filter; `find` with a function is the method of an array.
+                  - pattern: $STORE.find($SINK, ...)
+                  - pattern-not: $STORE.find(($ITEM) => $BODY, ...)
+                  - pattern-not: $STORE.find(function (...) { ... }, ...)
+                  - pattern-not: _.find(...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - pattern: String(...)
+      # A guard on the type: what follows it only sees a string.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if (<... typeof $VALUE !== "string" ...>) return ...;
+                  ...
+              - pattern-inside: |
+                  if (<... typeof $VALUE !== "string" ...>) throw ...;
+                  ...
+          - pattern: $VALUE
+      - pattern: 'typeof $VALUE === "string" ? $VALUE : $OTHER'
+      - pattern: $VALUE.toString()
+      - pattern: '`...`'
+      - pattern: mongoSanitize.sanitize(...)
+      - pattern: sanitize(...)
+
+  - id: pc.js.env-exposed
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.env-exposed
+      title: Environment variables are sent to the caller
+      cwe: CWE-526
+      severity: high
+      what: ""
+      advice: Return only the values a caller is meant to see, never the whole environment.
+    patterns:
+      - pattern-either:
+          - pattern: $RES.json(process.env)
+          - pattern: $RES.send(process.env)
+          - pattern: '$RES.json({..., $KEY: process.env, ...})'
+          - pattern: '$RES.send({..., $KEY: process.env, ...})'
+          - pattern: $RES.json({..., ...process.env, ...})
+          - pattern: $RES.send(JSON.stringify(process.env, ...))
+      - metavariable-regex:
+          metavariable: $RES
+          regex: ^(res|response|reply)(\.status\(.*\))?$
+
+  - id: pc.js.cors-credentials
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.cors-credentials
+      title: CORS lets any website send credentialed requests
+      cwe: CWE-942
+      severity: high
+      what: ""
+      advice: List the origins you trust instead of allowing all of them with credentials.
+    pattern-either:
+      - pattern: 'cors({..., origin: true, ..., credentials: true, ...})'
+
+  - id: pc.js.jwt-not-verified
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.jwt-not-verified
+      title: A JWT is read without checking its signature
+      cwe: CWE-347
+      severity: high
+      what: ""
+      advice: Use `jwt.verify` with a fixed `algorithms` list, without `none`.
+    pattern-either:
+      - pattern: jsonwebtoken.decode(...)
+      - pattern: 'jsonwebtoken.verify($TOKEN, $KEY, {..., algorithms: [..., "none", ...], ...}, ...)'
+
+  - id: pc.js.jwt-literal-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.jwt-literal-secret
+      title: A JWT secret is written in the source
+      cwe: CWE-798
+      severity: high
+      what: ""
+      advice: Read the signing key from the environment and rotate the one in the code.
+      secret: true
+    pattern-either:
+      - pattern: jsonwebtoken.sign($PAYLOAD, "...", ...)
+      - pattern: jsonwebtoken.verify($TOKEN, "...", ...)
+
+  - id: pc.js.tls-verification-disabled
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.tls-verification-disabled
+      title: TLS certificate verification is turned off
+      cwe: CWE-295
+      severity: high
+      what: ""
+      advice: 'Remove `rejectUnauthorized: false`. For a private certificate authority, pass it in `ca` instead.'
+    pattern-either:
+      - pattern: '{..., rejectUnauthorized: false, ...}'
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+
+  # Candidates only: Proofcell's own judgement of the value decides, and masks it.
+  - id: pc.js.secret
+    languages: [generic]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.secret
+      title: Secret in source
+      cwe: CWE-798
+      severity: high
+      what: ""
+      advice: Revoke this value, then read the new one from the environment or a secret store.
+      secret: true
+    paths:
+      include: ["*.js", "*.cjs", "*.mjs", "*.jsx", "*.ts", "*.cts", "*.mts", "*.tsx"]
+    pattern-either:
+      - pattern-regex: (?i)\b\w*(secret|passwd|password|api_?key|access_?key|auth_?token|private_?key|client_?secret|token)\w*["']?\s*[:=]\s*["'`][^"'`\s]{8,}["'`]
+      - pattern-regex: \b(AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\b[sr]k_live_[0-9A-Za-z]{24,}\b|\bxox[baprs]-[0-9A-Za-z-]{20,}\b|\bAIza[0-9A-Za-z_-]{35}\b|-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY
+      - pattern-regex: \b(postgres(ql)?|mysql|mongodb(\+srv)?|rediss?|amqps?)://[^\s:/@'"`$]+:[^\s:/@'"`$]{4,}@

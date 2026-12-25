@@ -1,14 +1,21 @@
 import sqlite3
 import traceback
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel
 
 from app import store
 from app.auth import Db
-from app.schemas import Login
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+class Login(BaseModel):
+    # Anything JSON can hold, so an object reaches the store as it is.
+    name: Any = None
+    pin: Any = None
 
 
 # SQL injection: the query string is formatted into the statement.

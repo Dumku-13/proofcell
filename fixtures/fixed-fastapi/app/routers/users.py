@@ -6,14 +6,20 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 
 from app import store
 from app.auth import Db
-from app.schemas import Login
 
 router = APIRouter(prefix="/users", tags=["users"])
 templates = Jinja2Templates(directory=Path(__file__).resolve().parents[1] / "templates")
 log = logging.getLogger(__name__)
+
+
+class Login(BaseModel):
+    # Plain strings only: an operator object is refused with 422.
+    name: str = ""
+    pin: str = ""
 
 
 # Parameterized.
