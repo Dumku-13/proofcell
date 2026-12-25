@@ -18,6 +18,8 @@ user to open the link that Proofcell printed at start. The token is new at every
 | Method and path | Body | Returns |
 |---|---|---|
 | GET `/api/health` | | `{ ok, version, docker: bool, docker_version: string\|null, kill_switch: bool }` |
+| GET `/api/semgrep` | | `{ state: "missing"\|"installing"\|"ready"\|"unavailable", image, download_mb, error: string\|null }`. `unavailable`: Docker does not answer. `error` is why the last installation failed |
+| POST `/api/semgrep/install` | `{ allow_network: true }` | the same, at once, with `installing`; poll GET. Downloads the pinned Semgrep image from Docker Hub, once. Nothing of a project is sent. 400 unless `allow_network` is true; 409 while the kill switch is engaged. Written to the audit log |
 | GET `/api/stats` | | `{ projects, sessions, findings: SeverityCounts, recent_sessions: Session[] }` |
 | GET `/api/fs?path=` | | `{ path, parent: string\|null, roots: string[], dirs: { name, path, is_project: bool }[] }` for the folder picker; no `path` means the home folder; `roots` are drives |
 | GET `/api/projects` | | `Project[]` |
@@ -36,7 +38,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | DELETE `/api/projects/{id}/samples?endpoint=` | | `Project`. Takes only this sample out (`sample.remove`), also one of an endpoint that is gone; 404 if there is none |
 | GET `/api/projects/{id}/endpoints` | | `Endpoint[]` |
 | GET `/api/projects/{id}/graph?endpoint=` | | `DependencyGraph` |
-| POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan). A file that could not be fully read is an `info` finding `static.coverage` |
+| POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan). Runs our own analysis and, once it is installed, Semgrep; `tool` says which found it. A file that could not be fully read is an `info` finding `static.coverage`; so is Semgrep when it is not installed or failed, with `file: null` |
 | GET `/api/projects/{id}/dependencies` | | `DependencyReport` from the lockfile, plus the result of the last check of this same copy. Never uses the network |
 | POST `/api/projects/{id}/dependencies/check` | `{ allow_network: true }` | `DependencyReport`. Sends package names and versions, nothing else, to `api.osv.dev`. Written to the audit log first. A restricted (private) package published on registry.npmjs.org looks like a public one in a lockfile, so its name is sent too. An entry without an address counts as public if the project's `.npmrc` sets up no other registry for it; settings outside the project are not read. 400 unless `allow_network` is true; 409 while the kill switch is engaged or with more than 20,000 packages; 502 if the service cannot be reached or answers with more than can be reported |
 | GET `/api/projects/{id}/sbom` | | CycloneDX 1.6 JSON file |
@@ -64,7 +66,9 @@ development Vite proxies `/api` to 7878 (and must rewrite `Origin`).
 ## Rust interfaces between crates
 
 ```rust
-// pc-analyzer (owner: engine)
+// pc-analyzer (owner: engine). Everything here serves both stacks and dispatches on `stack(root)`.
+pub fn stack(root: &Path) -> Option<Stack>;       // Express, Fastapi, or neither
+pub mod pypi { pub fn inventory(root: &Path) -> Result<npm::Inventory, String>; } // lockfile or pinned list, like npm::inventory
 pub fn list_endpoints(root: &Path) -> anyhow::Result<Vec<Endpoint>>;
 pub fn trace(root: &Path, endpoint: &Endpoint) -> anyhow::Result<DependencyGraph>;
 pub fn load_config(root: &Path) -> anyhow::Result<ProjectConfig>; // default when absent; entry detected
@@ -72,11 +76,13 @@ pub fn plan(root: &Path, endpoint: &Endpoint) -> anyhow::Result<BuildPlan>;
 
 /// What the sandbox must contain for one endpoint.
 pub struct BuildPlan {
+    pub stack: Stack,
     pub entry: String,
+    pub asgi: Option<String>,        // FastAPI: `app.main:app`
     pub files: Vec<String>,          // copied in, relative
     pub excluded: u32,               // project files left out
     pub stub_modules: Vec<String>,   // sibling routers replaced by an empty router
-    pub packages: Vec<String>,       // npm packages the kept files need
+    pub packages: Vec<String>,       // npm or PyPI packages the kept files need, by the name they are installed under
     pub env: BTreeMap<String, String>, // fake values for every variable that is read
     pub services: Vec<ServiceSpec>,
     pub placeholders: Vec<String>,   // files to make up, from proofcell.json: empty, a .json file holds {}
@@ -93,6 +99,24 @@ impl Sandbox {
 /// Never gated by the guard. The server always calls it, also after a dropped `start`.
 pub async fn destroy(id: &str) -> anyhow::Result<()>;
 pub async fn docker_version() -> Option<String>;
+
+/// Runs a program over files, not over a network: no network at all, no mounts (the files are
+/// copied in), the limits and the hardening of an app container, removed afterwards whatever happens.
+pub struct ToolSpec {
+    pub id: String,                  // like a sandbox id: `destroy(id)` removes it too
+    pub instance: String,
+    pub image: String,               // must be there already; never pulled here
+    pub command: Vec<String>,
+    pub files: Vec<(String, Vec<u8>)>, // relative paths, put under /work, which is the working folder
+    pub env: BTreeMap<String, String>,
+    pub memory_bytes: u64,
+    pub timeout: Duration,
+}
+pub struct ToolOutput { pub stdout: Vec<u8>, pub stderr: String, pub exit_code: Option<i64>, pub timed_out: bool, pub truncated: bool }
+pub async fn run_tool(spec: ToolSpec, guard: Guard, sink: Arc<dyn EventSink>) -> anyhow::Result<ToolOutput>;
+pub async fn has_image(image: &str) -> anyhow::Result<bool>;
+/// The only pull that is not part of building an app. Stops when the guard is engaged.
+pub async fn pull_image(image: &str, guard: Guard) -> anyhow::Result<()>;
 pub async fn cleanup_orphans(instance: &str) -> anyhow::Result<usize>; // only this instance's sandboxes
 
 // pc-scanners (owner: scanners)
@@ -109,6 +133,19 @@ pub struct DynamicContext<'a> {
 pub async fn run_dynamic(ctx: DynamicContext<'_>) -> anyhow::Result<Vec<Finding>>;
 pub struct StaticScan { pub findings: Vec<Finding>, pub files_read: Vec<String>, pub skipped: Vec<(String, String)> }
 pub fn run_static(root: &Path, project_id: Uuid) -> anyhow::Result<StaticScan>;
+
+/// Semgrep with our own rules (`crates/pc-scanners/rules/*.yaml`), offline. The server runs the job with `run_tool`.
+pub mod semgrep {
+    pub const IMAGE: &str;           // name, version and digest
+    pub const DOWNLOAD_MB: u32;
+    pub struct Job { pub command: Vec<String>, pub files: Vec<(String, Vec<u8>)>, pub env: BTreeMap<String, String>, pub memory_bytes: u64, pub timeout: Duration, .. }
+    pub fn job(root: &Path, stack: Stack) -> anyhow::Result<Job>;
+    /// Its JSON as our findings: `tool: Some("semgrep")`, our own rule ids, never a text from Semgrep's registry.
+    pub fn read(job: &Job, stdout: &[u8], exit_code: Option<i64>, project_id: Uuid, endpoints: &[Endpoint]) -> anyhow::Result<StaticScan>;
+}
+/// One list: what both found is one finding, ours, saying that Semgrep found it too.
+pub fn merge(own: StaticScan, other: StaticScan) -> StaticScan;
+
 /// Judges a replay: does this response still show the problem?
 pub fn reproduces(finding: &Finding, response: &HttpResponse) -> Option<bool>;
 ```
@@ -130,7 +167,23 @@ to the session's files. Cancelling drops the future, so nothing may rely on runn
 - Every container and network has the labels `proofcell=1` and `proofcell.sandbox=<id>` and
   `proofcell.instance=<data folder hash>`; images have `proofcell=1`.
 
+## Stacks
+
+`Project.stack` is `express` or `fastapi`. Everything after the analyzer speaks one language, so that no crate and no screen
+needs a second version of itself:
+
+- Paths and endpoint ids use Express params for both: `GET /orders/:id`. `samples` and `access` in `proofcell.json` too.
+- `Endpoint.middlewares`: for FastAPI the names of the dependencies (`Depends(...)`) in front of the handler, outermost first:
+  those of the app, the router, the route, the parameters.
+- `params` come from the signature and the Pydantic models. `file`, `handler_file` and lines mean the same.
+- Python packages are installed as wheels only (`--only-binary :all:`), from pypi.org only, in a build step of their own, as with npm:
+  no code of a package runs while it is installed. What has no wheel is shown as missing.
+- The source of a FastAPI project is scanned by Semgrep alone. Without it the static suite is inconclusive, never passed.
+
 ## Fixtures
+
+`fixtures/vuln-fastapi` and `fixtures/fixed-fastapi` are the same pair for the second stack, with the same routes and flaws where
+Python has them.
 
 `fixtures/vuln-express` and `fixtures/fixed-express` expose the same routes. Every detector fires
 on the first and stays quiet on the second. `proofcell.json` in each gives the test identities.

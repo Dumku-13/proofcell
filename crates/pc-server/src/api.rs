@@ -242,7 +242,7 @@ async fn browse(Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
                 let name = e.file_name().into_string().ok()?;
                 let hidden = name.starts_with(['.', '$']) || name == "node_modules";
                 (!hidden).then(|| Dir {
-                    is_project: e.path().join("package.json").is_file(),
+                    is_project: import::looks_like_a_project(&e.path()),
                     path: e.path().to_string_lossy().into_owned(),
                     name,
                 })
@@ -334,6 +334,9 @@ async fn load_with(
     .await;
     let loaded = async {
         project.notes = copied.map_err(bad)?.map_err(bad)?;
+        let copy = dest.clone();
+        let stack = tokio::task::spawn_blocking(move || pc_analyzer::stack(&copy)).await;
+        project.stack = stack.map_err(bad)?.unwrap_or_default();
         let found = s.endpoints(&project).await.map_err(bad)?;
         project.endpoint_count = u32::try_from(found.len()).unwrap_or(u32::MAX);
         s.store.save_project(&project).await?;
@@ -364,6 +367,7 @@ async fn add_project(
         workspace_path: String::new(),
         created_at: Utc::now(),
         copied_at: None,
+        stack: Default::default(),
         endpoint_count: 0,
         notes: vec![],
     };
@@ -670,6 +674,7 @@ fn not_analyzed(project_id: Uuid, file: &str, why: &str) -> Finding {
         project_id,
         session_id: None,
         source: FindingSource::Static,
+        tool: None,
         rule_id: rule.into(),
         title: "This file could not be fully analyzed".into(),
         severity: pc_core::Severity::Info,

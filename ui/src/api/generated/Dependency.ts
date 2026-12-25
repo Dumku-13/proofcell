@@ -5,7 +5,8 @@
  */
 export type Dependency = { name: string, version: string, 
 /**
- * Named in `package.json`, not only pulled in by another package.
+ * Named by the project itself (`package.json`, `requirements.txt`, `pyproject.toml`), not
+ * only pulled in by another package.
  */
 direct: boolean, 
 /**

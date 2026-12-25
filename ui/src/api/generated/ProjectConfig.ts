@@ -9,11 +9,12 @@ import type { ServiceSpec } from "./ServiceSpec";
  */
 export type ProjectConfig = { 
 /**
- * Entry file relative to the root, e.g. `server.js`.
+ * Entry file relative to the root, e.g. `server.js`. For FastAPI also the form uvicorn
+ * takes: `app.main:app`.
  */
 entry: string | null, 
 /**
- * Port the app listens on inside the sandbox (default 3000).
+ * Port the app listens on inside the sandbox (default 3000, FastAPI 8000).
  */
 port: number | null, 
 /**

@@ -11,7 +11,8 @@ id: string,
  */
 method: string, 
 /**
- * Full mounted path with Express params, e.g. `/api/orders/:id`.
+ * Full mounted path with Express params, e.g. `/api/orders/:id`. The same for every
+ * stack: FastAPI's `/orders/{id}` is `/orders/:id`, and `{rest:path}` is `*rest`.
  */
 path: string, 
 /**

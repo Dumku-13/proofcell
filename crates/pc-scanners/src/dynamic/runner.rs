@@ -583,6 +583,7 @@ impl<'a> Runner<'a> {
             project_id: self.ctx.project_id,
             session_id: Some(self.ctx.session_id),
             source: FindingSource::Dynamic,
+            tool: None,
             rule_id: draft.rule_id.into(),
             title: draft.title,
             severity: draft.severity,

@@ -10,6 +10,10 @@ export type Finding = { id: string, project_id: string,
  */
 session_id: string | null, source: FindingSource, 
 /**
+ * The program that found it, if it is not one of Proofcell's own checks: `semgrep`.
+ */
+tool?: string, 
+/**
  * Stable detector id, e.g. `sqli.error-based`.
  */
 rule_id: string, title: string, severity: Severity, confidence: Confidence, 

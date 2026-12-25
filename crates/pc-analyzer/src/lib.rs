@@ -18,6 +18,7 @@ mod params;
 mod routes;
 mod secrets;
 mod select;
+mod stack;
 
 #[cfg(test)]
 mod examples_tests;
@@ -32,6 +33,7 @@ mod usage_tests;
 pub use config::load_config;
 
 pub use select::is_secret;
+pub use stack::{PYTHON_SKIP_DIRS, stack};
 
 /// Packages the sandbox replaces with a stand-in of its own, and why. Each needs an install
 /// script for its native part, and those are never run.
@@ -128,6 +130,8 @@ impl Workspace {
             .collect();
         let excluded = selection.total_files.saturating_sub(files.len()) as u32;
         Ok(BuildPlan {
+            stack: pc_core::Stack::Express,
+            asgi: None,
             entry: selection.entry,
             files,
             excluded,

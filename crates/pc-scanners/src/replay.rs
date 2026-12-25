@@ -178,6 +178,7 @@ mod tests {
             project_id: Uuid::new_v4(),
             session_id: None,
             source: FindingSource::Dynamic,
+            tool: None,
             rule_id: rule_id.into(),
             title: String::new(),
             severity: Severity::High,

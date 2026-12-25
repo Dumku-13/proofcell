@@ -329,6 +329,7 @@ mod tests {
             workspace_path: copy.path().to_string_lossy().into_owned(),
             created_at: Utc::now(),
             copied_at: None,
+            stack: Default::default(),
             endpoint_count: 0,
             notes: vec![],
         };

@@ -1415,6 +1415,7 @@ name = "pc-analyzer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ignore",
  "pc-core",
  "pc-js",
  "regex",

@@ -133,6 +133,7 @@ fn finding(project_id: Uuid, rule_id: &str, file: &str, line: u32, parts: &[&str
         project_id,
         session_id: None,
         source: FindingSource::Static,
+        tool: None,
         rule_id: rule_id.to_owned(),
         title: String::new(),
         severity: Severity::Info,

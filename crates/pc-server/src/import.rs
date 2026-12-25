@@ -5,6 +5,27 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const SKIP_DIRS: [&str; 4] = ["node_modules", ".git", ".next", "coverage"];
+
+/// Installed packages and caches of Python. A folder that is only called `env` can be the
+/// project's own, so what tells a virtual environment is the file that every one has.
+fn is_python_leftover(dir: &Path, name: &str) -> bool {
+    match name {
+        "env" => dir.join("pyvenv.cfg").is_file(),
+        _ => pc_analyzer::PYTHON_SKIP_DIRS.contains(&name) || dir.join("pyvenv.cfg").is_file(),
+    }
+}
+
+/// Shown in the folder picker, so it only looks at what is in the folder itself.
+pub fn looks_like_a_project(dir: &Path) -> bool {
+    [
+        "package.json",
+        "requirements.txt",
+        "pyproject.toml",
+        "Pipfile",
+    ]
+    .iter()
+    .any(|f| dir.join(f).is_file())
+}
 const MAX_ENTRIES: usize = 20_000;
 const MAX_BYTES: u64 = 500 * 1024 * 1024;
 const TOO_LARGE: &str =
@@ -21,7 +42,7 @@ fn is_secret(name: &str) -> bool {
     {
         return false;
     }
-    const EXACT: [&str; 11] = [
+    const EXACT: [&str; 15] = [
         ".npmrc",
         ".yarnrc",
         ".yarnrc.yml",
@@ -33,6 +54,10 @@ fn is_secret(name: &str) -> bool {
         "credentials",
         "credentials.json",
         "secrets.json",
+        ".pypirc",
+        "pip.conf",
+        "pip.ini",
+        "secrets.toml",
     ];
     name.starts_with(".env")
         || [
@@ -84,8 +109,9 @@ pub fn check_source(path: &str, data_dir: &Path) -> Result<PathBuf> {
     let source = local_path(path)?;
     ensure!(source.is_dir(), "{} is not a folder", source.display());
     ensure!(
-        source.join("package.json").is_file(),
-        "No package.json in {}. Pick the folder that contains it.",
+        pc_analyzer::stack(&source).is_some(),
+        "No Express or FastAPI project in {}. Pick the folder with its package.json, \
+         requirements.txt or pyproject.toml.",
         source.display()
     );
     let data = std::path::absolute(data_dir)?;
@@ -135,9 +161,11 @@ pub fn copy(source: &Path, dest: &Path, data_dir: &Path) -> Result<Vec<String>> 
         .follow_links(false)
         .filter_entry(move |e| {
             let skipped = e.file_type().is_some_and(|t| t.is_dir())
-                && e.file_name()
-                    .to_str()
-                    .is_some_and(|n| SKIP_DIRS.contains(&n) || SECRET_DIRS.contains(&n));
+                && e.file_name().to_str().is_some_and(|n| {
+                    SKIP_DIRS.contains(&n)
+                        || SECRET_DIRS.contains(&n)
+                        || is_python_leftover(e.path(), n)
+                });
             !skipped && e.path() != data
         })
         .build();
@@ -207,6 +235,38 @@ pub fn copy_workspace(from: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_python_project_comes_without_its_environment_and_sign_in_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("src"), dir.path().join("dest"));
+        for f in [
+            "requirements.txt",
+            "app/main.py",
+            // Only a file in it tells an environment from a folder of the project.
+            "env/settings.py",
+            ".venv/lib/x.py",
+            "myenv/pyvenv.cfg",
+            "myenv/lib/x.py",
+            "app/__pycache__/main.pyc",
+            ".pypirc",
+            "pip.conf",
+        ] {
+            let path = src.join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "fastapi").unwrap();
+        }
+        let data = dir.path().join("data");
+        assert!(check_source(src.to_str().unwrap(), &data).is_ok());
+        let notes = copy(&src, &dest, &data).unwrap();
+        for kept in ["requirements.txt", "app/main.py", "env/settings.py"] {
+            assert!(dest.join(kept).is_file(), "{kept} should be copied");
+        }
+        for left in [".venv", "myenv", "app/__pycache__", ".pypirc", "pip.conf"] {
+            assert!(!dest.join(left).exists(), "{left} should be left out");
+        }
+        assert!(notes[0].contains(".pypirc, pip.conf"), "{notes:?}");
+    }
 
     #[test]
     fn copies_sources_but_no_secrets_or_dependencies() {

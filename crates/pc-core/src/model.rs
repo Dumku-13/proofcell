@@ -4,6 +4,18 @@ use std::collections::BTreeMap;
 use ts_rs::TS;
 use uuid::Uuid;
 
+/// What a project is written with. It decides how the project is read, built and scanned.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Stack {
+    /// Node with Express, in JavaScript or TypeScript.
+    #[default]
+    Express,
+    /// Python with FastAPI.
+    Fastapi,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Project {
@@ -18,6 +30,9 @@ pub struct Project {
     /// code. `None` if that was before Proofcell recorded it.
     #[serde(default)]
     pub copied_at: Option<DateTime<Utc>>,
+    /// Found when the code is copied, so it can change when the project is copied again.
+    #[serde(default)]
+    pub stack: Stack,
     pub endpoint_count: u32,
     /// What the import left out or could not do, in plain words for the user.
     #[serde(default)]
@@ -31,7 +46,8 @@ pub struct Endpoint {
     pub id: String,
     /// Upper-case HTTP method.
     pub method: String,
-    /// Full mounted path with Express params, e.g. `/api/orders/:id`.
+    /// Full mounted path with Express params, e.g. `/api/orders/:id`. The same for every
+    /// stack: FastAPI's `/orders/{id}` is `/orders/:id`, and `{rest:path}` is `*rest`.
     pub path: String,
     /// Path relative to the project root, forward slashes.
     pub file: String,
@@ -147,9 +163,10 @@ pub struct DependencyGraph {
 #[serde(default)]
 #[ts(export)]
 pub struct ProjectConfig {
-    /// Entry file relative to the root, e.g. `server.js`.
+    /// Entry file relative to the root, e.g. `server.js`. For FastAPI also the form uvicorn
+    /// takes: `app.main:app`.
     pub entry: Option<String>,
-    /// Port the app listens on inside the sandbox (default 3000).
+    /// Port the app listens on inside the sandbox (default 3000, FastAPI 8000).
     pub port: Option<u16>,
     /// Fake values only.
     pub env: BTreeMap<String, String>,
@@ -337,7 +354,13 @@ impl SeverityCounts {
 /// What a sandbox must contain for one endpoint. Made by the analyzer, used by the sandbox.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BuildPlan {
+    #[serde(default)]
+    pub stack: Stack,
+    /// The file that starts the app, relative to the root.
     pub entry: String,
+    /// FastAPI: what uvicorn is told to serve, `module:variable`, e.g. `app.main:app`.
+    #[serde(default)]
+    pub asgi: Option<String>,
     /// Project files to copy in, relative to the root.
     pub files: Vec<String>,
     /// How many project files are left out.
@@ -347,7 +370,7 @@ pub struct BuildPlan {
     /// Files to create empty, because the project has none and `proofcell.json` asks for them.
     #[serde(default)]
     pub placeholders: Vec<String>,
-    /// npm packages the kept files need.
+    /// npm or PyPI packages the kept files need, by the name they are installed under.
     pub packages: Vec<String>,
     /// Fake values for every variable the kept files read.
     pub env: BTreeMap<String, String>,
@@ -429,7 +452,8 @@ pub enum CheckOutcome {
 pub struct Dependency {
     pub name: String,
     pub version: String,
-    /// Named in `package.json`, not only pulled in by another package.
+    /// Named by the project itself (`package.json`, `requirements.txt`, `pyproject.toml`), not
+    /// only pulled in by another package.
     pub direct: bool,
     /// Needed for development only.
     pub dev: bool,
@@ -602,6 +626,10 @@ pub struct Finding {
     /// `None` for a project-wide static scan.
     pub session_id: Option<Uuid>,
     pub source: FindingSource,
+    /// The program that found it, if it is not one of Proofcell's own checks: `semgrep`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tool: Option<String>,
     /// Stable detector id, e.g. `sqli.error-based`.
     pub rule_id: String,
     pub title: String,

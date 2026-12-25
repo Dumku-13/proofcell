@@ -66,6 +66,7 @@ mod tests {
             project_id: Uuid::nil(),
             session_id: None,
             source,
+            tool: None,
             rule_id: rule.into(),
             title: String::new(),
             severity: Severity::High,
