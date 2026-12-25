@@ -257,6 +257,13 @@ fn a_pip_setting_names_another_index_wherever_it_stands() {
             true,
         ),
         ("[install]\nfind-links = ./wheels\n", true),
+        ("[global]\n  index-url = https://x.invalid/simple\n", true),
+        ("[global]\n--Index_URL = https://x.invalid/simple\n", true),
+        ("[global]\npypi-url = https://x.invalid/simple\n", true),
+        (
+            "[global]\nindex-url = https://pypi.org/simple\ncert = /etc/ca.pem\n",
+            false,
+        ),
     ] {
         assert_eq!(super::pip_uses_another_index(settings), other, "{settings}");
     }

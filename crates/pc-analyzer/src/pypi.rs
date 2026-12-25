@@ -199,23 +199,31 @@ fn index_settings(root: &Path) -> bool {
 /// Whether this `pip.conf` or `pip.ini` names any place but pypi.org to take packages from.
 /// An import asks this before it leaves the file out for the passwords it may hold.
 pub fn pip_uses_another_index(settings: &str) -> bool {
+    const KEYS: [&str; 4] = ["index-url", "pypi-url", "extra-index-url", "find-links"];
     let mut of_index = false;
     settings.lines().any(|line| {
         let text = line.trim();
         if text.is_empty() || text.starts_with(['#', ';']) {
             return false;
         }
-        // A value can go on in indented lines below its key.
-        let value = match text.split_once(['=', ':']) {
-            Some((key, value)) if !line.starts_with([' ', '\t']) => {
-                let key = key.trim().to_ascii_lowercase().replace('_', "-");
-                of_index = ["index-url", "extra-index-url", "find-links"].contains(&key.as_str());
+        let setting = text.split_once(['=', ':']).map(|(key, value)| {
+            // The spellings pip takes.
+            let key = key.trim().to_ascii_lowercase().replace('_', "-");
+            (key.trim_start_matches("--").to_owned(), value)
+        });
+        let indented = line.starts_with([' ', '\t']);
+        let value = match &setting {
+            // Also when it is indented: whether that is a setting or part of the value above
+            // it depends on more than this line.
+            Some((key, value)) if KEYS.contains(&key.as_str()) => {
+                of_index = true;
                 value
             }
-            _ if text.starts_with('[') => {
+            _ if !indented && (setting.is_some() || text.starts_with('[')) => {
                 of_index = false;
                 return false;
             }
+            // A value can go on in indented lines below its key.
             _ => text,
         };
         let public = |place: &str| {
