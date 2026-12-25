@@ -44,3 +44,9 @@
 | What only Semgrep found is closed only by a scan or run in which Semgrep took part. What our own analysis found does not wait for it | A finding must not disappear because the tool that sees it was not there |
 | Semgrep's result is kept for each copy of a project, in memory | A copy never changes, and a run per endpoint would repeat the same minute of work |
 | The source of a FastAPI project is read by Semgrep alone | A second analysis of our own, for Python, would be as large as the first. Without Semgrep the static suite is inconclusive |
+| Python packages are installed as wheels only, by a user of its own into a folder of its own, and the app finds them through a file added afterwards | Building a package runs its code, with network. Installed as root into the system, a package could replace `sh`, `timeout` or parts of pip itself |
+| When a Python project names any other index, or one of its settings cannot be read, a package counts as public only with proof from a lockfile. Unknown options of pip count as another index | A private name looked up on pypi.org tells others about it, and somebody else's package of that name would be installed. A list of all spellings pip takes was never complete |
+| Of `pip.conf` the import keeps one fact: that there is another index | The file can hold passwords, but without the fact private packages would pass for public ones |
+| Packages left out of the sandbox are listed with the stand-ins in the result | An app that goes on without a missing package is not the app that was meant |
+| A FastAPI app gets the sandbox's own database address, of what the project says only the driver is kept | The project's address can hold a real password. The driver is part of the address in SQLAlchemy |
+| Routes whose path cannot be read for certain are not listed, and the map says so | A test of a wrong path gets 404 everywhere and would look like a pass |

@@ -1,6 +1,6 @@
 # Proofcell
 
-Security-test one endpoint of your own Node/Express project in a throwaway sandbox on your own
+Security-test one endpoint of your own Node/Express or Python/FastAPI project in a throwaway sandbox on your own
 machine. Proofcell copies your project, maps what the endpoint needs, rebuilds just that in an
 isolated Docker network, attacks it, shows the proof, and removes everything afterwards.
 
@@ -17,9 +17,9 @@ powershell -ExecutionPolicy Bypass -File start.ps1
 
 This builds the UI and the server and opens the start link in your browser. The link holds a token that
 is new at every start; the server refuses requests without it.
-The first build takes about three minutes, later starts a few seconds. To try it, import
-`fixtures/vuln-express`, an intentionally vulnerable app, and compare it with
-`fixtures/fixed-express`.
+The first build takes about three minutes, later starts a few seconds. To try it, import one of the two
+sample apps the start page offers, `fixtures/vuln-express` or `fixtures/vuln-fastapi`. Both are vulnerable
+on purpose; `fixtures/fixed-express` and `fixtures/fixed-fastapi` are the same apps without the flaws.
 
 ## How it stays contained
 
@@ -35,7 +35,8 @@ The first build takes about three minutes, later starts a few seconds. To try it
 - The server listens on 127.0.0.1 only and refuses requests coming from other web pages.
 
 Docker containers share a kernel, so this is not a boundary for running malware. Installing npm
-packages is a separate build step that does use the network, with install scripts disabled.
+or Python packages is a separate build step that does use the network. No code of a package runs in it: npm's install
+scripts are off, and of Python packages only ready-made wheels are taken.
 
 ## Settings for a project
 
@@ -59,6 +60,27 @@ removed from Proofcell.
 
 An app gets 90 seconds to start. If it does not, the run says what it was doing: listening on another port, still
 working, or waiting for something the sandbox does not have.
+
+## FastAPI projects
+
+Endpoints, inputs and the needed files are read from the source, without running it. The app then runs in the sandbox under
+`uvicorn` on Python 3.13. What is different from Express:
+
+- Packages come from pypi.org only, and only as wheels. What has none, comes from a path, URL or Git repository, or may come
+  from a private index is not installed. The result names it, because the app may behave differently without it.
+- If a project uses another index anywhere, a package counts as public only where a lockfile says so. An index setting or included
+  list Proofcell cannot read counts as another index.
+- The sandbox takes exact versions from `requirements*.txt`. It does not install by `uv.lock`, `poetry.lock` or `Pipfile.lock` yet: without a
+  version in a requirements file pip takes the newest that fits, and the log says for which. The dependency list and
+  the check for known vulnerabilities do read those lockfiles.
+- Routes under a prefix or in code that cannot be read from the source are not listed, and the endpoint map says so.
+
+## Semgrep
+
+A second source scanner, [Semgrep](https://semgrep.dev), can be installed from the scan page. It is a Docker image of about 449 MB and is
+downloaded only when you say so. It runs without any network and with Proofcell's own rules; your source does not leave the
+machine. For Express it adds to Proofcell's own analysis. For FastAPI it is the only source scanner: without it, the source of a
+FastAPI project is reported as not tested.
 
 ## Reading a result
 
