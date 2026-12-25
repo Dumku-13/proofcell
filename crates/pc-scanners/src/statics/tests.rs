@@ -983,6 +983,74 @@ app.get("/v2/a", strong, (req, res) => res.json(req.claims));
     assert_ne!(found[0].fingerprint, found[1].fingerprint);
 }
 
+/// Where it is not certain which routes run the check, the finding stays with the project.
+#[test]
+fn an_unverified_token_is_given_to_routes_only_when_that_is_certain() {
+    let owners = |files: &[(&str, &str)]| -> Vec<Option<String>> {
+        let found = scan(files).into_iter();
+        let found = found.filter(|f| f.rule_id == config::JWT_NOT_VERIFIED);
+        found.map(|f| f.endpoint_id).collect()
+    };
+    let app = |routes: &str| {
+        format!(
+            r#"const express = require("express"); const jwt = require("jsonwebtoken");
+const app = express();
+{routes}
+"#
+        )
+    };
+    let weak = "function requireAuth(req, res, next) { req.claims = jwt.decode(req.headers.authorization); next(); }";
+    let route = r#"app.get("/a", requireAuth, (req, res) => res.json(req.claims));"#;
+
+    // Another file has a check of the same name, and that one is safe.
+    let one = app(&format!("{weak}\n{route}"));
+    let other = app(
+        r#"function requireAuth(req, res, next) { req.claims = jwt.verify(req.headers.authorization, KEY); next(); }
+app.get("/b", requireAuth, (req, res) => res.json(req.claims));"#,
+    );
+    assert_eq!(owners(&[("a.js", &one), ("b.js", &other)]), [None]);
+
+    // Also called by another function, or used for more than the routes that name it.
+    for more in [
+        r#"app.get("/b", (req, res) => requireAuth(req, res, () => res.end()));"#,
+        "function twice(req, res, next) { requireAuth(req, res, next); }",
+        "app.use(requireAuth);",
+        "module.exports = requireAuth;",
+    ] {
+        let source = app(&format!("{weak}\n{route}\n{more}"));
+        assert_eq!(owners(&[("a.js", &source)]), [None], "{more}");
+    }
+
+    // The function around the line has no name of its own; a variable inside it is no check.
+    let inner = app(r#"const requireAuth = (req) => req;
+module.exports.check = (req, res, next) => { const requireAuth = jwt.decode(req.query.t); next(); };
+app.get("/a", requireAuth, (req, res) => res.end());"#);
+    assert_eq!(owners(&[("a.js", &inner)]), [None]);
+
+    // Defined once, imported by name, and nothing but a route's middleware.
+    let auth = format!(
+        r#"const jwt = require("jsonwebtoken");
+{weak}
+module.exports = {{ requireAuth }};"#
+    );
+    let routes = app(&format!(
+        "const {{ requireAuth }} = require(\"./auth\");\n{route}"
+    ));
+    assert_eq!(
+        owners(&[("auth.js", &auth), ("app.js", &routes)]),
+        [Some("GET /a".to_owned())]
+    );
+
+    let jwt_app = include_str!("../../../../fixtures/try-jwt/server.js");
+    assert_eq!(
+        owners(&[("server.js", jwt_app)]),
+        [
+            Some("GET /v1/profile".to_owned()),
+            Some("GET /v1/admin/users".to_owned())
+        ]
+    );
+}
+
 #[test]
 fn a_secret_one_route_reads_belongs_to_that_route() {
     let owner = |declare: &str, after: &str| {

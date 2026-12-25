@@ -13,7 +13,8 @@ use pc_core::{Confidence, Endpoint, Evidence, Finding, FindingSource, Severity, 
 use pc_js::SourceFile;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use taint::{Engine, Hit};
+use taint::{Engine, Hit, is_function};
+use tree_sitter::Node;
 use uuid::Uuid;
 use value::class;
 
@@ -566,25 +567,170 @@ impl Routes {
     }
 }
 
-/// The endpoints that name, as a middleware, the function around this line.
-fn middleware_users<'e>(file: &SourceFile, line: u32, endpoints: &'e [Endpoint]) -> Vec<&'e str> {
-    let mut names = Vec::new();
+/// The endpoints that run the function around this line as their middleware, if that is
+/// certain: it is the outermost function there, the project defines its name once, and uses
+/// it for nothing but route middleware. Otherwise none, and the finding stays the project's.
+fn middleware_users<'e>(
+    files: &[SourceFile],
+    file: &SourceFile,
+    line: u32,
+    endpoints: &'e [Endpoint],
+) -> Vec<&'e str> {
+    let Some(name) = outer_function_name(file, line) else {
+        return Vec::new();
+    };
+    let (mut definitions, mut certain) = (0, true);
+    for other in files {
+        pc_js::walk(other.root(), &mut |node| {
+            let names = matches!(
+                node.kind(),
+                "identifier"
+                    | "property_identifier"
+                    | "shorthand_property_identifier"
+                    | "shorthand_property_identifier_pattern"
+            );
+            if !names || other.text(node) != name {
+            } else if defines(node) {
+                definitions += 1;
+            } else {
+                certain &= passed_on(other, node);
+            }
+        });
+    }
+    if definitions != 1 || !certain {
+        return Vec::new();
+    }
+    let users = endpoints
+        .iter()
+        .filter(|e| e.middlewares.iter().any(|m| m == name));
+    users.map(|e| e.id.as_str()).collect()
+}
+
+/// The name of the outermost function around the line, where it is declared under one.
+fn outer_function_name(file: &SourceFile, line: u32) -> Option<&str> {
+    let mut outermost = None;
     pc_js::walk(file.root(), &mut |node| {
         let around = file.line(node) <= line && line as usize <= node.end_position().row + 1;
-        let named = matches!(node.kind(), "function_declaration" | "variable_declarator");
-        if around
-            && named
-            && let Some(name) = node.child_by_field_name("name")
-        {
-            names.push(file.text(name));
+        if outermost.is_none() && around && is_function(node) {
+            outermost = Some(node);
         }
     });
-    let runs = |middleware: &String| {
-        let last = middleware.rsplit('.').next().unwrap_or(middleware);
-        names.contains(&last)
+    let function = outermost?;
+    let declared = match function.kind() {
+        "function_declaration" | "generator_function_declaration" => function,
+        _ => function
+            .parent()
+            .filter(|p| p.kind() == "variable_declarator")?,
     };
-    let users = endpoints.iter().filter(|e| e.middlewares.iter().any(runs));
-    users.map(|e| e.id.as_str()).collect()
+    let name = declared.child_by_field_name("name")?;
+    (name.kind() == "identifier").then(|| file.text(name))
+}
+
+/// Whether this is the name under which a function is declared.
+fn defines(name: Node<'_>) -> bool {
+    let Some(parent) = name.parent() else {
+        return false;
+    };
+    let named = parent.child_by_field_name("name") == Some(name);
+    named
+        && match parent.kind() {
+            "function_declaration" | "generator_function_declaration" => true,
+            "variable_declarator" => parent.child_by_field_name("value").is_some_and(is_function),
+            _ => false,
+        }
+}
+
+/// Whether this mention of a function only hands it on under its own name: to a route as
+/// middleware, or out of one file of the project and into another. Anything else may run it
+/// somewhere that the routes' middleware lists do not show.
+fn passed_on(file: &SourceFile, name: Node<'_>) -> bool {
+    let Some(parent) = name.parent() else {
+        return false;
+    };
+    let local_require = |value: Option<Node<'_>>| {
+        value.is_some_and(|v| {
+            let text = file.text(v);
+            text.starts_with("require(\".") || text.starts_with("require('.")
+        })
+    };
+    let exports = |target: Option<Node<'_>>| {
+        target.is_some_and(|t| {
+            let text = file.text(t);
+            text == "module.exports" || text == "exports"
+        })
+    };
+    match parent.kind() {
+        "export_specifier" => parent.child_by_field_name("alias").is_none(),
+        "import_specifier" => {
+            let mut around = std::iter::successors(Some(parent), Node::parent);
+            let from = around.find(|n| n.kind() == "import_statement");
+            let from = from.and_then(|n| n.child_by_field_name("source"));
+            parent.child_by_field_name("alias").is_none()
+                && from.is_some_and(|f| file.text(f).trim_matches(['"', '\'']).starts_with('.'))
+        }
+        "object_pattern" => {
+            let declarator = parent.parent();
+            local_require(declarator.and_then(|d| d.child_by_field_name("value")))
+        }
+        // `module.exports = { name }`
+        "object" => parent.parent().is_some_and(|assigned| {
+            assigned.kind() == "assignment_expression"
+                && exports(assigned.child_by_field_name("left"))
+        }),
+        // `exports.name = name`, both sides of it.
+        "member_expression" => {
+            exports(parent.child_by_field_name("object"))
+                && parent.parent().is_some_and(|assigned| {
+                    assigned.child_by_field_name("left") == Some(parent)
+                        && assigned
+                            .child_by_field_name("right")
+                            .is_some_and(|r| file.text(r) == file.text(name))
+                })
+        }
+        "assignment_expression" => parent.child_by_field_name("left").is_some_and(|left| {
+            left.kind() == "member_expression"
+                && exports(left.child_by_field_name("object"))
+                && left
+                    .child_by_field_name("property")
+                    .is_some_and(|p| file.text(p) == file.text(name))
+        }),
+        _ => route_middleware(file, name),
+    }
+}
+
+/// An argument of a route registration that comes before its handler, also inside a list or
+/// called to make the middleware.
+fn route_middleware(file: &SourceFile, mut node: Node<'_>) -> bool {
+    if let Some(call) = node.parent()
+        && call.kind() == "call_expression"
+        && call.child_by_field_name("function") == Some(node)
+    {
+        node = call;
+    }
+    while let Some(list) = node.parent().filter(|p| p.kind() == "array") {
+        node = list;
+    }
+    let Some(arguments) = node.parent().filter(|p| p.kind() == "arguments") else {
+        return false;
+    };
+    let mut cursor = arguments.walk();
+    let all: Vec<Node<'_>> = arguments.named_children(&mut cursor).collect();
+    let callee = arguments
+        .parent()
+        .and_then(|c| c.child_by_field_name("function"));
+    let Some(callee) = callee.filter(|c| c.kind() == "member_expression") else {
+        return false;
+    };
+    let method = callee.child_by_field_name("property").map(|p| file.text(p));
+    let registers = matches!(
+        method,
+        Some("get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "all")
+    );
+    let has_path = all
+        .first()
+        .is_some_and(|a| matches!(a.kind(), "string" | "template_string" | "regex"))
+        || file.text(callee).contains(".route(");
+    registers && has_path && all.last() != Some(&node)
 }
 
 /// Reads a source file as text even when it is not valid UTF-8, instead of
@@ -736,8 +882,12 @@ fn scan_project(
         for weak in config::scan(file) {
             // A check in a middleware is run by the routes that name it, and no others.
             let mut owners: Vec<Option<&str>> = Vec::new();
-            if weak.rule == config::JWT_NOT_VERIFIED && routes.at(&file.path, weak.line).is_none() {
-                let users = middleware_users(file, weak.line, endpoints);
+            // A file that was not read might define or call it too.
+            if weak.rule == config::JWT_NOT_VERIFIED
+                && skipped.is_empty()
+                && routes.at(&file.path, weak.line).is_none()
+            {
+                let users = middleware_users(&files, file, weak.line, endpoints);
                 owners.extend(users.into_iter().map(Some));
             }
             if owners.is_empty() {
