@@ -14,15 +14,38 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 use uuid::Uuid;
 
 const FIELD: &str = "samples";
 
 pub fn routes() -> Router<Shared> {
-    Router::new().route(
-        "/projects/{id}/samples",
-        get(sample).put(save_sample).delete(drop_sample),
-    )
+    Router::new()
+        .route(
+            "/projects/{id}/samples",
+            get(sample).put(save_sample).delete(drop_sample),
+        )
+        .route("/samples", get(sample_apps))
+}
+
+/// Where the apps to try Proofcell on are, next to `ui/dist`.
+const APPS: &str = "fixtures";
+
+/// The apps with planted flaws that come with Proofcell, to import with one click.
+async fn sample_apps() -> ApiResult<Json<Value>> {
+    let found = tokio::task::spawn_blocking(|| apps_in(Path::new(APPS)));
+    Ok(Json(json!({ "samples": found.await.map_err(bad)? })))
+}
+
+fn apps_in(folder: &Path) -> Vec<Value> {
+    ["vuln-express", "vuln-fastapi"]
+        .into_iter()
+        .filter_map(|name| {
+            let path = std::path::absolute(folder.join(name)).ok()?;
+            let stack = pc_analyzer::stack(&path)?;
+            Some(json!({ "name": name, "stack": stack, "path": path }))
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -184,6 +207,18 @@ mod tests {
         assert_eq!(read.params["id"], id, "{new}");
         assert_eq!(read.body, sample(id).body, "{new}");
         new
+    }
+
+    #[test]
+    fn the_apps_that_are_there_can_be_imported() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let apps = apps_in(&fixtures);
+        assert_eq!(apps[0]["name"], "vuln-express");
+        assert_eq!(apps[0]["stack"], "express");
+        for app in &apps {
+            assert!(Path::new(app["path"].as_str().unwrap()).is_absolute());
+        }
+        assert!(apps_in(&fixtures.join("no-such-folder")).is_empty());
     }
 
     #[test]

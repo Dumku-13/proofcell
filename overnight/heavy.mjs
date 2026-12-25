@@ -4,7 +4,7 @@
 // Waits for its turn, passes output and exit code through. For builds, Docker suites and Playwright runs.
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { freemem, homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 const [command, ...args] = process.argv.slice(2);
@@ -28,6 +28,14 @@ for (let unreadable = 0; ; ) {
 const release = () => { if (holder()?.pid === process.pid) rmSync(lock, { force: true }); };
 process.on("exit", release);
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(130));
+
+// A build that starts without memory is killed halfway, and takes others with it. Waits at most three minutes: then the
+// memory is not coming back by itself, and the command shows what is wrong.
+const NEEDS_MB = command === "cargo" ? 700 : 400;
+for (let waited = 0; freemem() / 2 ** 20 < NEEDS_MB && waited < 180; waited += 3) {
+  if (waited === 0) console.error(`heavy: ${Math.round(freemem() / 2 ** 20)} MB free, waiting for ${NEEDS_MB}`);
+  await new Promise((r) => setTimeout(r, 3000));
+}
 
 const extra = [join(homedir(), ".cargo", "bin"), "C:\\Program Files\\Docker\\Docker\\resources\\bin", "C:\\Windows\\System32"];
 const path = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";

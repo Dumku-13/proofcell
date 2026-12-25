@@ -35,9 +35,17 @@ pub fn stack(root: &Path) -> Option<Stack> {
         return Some(Stack::Fastapi);
     }
     // Express can come in through another package, so a manifest is enough.
-    root.join("package.json")
-        .is_file()
-        .then_some(Stack::Express)
+    is_plain_file(&root.join("package.json")).then_some(Stack::Express)
+}
+
+/// Whether it is a file and not a link. A link in a folder that is only being looked at must
+/// not be followed: it can lead to another machine, and asking for that sends credentials there.
+pub fn is_plain_file(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
+}
+
+fn is_plain_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
 
 fn text(path: &Path) -> Option<String> {
@@ -52,6 +60,9 @@ fn text(path: &Path) -> Option<String> {
 /// Any list of packages the project keeps, by its name.
 fn lists_fastapi(root: &Path) -> bool {
     let requirements = |dir: &Path| {
+        if !is_plain_folder(dir) {
+            return Vec::new();
+        }
         let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
         entries
             .filter(|e| {

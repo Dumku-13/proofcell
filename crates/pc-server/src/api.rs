@@ -1,3 +1,4 @@
+use crate::semgrep::{Gap, Scanned, scan_alone};
 use crate::state::{KILL_SETTING, Shared};
 use crate::{import, report, run};
 use axum::extract::{Path as UrlPath, Query, Request, State};
@@ -11,8 +12,9 @@ use chrono::Utc;
 use futures_util::Stream;
 use pc_core::{
     AuthzMatrix, CheckResult, Endpoint, EventKind, Finding, FindingSource, Project, Session,
-    SessionDiff, SessionResult, SessionStatus, SeverityCounts, Suite,
+    SessionDiff, SessionResult, SessionStatus, SeverityCounts, Stack, Suite,
 };
+use pc_scanners::StaticScan;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,6 +25,9 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
+
+/// `Finding::tool` of what Semgrep found.
+const SEMGREP: &str = "semgrep";
 
 /// Browsers resolve every name below `localhost` to this machine.
 pub const UI_HOST: &str = "proofcell.localhost";
@@ -87,6 +92,7 @@ pub fn router(state: Shared, ui: Option<PathBuf>) -> Router {
         .route("/kill", post(kill))
         .merge(crate::deps::routes())
         .merge(crate::samples::routes())
+        .merge(crate::semgrep::routes())
         .fallback(|| async { missing("API route") })
         .with_state(state.clone());
     let mut app = Router::new().nest("/api", api);
@@ -614,13 +620,32 @@ async fn scan(
     State(s): State<Shared>,
     UrlPath(id): UrlPath<Uuid>,
 ) -> ApiResult<Json<Vec<Finding>>> {
-    let _hold = s.use_project(id).ok_or_else(in_use)?;
+    let hold = s.use_project(id).ok_or_else(in_use)?;
+    let _until_saved = s.use_project(id).ok_or_else(in_use)?;
     let project = find_project(&s, id).await?;
-    let engine = s.engine.clone();
-    let found = tokio::task::spawn_blocking(move || {
-        engine.scan(Path::new(&project.workspace_path), project.id)
-    });
-    let mut scan = found.await.map_err(bad)??;
+    let stack = project.stack;
+    let Scanned { mut scan, gap } = scan_alone(&s, project, hold).await?;
+    let previous = if gap.is_some() || !scan.skipped.is_empty() {
+        s.store.findings(Some(id), None).await?
+    } else {
+        vec![]
+    };
+    let is_new = |scan: &StaticScan, finding: &Finding| {
+        let same = |f: &Finding| f.fingerprint == finding.fingerprint;
+        !scan.findings.iter().any(same)
+    };
+    if let Some(gap) = &gap {
+        // Nobody looked for these again, so they stay.
+        for old in &previous {
+            if old.session_id.is_none()
+                && old.tool.as_deref() == Some(SEMGREP)
+                && is_new(&scan, old)
+            {
+                scan.findings.push(old.clone());
+            }
+        }
+        scan.findings.push(without_semgrep(id, stack, gap));
+    }
     let complete = scan.skipped.is_empty();
     if !complete {
         // A file this scan could not (fully) read must not read as clean: do
@@ -631,34 +656,25 @@ async fn scan(
             "static scan did not fully cover every file; keeping prior findings for those files",
         );
         let skipped_files: HashSet<&str> = scan.skipped.iter().map(|(f, _)| f.as_str()).collect();
-        let previous = s.store.findings(Some(id), None).await?;
         for old in previous {
             if old.session_id.is_none()
                 && old
                     .file
                     .as_deref()
                     .is_some_and(|f| skipped_files.contains(f))
-                && !scan
-                    .findings
-                    .iter()
-                    .any(|f| f.fingerprint == old.fingerprint)
+                && is_new(&scan, &old)
             {
                 scan.findings.push(old);
             }
         }
         // Said where the results are, not only in the server's log.
         let gaps = scan.skipped.iter().map(|(f, why)| not_analyzed(id, f, why));
-        let gaps: Vec<Finding> = gaps
-            .filter(|gap| {
-                !scan
-                    .findings
-                    .iter()
-                    .any(|f| f.fingerprint == gap.fingerprint)
-            })
-            .collect();
+        let gaps: Vec<Finding> = gaps.filter(|gap| is_new(&scan, gap)).collect();
         scan.findings.extend(gaps);
     }
-    s.store.replace_scan(id, &scan.findings, complete).await?;
+    s.store
+        .replace_scan(id, &scan.findings, complete, gap.is_none())
+        .await?;
     // Read back, so the order is the same as everywhere else.
     let all = s.store.findings(Some(id), None).await?;
     Ok(Json(
@@ -688,6 +704,36 @@ fn not_analyzed(project_id: Uuid, file: &str, why: &str) -> Finding {
         description: format!("Not fully analyzed: {why}. Problems in this file can go unnoticed."),
         evidence: pc_core::Evidence::default(),
         recommendation: "Review this file by hand, or split it up and scan again.".into(),
+    }
+}
+
+/// The same for a scan that Semgrep had no part in.
+fn without_semgrep(project_id: Uuid, stack: Stack, gap: &Gap) -> Finding {
+    let base = not_analyzed(project_id, "", gap.why());
+    Finding {
+        title: "Semgrep did not check this project".into(),
+        file: None,
+        fingerprint: Finding::fingerprint_of(&[&base.rule_id, SEMGREP]),
+        description: format!(
+            "Semgrep had no part in this scan: {}. {}",
+            gap.why(),
+            match stack {
+                Stack::Express => {
+                    "The findings are those of Proofcell's own analysis; what only Semgrep would \
+                     find is missing."
+                }
+                Stack::Fastapi => {
+                    "Python code is read by Semgrep alone, so the source of this project was not \
+                     checked."
+                }
+            }
+        ),
+        recommendation: match gap {
+            Gap::NotRun(_) => "Start Docker Desktop, install Semgrep in Proofcell and scan again.",
+            Gap::Failed(_) => "Scan again. If it keeps failing, review the source by hand.",
+        }
+        .into(),
+        ..base
     }
 }
 

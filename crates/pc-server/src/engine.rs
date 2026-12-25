@@ -5,7 +5,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use pc_core::{
     BuildPlan, DependencyGraph, Endpoint, EventSink, Finding, Guard, HttpResponse, ProjectConfig,
-    Suite, Target,
+    Stack, Suite, Target,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +17,15 @@ pub struct SandboxRequest {
     pub root: PathBuf,
     pub config: ProjectConfig,
     pub plan: BuildPlan,
+}
+
+/// A program run over the source of a project.
+pub struct ToolRun {
+    pub id: String,
+    pub root: PathBuf,
+    pub stack: Stack,
+    pub project_id: Uuid,
+    pub endpoints: Arc<Vec<Endpoint>>,
 }
 
 pub struct DynamicRun<'a> {
@@ -40,6 +49,19 @@ pub trait Engine: Send + Sync {
     fn forget(&self, _root: &Path) {}
     fn scan(&self, root: &Path, project_id: Uuid) -> Result<pc_scanners::StaticScan>;
     fn reproduces(&self, finding: &Finding, response: &HttpResponse) -> Option<bool>;
+
+    /// Whether Semgrep is on this machine. Fails if Docker does not answer.
+    async fn semgrep_ready(&self) -> Result<bool>;
+    /// Downloads it. Only on the user's word, and stopped by the kill switch.
+    async fn install_semgrep(&self, guard: Guard) -> Result<()>;
+    /// Everything it finds in the project. `destroy` with the id of the run removes what is
+    /// left of it.
+    async fn semgrep(
+        &self,
+        run: ToolRun,
+        guard: Guard,
+        sink: Arc<dyn EventSink>,
+    ) -> Result<pc_scanners::StaticScan>;
 
     async fn docker_version(&self) -> Option<String>;
     async fn start(

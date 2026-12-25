@@ -11,8 +11,8 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use pc_analyzer::npm::{Inventory, inventory, inventory_from};
 use pc_core::guard::GuardError;
-use pc_core::{Advisory, DependencyReport, Project};
-use pc_deps::{Component, MAX_PACKAGES, Osv, PackageVersion, sbom};
+use pc_core::{Advisory, DependencyReport, Project, Stack};
+use pc_deps::{Component, Ecosystem, MAX_PACKAGES, Osv, PackageVersion, sbom};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -25,6 +25,13 @@ use uuid::Uuid;
 struct Checked {
     at: DateTime<Utc>,
     advisories: Vec<Advisory>,
+}
+
+// Until `pc_analyzer::pypi` is merged.
+mod pypi {
+    pub fn inventory(_: &std::path::Path) -> Result<super::Inventory, String> {
+        Err("Python packages cannot be listed yet".into())
+    }
 }
 
 type Reply<T> = Result<T, Response>;
@@ -65,7 +72,11 @@ async fn read(s: &Shared, id: Uuid) -> Reply<(Project, Inventory)> {
         .map_err(internal)?
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, "Project not found"))?;
     let root = PathBuf::from(&project.workspace_path);
+    let stack = project.stack;
     let listed = tokio::task::spawn_blocking(move || {
+        if stack == Stack::Fastapi {
+            return pypi::inventory(&root);
+        }
         // Written by the import. A copy without it cannot say what is private.
         if root.join(".npmrc").is_file() {
             inventory_from(&root, &root)
@@ -77,6 +88,13 @@ async fn read(s: &Shared, id: Uuid) -> Reply<(Project, Inventory)> {
     .map_err(internal)?
     .map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     Ok((project, listed))
+}
+
+fn ecosystem(project: &Project) -> Ecosystem {
+    match project.stack {
+        Stack::Express => Ecosystem::Npm,
+        Stack::Fastapi => Ecosystem::PyPi,
+    }
 }
 
 /// A new copy of a project has a new path, so it starts unchecked.
@@ -164,6 +182,7 @@ async fn check(
         .iter()
         .filter(|p| p.unknown_source.is_none())
         .map(|p| PackageVersion {
+            ecosystem: ecosystem(&project),
             name: p.dependency.name.clone(),
             version: p.dependency.version.clone(),
         })
@@ -186,8 +205,12 @@ async fn check(
         Vec::new()
     } else {
         let what = format!(
-            "Names and versions of {} npm packages of {} sent to api.osv.dev",
+            "Names and versions of {} {} packages of {} sent to api.osv.dev",
             public.len(),
+            match project.stack {
+                Stack::Express => "npm",
+                Stack::Fastapi => "PyPI",
+            },
             project.name
         );
         s.guard
@@ -222,8 +245,8 @@ async fn bill_of_materials(State(s): State<Shared>, UrlPath(id): UrlPath<Uuid>) 
     if listed.packages.is_empty() && !listed.unlisted.is_empty() {
         return Err(fail(
             StatusCode::CONFLICT,
-            "The lockfile lists none of what package.json asks for, so the installed versions \
-             are unknown",
+            "The exact versions of what this project asks for are not listed anywhere, so the \
+             installed versions are unknown",
         ));
     }
     if listed.lockfile.is_none() {
@@ -244,7 +267,7 @@ async fn bill_of_materials(State(s): State<Shared>, UrlPath(id): UrlPath<Uuid>) 
             from_registry: p.unknown_source.is_none(),
         })
         .collect();
-    let document = sbom(&project.name, &components, Utc::now());
+    let document = sbom(&project.name, ecosystem(&project), &components, Utc::now());
     let body = serde_json::to_string_pretty(&document).map_err(internal)?;
     let short = &project.id.simple().to_string()[..8];
     let file = format!("attachment; filename=\"proofcell-{short}.cdx.json\"");
