@@ -400,6 +400,7 @@ fn a_line_that_only_pip_can_read_makes_the_source_unknown() {
         ("# encoding of the café: none", false),
         ("# -*- coding: utf-8 -*-", false),
         ("# -*- coding: utf-7 -*-", true),
+        ("# encoding coding: utf-7", true),
         ("${OPTIONS}", true),
         ("--pre ${OPTIONS}", true),
         ("\u{1f}-i https://x.invalid/simple", true),

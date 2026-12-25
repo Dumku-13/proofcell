@@ -156,10 +156,13 @@ pub fn decoded(bytes: &[u8]) -> (String, bool) {
     let odd = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{c}');
     // pip follows such a line: `# -*- coding: latin-1 -*-`.
     let declared = text.lines().take(2).any(|line| {
-        let named = line.split_once("coding").map(|(_, rest)| rest.trim_start());
-        let named = named.and_then(|rest| rest.strip_prefix([':', '=']));
-        let named = named.map(|name| name.trim_start().to_ascii_lowercase());
-        line.starts_with('#') && named.is_some_and(|n| !n.starts_with("utf-8"))
+        line.starts_with('#')
+            && line.match_indices("coding").any(|(at, word)| {
+                let rest = line[at + word.len()..].trim_start();
+                rest.strip_prefix([':', '=']).is_some_and(|name| {
+                    !name.trim_start().to_ascii_lowercase().starts_with("utf-8")
+                })
+            })
     });
     let certain = valid && !declared && !text.contains(odd);
     (text, certain)
