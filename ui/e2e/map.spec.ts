@@ -13,22 +13,6 @@ async function open(page: Page, map = "large") {
 const node = (page: Page, id: string) => page.locator(`.react-flow__node[data-id="${id}"]`);
 const row = (page: Page, name: string) => page.getByRole("row").filter({ has: page.getByRole("button", { name, exact: true }) });
 
-/**
- * Drags the map until the box is inside it, as a user would. A click on a box below the edge of the map
- * makes Playwright scroll the clipped canvas, which puts itself back: it then retries for up to a minute.
- */
-async function panTo(page: Page, id: string) {
-  const canvas = (await page.locator(".react-flow").boundingBox())!;
-  const target = (await node(page, id).boundingBox())!;
-  const below = target.y + target.height + 16 - (canvas.y + canvas.height);
-  if (below <= 0) return;
-  const from = { x: canvas.x + 16, y: canvas.y + canvas.height - 60 };
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(from.x, from.y - below, { steps: 5 });
-  await page.mouse.up();
-}
-
 test("what the app only loads to start is out of the map until asked for", async ({ page }) => {
   await open(page);
   const box = page.getByRole("checkbox", { name: SWITCH });
@@ -62,8 +46,9 @@ test("a folder of more than eight files is one box until it is opened", async ({
   await expect(node(page, "file:lib/mock-001.js")).toBeVisible();
 
   // From the drawing, and closed again above it.
-  await panTo(page, "folder:data");
-  await node(page, "folder:data").click();
+  // Not a pointer click: the box is below the edge of the map. Playwright would scroll the clipped canvas,
+  // which puts itself back, and retry for up to a minute; a drag first can be undone by a late refit.
+  await node(page, "folder:data").dispatchEvent("click");
   await expect(node(page, "file:data/mock-001.js")).toHaveCount(1);
   await page.getByRole("button", { name: "Close data/" }).click();
   await expect(node(page, "folder:data")).toHaveCount(1);
