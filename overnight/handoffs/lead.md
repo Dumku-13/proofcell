@@ -47,7 +47,7 @@ Shared notes: a folder of the desktop app.
 - Usage: one window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
 - Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
 
-- Contract question of the analyzer (lead's): `Endpoint` does not say that a body field is a form field (`Form(...)`), so JSON goes to it and gets 422. Needs a field in `pc-core`, or a retry as urlencoded on 422.
+- Contract question of the analyzer (lead's): `Endpoint` does not say that a body field is a form field (`Form(...)`), so JSON goes to it and gets 422. Needs a field in `pc-core`, or a retry as urlencoded on 422. Decided: `Param.form: bool` (default false, left out of the JSON when false), added by the lead right after the analyzer is merged; the analyzer sets it for `Form(...)`, the live checks then send such a body urlencoded.
 - For the sandbox: `services::app_env` overwrites the database URL with `postgres://`, which SQLAlchemy refuses. For FastAPI the plan's value must stay.
 
 ## F. Next actions
