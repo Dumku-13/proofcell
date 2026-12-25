@@ -32,6 +32,9 @@ pub(crate) const DEPS_LABEL: &str = "proofcell.deps";
 /// On every step built by a version that removes its steps itself. Only such steps are removed.
 pub(crate) const SWEEP_LABEL: &str = "proofcell.sweep";
 pub(crate) const NODE_IMAGE: &str = "node:24-slim";
+/// Pinned: the base of FastAPI apps and of their packages.
+pub(crate) const PYTHON_IMAGE: &str =
+    "python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f";
 /// Docker's own name for no network at all.
 pub(crate) const NO_NETWORK: &str = "none";
 

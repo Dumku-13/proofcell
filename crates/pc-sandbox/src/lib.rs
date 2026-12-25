@@ -8,6 +8,7 @@ mod app;
 mod docker;
 mod gateway;
 mod image;
+mod python;
 mod services;
 mod tool;
 mod watch;
@@ -18,15 +19,16 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use app::App;
 use async_trait::async_trait;
 use bollard::Docker;
-use docker::{ContainerSpec, NODE_IMAGE, Owner};
+use docker::{ContainerSpec, NODE_IMAGE, Owner, PYTHON_IMAGE};
 use gateway::{Gateway, lock};
 use image::ImageOwner;
 use pc_core::{
     BuildPlan, Callback, Canary, CanaryKind, EventKind, EventSink, Guard, GuardError, HttpRequest,
-    HttpResponse, ProjectConfig, SandboxContainer, SandboxInfo, SandboxState, Target, TargetError,
+    HttpResponse, ProjectConfig, SandboxContainer, SandboxInfo, SandboxState, Stack, Target,
+    TargetError,
 };
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -327,27 +329,20 @@ async fn launch(
 
     // Build first: it needs the network and may take a while.
     docker::ensure_image(&docker, NODE_IMAGE, sink.as_ref()).await?;
-    let base = docker::image_id(&docker, NODE_IMAGE).await?;
-    let port = spec.config.port.unwrap_or(3000);
+    let fastapi = spec.plan.stack == Stack::Fastapi;
+    let base_image = if fastapi { PYTHON_IMAGE } else { NODE_IMAGE };
+    if fastapi {
+        docker::ensure_image(&docker, base_image, sink.as_ref()).await?;
+    }
+    let base = docker::image_id(&docker, base_image).await?;
+    let usual_port = if fastapi { 8000 } else { 3000 };
+    let port = spec.config.port.unwrap_or(usual_port);
     let settings = json!({ "port": port, "entry": spec.plan.entry });
     let preload = PRELOAD.replace("__SETTINGS__", &settings.to_string());
     let images = ImageOwner {
         instance: &spec.instance,
         project: &spec.project,
     };
-    let context = image::context(
-        &spec.root,
-        &spec.plan,
-        &preload,
-        images,
-        &base,
-        sink.as_ref(),
-    )?;
-    let (tag, typescript) = (context.app.tag.clone(), context.typescript);
-    let scripted = context.scripted.clone();
-    let placeholders = context.placeholders.iter();
-    let placeholders =
-        placeholders.map(|path| format!("{path}: {}", pc_analyzer::placeholder(path).1));
     let made_up = made_up(spec);
     let values = made_up.as_deref().map(|names| {
         format!("environment: made-up values for {names}. Set real-looking ones under \"env\" in proofcell.json if the app checks their form")
@@ -355,14 +350,53 @@ async fn launch(
     if let Some(line) = &values {
         sink.log("system", line);
     }
-    info.mocked = pc_analyzer::STAND_INS
-        .iter()
-        .filter(|(name, _)| context.stand_ins.contains(name))
-        .map(|(name, why)| format!("{name}: {why}"))
-        .chain(placeholders)
-        .chain(values)
-        .collect();
-    image::build(&docker, context, images, guard, sink.as_ref()).await?;
+    // Packages that turn out to have no wheel. pip says so one at a time, and fails.
+    let mut without = BTreeSet::new();
+    let (tag, typescript, scripted, missing) = loop {
+        let context = image::context(
+            &spec.root,
+            &spec.plan,
+            &preload,
+            images,
+            &base,
+            &without,
+            sink.as_ref(),
+        )?;
+        let (tag, typescript) = (context.app.tag.clone(), context.typescript);
+        let (scripted, missing) = (context.scripted.clone(), context.missing.clone());
+        let optional = context.optional.clone();
+        let placeholders = context.placeholders.iter();
+        let placeholders =
+            placeholders.map(|path| format!("{path}: {}", pc_analyzer::placeholder(path).1));
+        info.mocked = pc_analyzer::STAND_INS
+            .iter()
+            .filter(|(name, _)| context.stand_ins.contains(name))
+            .map(|(name, why)| format!("{name}: {why}"))
+            .chain(placeholders)
+            .chain(values.clone())
+            .collect();
+        let Err(error) = image::build(&docker, context, images, guard, sink.as_ref()).await else {
+            break (tag, typescript, scripted, missing);
+        };
+        let Some(name) = python::without_wheel(&format!("{error:#}")).filter(|_| fastapi) else {
+            return Err(error);
+        };
+        if without.len() >= MAX_WITHOUT_WHEEL || !optional.contains(&name) {
+            return Err(error.context(format!(
+                "pypi.org has no wheel of {name} that fits (or not this version), and the app \
+                 cannot be built without it. Only wheels are installed, so that no code of a \
+                 package runs during the install."
+            )));
+        }
+        sink.log(
+            "build",
+            &format!(
+                "{name} is not installed: pypi.org has no wheel of it that fits, and building \
+                 it would run its code during the install"
+            ),
+        );
+        without.insert(name);
+    };
     for service in &spec.plan.services {
         let image = services::definition(service.kind).image;
         docker::ensure_image(&docker, image, sink.as_ref()).await?;
@@ -465,18 +499,42 @@ async fn launch(
     env.insert(env_canary_name.to_owned(), env_canary.clone());
     env.insert("PORT".to_owned(), port.to_string());
 
-    let mut command = vec![
-        "node".to_owned(),
-        "--require".to_owned(),
-        "/pc/preload.cjs".to_owned(),
-    ];
-    if typescript {
-        command.extend([
-            "--import".to_owned(),
-            "file:///pc-tools/node_modules/tsx/dist/loader.mjs".to_owned(),
-        ]);
-    }
-    command.push(format!("/app/{}", spec.plan.entry));
+    let (command, user) = if fastapi {
+        let asgi = spec.plan.asgi.as_deref().context("the plan names no app")?;
+        let app_dir = python::app_dir(&spec.plan.entry, asgi)?;
+        env.insert("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned());
+        env.insert("PYTHONUNBUFFERED".to_owned(), "1".to_owned());
+        // No access log: what is in the log is what the app said, as for Node.
+        let port = port.to_string();
+        let command = [
+            "python",
+            "-m",
+            "uvicorn",
+            asgi,
+            "--host",
+            "0.0.0.0",
+            "--port",
+            &port,
+            "--no-access-log",
+            "--app-dir",
+            &app_dir,
+        ];
+        (command.map(str::to_owned).to_vec(), python::USER)
+    } else {
+        let mut command = vec![
+            "node".to_owned(),
+            "--require".to_owned(),
+            "/pc/preload.cjs".to_owned(),
+        ];
+        if typescript {
+            command.extend([
+                "--import".to_owned(),
+                "file:///pc-tools/node_modules/tsx/dist/loader.mjs".to_owned(),
+            ]);
+        }
+        command.push(format!("/app/{}", spec.plan.entry));
+        (command, "node")
+    };
 
     guard.check(id, "sandbox.start")?;
     let deadline = (gateway.uptime().await? + limits.lifetime.as_secs()).to_string();
@@ -502,7 +560,7 @@ async fn launch(
             ),
             cmd: command,
             env: env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
-            user: Some("node".to_owned()),
+            user: Some(user.to_owned()),
             working_dir: Some("/app".to_owned()),
             memory: limits.memory_bytes as i64,
             cpus: limits.cpus,
@@ -550,6 +608,14 @@ async fn launch(
                 missing if missing.is_empty() => error,
                 missing => anyhow!("{error:#}\n\n{}", about_missing(&missing)),
             },
+        };
+        let error = if !missing.is_empty() && said.contains("ModuleNotFoundError") {
+            anyhow!(
+                "{error:#}\n\nNot installed in the sandbox: {}. The log says why for each.",
+                missing.join(", ")
+            )
+        } else {
+            error
         };
         return Err(match &made_up {
             // Said last: a value of the wrong form is a common reason not to start.
@@ -678,6 +744,8 @@ fn container(name: &str, role: &str, image: &str) -> SandboxContainer {
 const SLOW_START: Duration = Duration::from_secs(20);
 /// A restart is given at least this long, however quick the first start was.
 const RESTART_AT_LEAST: Duration = Duration::from_secs(30);
+/// How many packages without a wheel are left out before a build is given up.
+const MAX_WITHOUT_WHEEL: usize = 5;
 
 /// Waits until `host:port` accepts connections inside the sandbox, or says why not. A
 /// process that is still running is given until `limit`: that it is slow and that it is
