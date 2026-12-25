@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::{Job, job, read};
+use super::{Job, job, last_words, read};
 use crate::{StaticScan, merge, run_static};
 use pc_core::{Endpoint, Severity, Stack};
 use serde_json::{Value, json};
@@ -358,4 +358,20 @@ fn a_dangerous_call_is_dropped_where_an_input_was_traced_to_it() {
     assert_eq!(lines, wanted);
     assert_eq!(both.files_read, ["a.js"]);
     assert_eq!(both.skipped.len(), 1);
+}
+
+#[test]
+fn what_semgrep_said_when_it_failed_carries_no_secret() {
+    let key = "sk_live_51FixtureOnlyNotARealKey9Qx7";
+    let line = format!("error near: const k = '{key}';\n");
+    assert!(!last_words(&line).contains(key), "{}", last_words(&line));
+    assert!(last_words(&line).contains("error near"));
+    // Cut in the middle of the key: the rest of it must not be left either.
+    let padded = format!("{line}{}", "x".repeat(480));
+    assert!(
+        !last_words(&padded).contains("9Qx7"),
+        "{}",
+        last_words(&padded)
+    );
+    assert_eq!(last_words(" \n"), "");
 }

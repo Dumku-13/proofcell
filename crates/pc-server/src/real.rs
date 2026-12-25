@@ -130,12 +130,9 @@ impl Engine for RealEngine {
             run.project_id,
             &run.endpoints,
         )
-        .with_context(|| match output.stderr.trim() {
+        .with_context(|| match semgrep::last_words(&output.stderr).as_str() {
             "" => "its report".to_owned(),
-            said => {
-                let from = said.char_indices().rev().nth(499).map_or(0, |(at, _)| at);
-                format!("it said: {}", &said[from..])
-            }
+            said => format!("it said: {said}"),
         })
     }
 
