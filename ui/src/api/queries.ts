@@ -16,6 +16,7 @@ import type {
   Session,
   SessionDiff,
   SessionEvent,
+  SemgrepStatus,
   SessionResult,
   Stats,
   Suite,
@@ -41,6 +42,25 @@ export const healthQuery = queryOptions({
   refetchOnWindowFocus: (query) => !(query.state.error instanceof ApiError && query.state.error.status === 401),
   retry: false,
 });
+
+/** Whether the second source scanner is installed. Asked again while that is changing. */
+export const semgrepQuery = queryOptions({
+  queryKey: ["semgrep"],
+  queryFn: ({ signal }) => api<SemgrepStatus>("/api/semgrep", { signal }),
+  refetchInterval: (query) =>
+    query.state.data?.state === "installing" ? 1_500 : query.state.data?.state === "unavailable" ? 5_000 : false,
+});
+
+/** Downloads Semgrep's image. Only ever call it from a click on a button that says so. */
+export function useInstallSemgrep() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<SemgrepStatus>("/api/semgrep/install", { method: "POST", body: { allow_network: true } }),
+    onSuccess: (status) => {
+      client.setQueryData(semgrepQuery.queryKey, status);
+    },
+  });
+}
 
 export const statsQuery = queryOptions({
   queryKey: ["stats"],

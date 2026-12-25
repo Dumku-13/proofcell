@@ -277,7 +277,7 @@ function FirstRun({ health }: { health: Health | undefined }) {
       <div className="max-w-2xl">
         <h1 className="text-2xl">Import a project to start</h1>
         <p className="mt-3 max-w-[60ch] text-ink-2">
-          Point Proofcell at a folder with an Express app. It works on a copy, lists the endpoints, and runs only the one you
+          Point Proofcell at a folder with an Express or FastAPI app. It works on a copy, lists the endpoints, and runs only the one you
           choose inside a Docker sandbox with no route to the internet.
         </p>
         <div className="mt-4 flex gap-2">

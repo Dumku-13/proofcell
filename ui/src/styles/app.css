@@ -268,6 +268,27 @@
       transparent 3px 8px
     );
   }
+  /* A download whose length is not known: a band that travels, or stands still without motion. */
+  .indeterminate {
+    height: 4px;
+    border-radius: 2px;
+    background:
+      linear-gradient(90deg, transparent, var(--color-running), transparent) 0 0 / 40% 100% no-repeat,
+      var(--color-line);
+    animation: travel 1.6s linear infinite;
+  }
+
+  /* Something that was not tested: a dashed frame with a hatched edge. The text stays on a plain ground. */
+  .untested {
+    padding-left: 1.25rem;
+    background: repeating-linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--color-medium) 55%, transparent) 0 3px,
+        transparent 3px 7px
+      )
+      left / 0.5rem 100% no-repeat;
+  }
+
   .hazard {
     background-image: repeating-linear-gradient(
       135deg,
@@ -294,6 +315,15 @@
 @keyframes breathe {
   50% {
     opacity: 0.45;
+  }
+}
+
+@keyframes travel {
+  from {
+    background-position: -70% 0;
+  }
+  to {
+    background-position: 170% 0;
   }
 }
 

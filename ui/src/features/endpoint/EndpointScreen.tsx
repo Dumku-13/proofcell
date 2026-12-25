@@ -2,15 +2,17 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { PlayIcon } from "@phosphor-icons/react";
 import { Fragment, useMemo, useRef, useState } from "react";
-import { configQuery, endpointsQuery, graphQuery, healthQuery, projectQuery, sessionsQuery, useStartSession } from "../../api/queries";
+import { configQuery, endpointsQuery, graphQuery, healthQuery, projectQuery, semgrepQuery, sessionsQuery, useStartSession } from "../../api/queries";
 import type { Endpoint, GraphNode, Session, Suite } from "../../api/types";
 import { SampleButton } from "../../components/SampleDialog";
+import { SemgrepOffer } from "../../components/Semgrep";
 import { SessionLink } from "../../components/SessionTable";
 import { cx, Empty, ErrorNote, Loading, Page, Panel, Screen, SeveritySummary, StatusTag } from "../../components/ui";
 import { handlerPlace, registeredElsewhere } from "../../lib/endpoint";
 import { formatAgo, SUITES, paramPlace } from "../../lib/format";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import { useTitle } from "../../lib/useTitle";
+import { words } from "../../lib/stack";
 import { doubtOf } from "../../lib/verdict";
 import { FileView } from "../project/FileBrowser";
 import { DependencyView } from "./DependencyMap";
@@ -137,7 +139,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
               </span>
             </>
           )}
-          {", middleware "}
+          {project.data?.stack === "fastapi" ? ", depends on " : ", middleware "}
           <Middleware names={endpoint.middlewares} />
         </span>
       }
@@ -151,7 +153,7 @@ function EndpointView({ projectId, endpoint }: { projectId: string; endpoint: En
           ) : graph.isError ? (
             <ErrorNote className="m-3" error={graph.error} onRetry={() => void graph.refetch()} />
           ) : (
-            <DependencyView graph={graph.data} map selected={node?.id ?? null} onSelect={select} />
+            <DependencyView graph={graph.data} packages={words(project.data?.stack).packages} map selected={node?.id ?? null} onSelect={select} />
           )}
         </Panel>
         <div ref={viewer} className="max-lg:border-b max-lg:border-line">
@@ -242,9 +244,14 @@ function RunPanel({
   const health = useQuery(healthQuery);
   const start = useStartSession();
   const navigate = useNavigate();
-  // Source analysis only reads files, so it is the one suite that runs without Docker.
+  const stack = useQuery(projectQuery(projectId)).data?.stack;
+  const semgrep = useQuery(semgrepQuery).data?.state;
+  const python = stack === "fastapi";
+  const unread = python && semgrep !== undefined && semgrep !== "ready";
+  // Source analysis only reads files, so it is the one suite that runs without Docker. Not for
+  // FastAPI, whose source is read by Semgrep in a sandbox of its own.
   const noDocker = !health.isError && health.data?.docker === false;
-  const usable = (suite: Suite) => !noDocker || suite === "static";
+  const usable = (suite: Suite) => !noDocker || (suite === "static" && !python);
   const suites = SUITES.map((s) => s.id).filter((s) => !off.has(s) && usable(s));
   const sessions = useQuery(sessionsQuery());
   const last = (sessions.data ?? [])
@@ -255,10 +262,12 @@ function RunPanel({
     ? "The server is not reachable."
     : health.data?.kill_switch
       ? "The kill switch is engaged."
-      : !suites.length
+      : noDocker && python
+        ? "Start Docker: every test of a FastAPI project runs in it."
+        : !suites.length
           ? noDocker
-          ? "Only source analysis can run without Docker. Select it to start."
-          : "Choose at least one suite."
+            ? "Only source analysis can run without Docker. Select it to start."
+            : "Choose at least one suite."
           : null;
 
   const toggle = (suite: Suite) => {
@@ -283,7 +292,10 @@ function RunPanel({
             />
             <span>
               <span className="block text-sm font-medium">{suite.label}</span>
-              <span className="block text-xs text-ink-3">{suite.does}</span>
+              <span className="block text-xs text-ink-3">
+                {suite.id === "static" && python ? "Semgrep reads the files this endpoint uses for dangerous calls." : suite.does}
+              </span>
+              {suite.id === "static" && unread && <span className="block text-xs font-semibold text-medium">Will not be tested.</span>}
             </span>
           </label>
         ))}
@@ -319,6 +331,8 @@ function RunPanel({
               : "Builds a temporary sandbox with no internet route and removes it afterwards.")}
         </p>
       </div>
+      {/* Below the start button, which it does not hold up: the other suites run without it. */}
+      {unread && <SemgrepOffer className="border-t border-line px-4 py-3" />}
     </Panel>
   );
 }

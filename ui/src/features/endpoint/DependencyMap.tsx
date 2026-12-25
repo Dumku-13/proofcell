@@ -14,7 +14,7 @@ import {
 } from "@xyflow/react";
 import { CaretDownIcon, CaretRightIcon, FolderSimpleIcon } from "@phosphor-icons/react";
 import "@xyflow/react/dist/base.css";
-import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DependencyGraph, GraphNode, NodeStatus } from "../../api/types";
 import { cx, NODE_STATUS, NodeStatusTag, Prose } from "../../components/ui";
 import { reveal } from "../../lib/text";
@@ -47,11 +47,16 @@ type RoutedFlowEdge = Edge<{ points: Point[] }, "routed">;
 const KIND: Record<GraphNode["kind"], string> = {
   endpoint: "endpoint",
   file: "file",
-  package: "npm package",
+  package: "package",
   env: "env variable",
   database: "database",
   service: "service",
 };
+
+/** Which registry's packages these are: "npm package" or "PyPI package". */
+const Packages = createContext("npm");
+
+const kindLabel = (kind: GraphNode["kind"], registry: string) => (kind === "package" ? `${registry} package` : KIND[kind]);
 
 /** How many characters of a label fit a box, with and without the folder sign. */
 const FITS = { folder: 16, other: 18 };
@@ -68,6 +73,7 @@ const counted = (folder: Folder) => {
 
 function DependencyNode({ data, selected }: NodeProps<MapNode>) {
   const { node, folder, near } = data;
+  const registry = useContext(Packages);
   const style = NODE_STATUS[node.status];
   return (
     <div
@@ -93,16 +99,16 @@ function DependencyNode({ data, selected }: NodeProps<MapNode>) {
         ) : node.use_uncertain ? (
           <>
             {/* Room for one of the two only: what it is, or that it is not as in your source. */}
-            {node.status === "real" ? (node.kind === "package" ? "package" : KIND[node.kind]) : <span className={style.text}>{style.label.toLowerCase()}</span>}, may be used
+            {node.status === "real" ? KIND[node.kind] : <span className={style.text}>{style.label.toLowerCase()}</span>}, may be used
           </>
         ) : node.used_by_endpoint === false ? (
           // Shorter wording, so that it fits the box.
           <>
-            <span className={style.text}>{style.label.toLowerCase()}</span> {node.kind === "package" ? "package" : KIND[node.kind]}, at start
+            <span className={style.text}>{style.label.toLowerCase()}</span> {KIND[node.kind]}, at start
           </>
         ) : (
           <>
-            {KIND[node.kind]}
+            {kindLabel(node.kind, registry)}
             {node.kind !== "endpoint" && <span className={style.text}>, {style.label.toLowerCase()}</span>}
           </>
         )}
@@ -133,11 +139,13 @@ type Folding = { folders: Folder[]; open: ReadonlySet<string>; onToggle: (id: st
  */
 export function DependencyView({
   graph,
+  packages = "npm",
   map,
   selected,
   onSelect,
 }: {
   graph: DependencyGraph;
+  packages?: string;
   map?: boolean;
   selected?: string | null;
   onSelect?: (node: GraphNode) => void;
@@ -163,7 +171,7 @@ export function DependencyView({
   };
 
   return (
-    <>
+    <Packages.Provider value={packages}>
       {(hidden > 0 || unsureFolders > 0 || unsure) && (
         <div className="border-b border-line px-3 py-2 text-sm">
           {(hidden > 0 || unsureFolders > 0) && (
@@ -187,7 +195,7 @@ export function DependencyView({
       {graph.nodes.some((n) => n.use_uncertain) && <p className="border-b border-line px-3 py-2 text-xs text-ink-3 min-[700px]:hidden">{MAYBE}</p>}
       {map && <DependencyMap graph={drawn} {...folding} selected={selected ?? null} onSelect={onSelect} />}
       <DependencyTable graph={shown} {...folding} selected={selected ?? null} onSelect={onSelect} />
-    </>
+    </Packages.Provider>
   );
 }
 
@@ -212,6 +220,7 @@ function DependencyMap({
   selected: string | null;
   onSelect: ((node: GraphNode) => void) | undefined;
 }) {
+  const registry = useContext(Packages);
   const [panel, setPanel] = useState(0);
   const refit = useRef<() => void>(undefined);
   const measure = useCallback((box: HTMLDivElement | null) => {
@@ -246,7 +255,7 @@ function DependencyMap({
     position: { x, y },
     data: { node, folder: folders.find((f) => f.id === node.id), near: near.has(node.id) },
     selected: node.id === selected,
-    ariaLabel: `${node.label}, ${KIND[node.kind]}, ${NODE_STATUS[node.status].label}${node.use_uncertain ? ", may be used" : ""}`,
+    ariaLabel: `${node.label}, ${kindLabel(node.kind, registry)}, ${NODE_STATUS[node.status].label}${node.use_uncertain ? ", may be used" : ""}`,
     width: NODE_WIDTH,
     height: NODE_HEIGHT,
   }));
@@ -344,6 +353,7 @@ function DependencyTable({
   selected: string | null;
   onSelect: ((node: GraphNode) => void) | undefined;
 }) {
+  const registry = useContext(Packages);
   const grouped = new Set(folders.flatMap((f) => f.members.map((n) => n.id)));
   // A folder sorts where its worst file would.
   const rows = [
@@ -362,7 +372,7 @@ function DependencyTable({
           <span className="block font-mono text-xs [overflow-wrap:anywhere]">{node.label}</span>
         )}
         <span className="block text-xs text-ink-3">
-          {KIND[node.kind]}
+          {kindLabel(node.kind, registry)}
           {node.used_by_endpoint === false && ", loaded at start"}
           {node.use_uncertain && ", may be used"}
         </span>

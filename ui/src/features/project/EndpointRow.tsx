@@ -21,11 +21,14 @@ export function EndpointRow({
   endpoint,
   well,
   query,
+  guards,
 }: {
   projectId: string;
   endpoint: Endpoint;
   well: Well | undefined;
   query: string;
+  /** What stands before a handler, in the plural of the project's stack. */
+  guards: string;
 }) {
   const [open, setOpen] = useState(false);
   const { file, line } = handlerPlace(endpoint);
@@ -115,7 +118,7 @@ export function EndpointRow({
         <button
           type="button"
           aria-expanded={open}
-          aria-label={open ? `Show less of ${endpoint.id}` : `+${more} more middleware of ${endpoint.id}`}
+          aria-label={open ? `Show less of ${endpoint.id}` : `+${more} more ${guards} of ${endpoint.id}`}
           onClick={() => setOpen(!open)}
           className="z-10 col-start-4 row-start-1 min-h-6 min-w-8 justify-self-end self-start rounded-sm font-mono text-xs text-ink-2 hover:bg-surface hover:text-ink max-lg:hidden lg:mt-0.5"
         >

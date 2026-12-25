@@ -3,18 +3,20 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowClockwiseIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { enc } from "../../api/client";
-import { projectQuery, healthQuery, resultQuery, useStartSession } from "../../api/queries";
-import type { SessionResult, SessionStatus } from "../../api/types";
+import { projectQuery, healthQuery, resultQuery, semgrepQuery, useStartSession } from "../../api/queries";
+import type { SessionResult, SessionStatus, Stack } from "../../api/types";
 import { RESULT_TABS } from "../../lib/resultTabs";
 import { FindingsBrowser } from "../../components/FindingsBrowser";
 import { SampleButton } from "../../components/SampleDialog";
 import { SandboxCell } from "../../components/SandboxCell";
-import { cx, Empty, ErrorNote, Loading, Page, Panel, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
+import { SemgrepOffer } from "../../components/Semgrep";
+import { cx, Empty, ErrorNote, Loading, Page, Panel, Prose, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
 import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { countOutcomes } from "../../lib/checks";
 import { toGrid } from "../../lib/matrix";
 import { formatDateTime, formatDuration, isFinal, plural, SUITES, suiteLabel } from "../../lib/format";
 import { countSeverities } from "../../lib/severity";
+import { sourceUntested, words } from "../../lib/stack";
 import { useTitle } from "../../lib/useTitle";
 import { DependencyView } from "../endpoint/DependencyMap";
 import { Changes } from "./Changes";
@@ -66,6 +68,8 @@ function Result({ result }: { result: SessionResult }) {
 
   const standIns = splitStandIns(result.sandbox?.mocked);
   const doubt = done ? verdict(checks, result.request_count) : null;
+  // Said only of a run that ended well: one that stopped early says so already.
+  const unread = done && ranToTheEnd && sourceUntested(session.suites, checks, findings);
   const copiedAt = project.data?.copied_at;
   const older = !!copiedAt && Date.parse(session.created_at) < Date.parse(copiedAt);
 
@@ -115,10 +119,14 @@ function Result({ result }: { result: SessionResult }) {
         {doubt && (
           <VerdictNote
             verdict={doubt}
+            sourceUnread={unread}
             projectId={session.project_id}
             className="basis-full"
             action={<SampleButton projectId={session.project_id} endpointId={session.endpoint_id} refusedRun={session.id} suites={session.suites} again />}
           />
+        )}
+        {unread && (
+          <SourceNotTested stack={project.data?.stack} reason={checks.find((c) => c.suite === "static" && c.note)?.note ?? null} />
         )}
         {done && !checks.length && !findings.length ? (
           <p className="font-medium">No check ran</p>
@@ -188,13 +196,34 @@ function Result({ result }: { result: SessionResult }) {
             <SandboxCell sandbox={result.sandbox} over={done} left={sandboxLeft(session.warnings)} />
             {result.graph && (
               <Panel title="What it was built from" className="border-line max-lg:border-t lg:border-l">
-                <DependencyView graph={result.graph} />
+                <DependencyView graph={result.graph} packages={words(project.data?.stack).packages} />
               </Panel>
             )}
           </div>
         )}
       </TabPanel>
     </Screen>
+  );
+}
+
+/** The source part of a run that read nothing: it must not be lost among the figures of the rest. */
+function SourceNotTested({ stack, reason }: { stack: Stack | undefined; reason: string | null }) {
+  const semgrep = useQuery(semgrepQuery).data?.state;
+  const python = stack === "fastapi";
+  return (
+    <div className="untested flex basis-full flex-wrap items-start gap-x-10 gap-y-2 rounded-md border border-dashed border-medium py-2 pr-3">
+      <div className="min-w-0 max-w-[60ch]">
+        <p className="font-semibold text-medium">Source not tested. Nothing here says anything about the code itself.</p>
+        {reason && (
+          <p className="text-ink-2 [overflow-wrap:anywhere]">
+            <Prose text={reason} />
+          </p>
+        )}
+        {/* It may have been installed since, or have failed in this run: what the run said stays above. */}
+        {python && semgrep === "ready" && <p className="text-ink-2">Semgrep is installed. Run again to test the source.</p>}
+      </div>
+      {python && <SemgrepOffer className="min-w-0 max-w-[60ch]" />}
+    </div>
   );
 }
 

@@ -130,7 +130,7 @@ export function ImportScreen() {
                           <FolderIcon aria-hidden className="size-4 shrink-0 text-ink-3" />
                         )}
                         <span className="min-w-0 truncate">{dir.name}</span>
-                        {dir.is_project && <span className="shrink-0 text-xs text-ink-3">has package.json</span>}
+                        {dir.is_project && <span className="shrink-0 text-xs text-ink-3">project</span>}
                       </button>
                       <button type="button" className="btn btn-quiet" aria-label={`Select ${dir.name}`} onClick={() => choose(dir.path)}>
                         Select
