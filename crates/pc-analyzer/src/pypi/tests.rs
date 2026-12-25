@@ -1,0 +1,218 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::testing::project;
+
+type Row<'a> = (&'a str, &'a str, bool, bool, Option<&'static str>);
+
+fn rows(inventory: &Inventory) -> Vec<Row<'_>> {
+    inventory
+        .packages
+        .iter()
+        .map(|p| {
+            let d = &p.dependency;
+            (
+                d.name.as_str(),
+                d.version.as_str(),
+                d.direct,
+                d.dev,
+                p.unknown_source,
+            )
+        })
+        .collect()
+}
+
+fn left_out(inventory: &Inventory) -> Vec<&str> {
+    inventory.unlisted.iter().map(|(n, _)| n.as_str()).collect()
+}
+
+#[test]
+fn pinned_requirements_are_listed_and_nothing_is_guessed() {
+    let dir = project(&[
+        (
+            "requirements.txt",
+            "# web\nFastAPI[standard]==0.115.0  # pinned\nuvicorn>=0.30\n-r requirements/db.txt\n\
+             git+https://user:secret@example.com/x.git\ntyping_extensions == 4.12.2 ; python_version >= '3.8' \\\n    --hash=sha256:aa\n\
+             mylib @ https://example.com/mylib.tar.gz\n-e ./local\n",
+        ),
+        (
+            "requirements/db.txt",
+            "SQLAlchemy==2.0.30\n-r ../requirements.txt\n-r ../../outside.txt\n",
+        ),
+        ("requirements-dev.txt", "pytest==8.2.0\nfastapi==0.115.0\n"),
+    ]);
+    let inventory = inventory(dir.path()).unwrap();
+    assert_eq!(inventory.lockfile.as_deref(), Some("requirements.txt"));
+    assert_eq!(
+        rows(&inventory),
+        [
+            ("fastapi", "0.115.0", true, false, None),
+            ("pytest", "8.2.0", true, true, None),
+            ("sqlalchemy", "2.0.30", true, false, None),
+            ("typing-extensions", "4.12.2", true, false, None),
+        ]
+    );
+    let out = left_out(&inventory);
+    for name in [
+        "mylib",
+        "uvicorn",
+        "an editable package",
+        "an entry that names no package",
+        "indirect packages",
+    ] {
+        assert!(out.contains(&name), "{name}: {out:?}");
+    }
+    let said = format!("{:?}", inventory.unlisted);
+    assert!(!said.contains("secret"), "{said}");
+}
+
+#[test]
+fn another_index_means_the_source_is_not_known() {
+    let dir = project(&[(
+        "requirements.txt",
+        "--extra-index-url https://u:pw@pkgs.example.com/simple\nacme==1.0\n",
+    )]);
+    let inventory = inventory(dir.path()).unwrap();
+    assert_eq!(
+        rows(&inventory),
+        [("acme", "1.0", true, false, Some(PRIVATE))]
+    );
+    assert!(!format!("{:?}", inventory.unlisted).contains("pw@"));
+}
+
+#[test]
+fn a_project_without_exact_versions_has_no_list() {
+    let dir = project(&[(
+        "pyproject.toml",
+        "[project]\ndependencies = [\"fastapi>=0.100\", \"jinja2\"]\n",
+    )]);
+    let inventory = inventory(dir.path()).unwrap();
+    assert_eq!(inventory.lockfile, None);
+    assert!(inventory.packages.is_empty());
+    assert_eq!(left_out(&inventory), ["fastapi", "jinja2"]);
+}
+
+#[test]
+fn uv_lock_is_read_and_tells_what_is_only_for_development() {
+    let lock = r#"
+version = 1
+[[package]]
+name = "app"
+version = "0.1.0"
+source = { virtual = "." }
+
+[[package]]
+name = "fastapi"
+version = "0.115.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "starlette" }]
+
+[[package]]
+name = "starlette"
+version = "0.38.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "internal"
+version = "1.0.0"
+source = { registry = "https://pkgs.example.com/simple" }
+
+[[package]]
+name = "vendored"
+version = "1.0.0"
+source = { path = "vendor/x" }
+"#;
+    let dir = project(&[
+        ("uv.lock", lock),
+        (
+            "pyproject.toml",
+            "[project]\ndependencies = [\"fastapi\", \"internal\", \"vendored\"]\n\
+             [dependency-groups]\ndev = [\"pytest\"]\n",
+        ),
+    ]);
+    let inventory = inventory(dir.path()).unwrap();
+    assert_eq!(inventory.lockfile.as_deref(), Some("uv.lock"));
+    assert_eq!(
+        rows(&inventory),
+        [
+            ("fastapi", "0.115.0", true, false, None),
+            ("internal", "1.0.0", true, false, Some(NOT_PYPI)),
+            ("pytest", "8.0.0", true, true, None),
+            ("starlette", "0.38.0", false, false, None),
+            ("vendored", "1.0.0", true, false, Some(BY_ADDRESS)),
+        ]
+    );
+}
+
+#[test]
+fn poetry_and_pipenv_lockfiles_are_read() {
+    let poetry = r#"
+[[package]]
+name = "Django"
+version = "5.0"
+groups = ["main"]
+[package.dependencies]
+fork = "*"
+
+[[package]]
+name = "black"
+version = "24.0"
+groups = ["dev"]
+
+[[package]]
+name = "fork"
+version = "1.0"
+[package.source]
+type = "git"
+url = "https://example.com/fork.git"
+"#;
+    let dir = project(&[
+        ("poetry.lock", poetry),
+        (
+            "pyproject.toml",
+            "[tool.poetry.dependencies]\npython = \"^3.12\"\ndjango = \"5.0\"\n",
+        ),
+    ]);
+    assert_eq!(
+        rows(&inventory(dir.path()).unwrap()),
+        [
+            ("black", "24.0", false, true, None),
+            ("django", "5.0", true, false, None),
+            ("fork", "1.0", false, false, Some(BY_ADDRESS)),
+        ]
+    );
+
+    let dir = project(&[(
+        "Pipfile.lock",
+        r#"{"_meta":{"sources":[{"url":"https://pypi.org/simple"}]},
+            "default":{"flask":{"version":"==3.0.0"},"x":{"git":"https://example.com/x"}},
+            "develop":{"pytest":{"version":"==8.0.0"}}}"#,
+    )]);
+    assert_eq!(
+        rows(&inventory(dir.path()).unwrap()),
+        [
+            ("flask", "3.0.0", false, false, None),
+            ("pytest", "8.0.0", false, true, None),
+            ("x", "unknown", false, false, Some(BY_ADDRESS)),
+        ]
+    );
+}
+
+#[test]
+fn a_broken_lockfile_is_named_and_the_pinned_list_is_used() {
+    let dir = project(&[
+        ("poetry.lock", "not = [toml"),
+        ("requirements.txt", "fastapi==0.1\nstarlette==0.2\n"),
+    ]);
+    let inventory = inventory(dir.path()).unwrap();
+    assert_eq!(
+        inventory.unreadable.as_ref().map(|(n, _)| n.as_str()),
+        Some("poetry.lock")
+    );
+    assert_eq!(inventory.packages.len(), 2);
+}

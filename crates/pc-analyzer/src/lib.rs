@@ -1,5 +1,5 @@
-//! Reads an Express project without running it: which endpoints it has, what one of
-//! them depends on, and what a sandbox needs to contain to serve it.
+//! Reads an Express or FastAPI project without running it: which endpoints it has, what
+//! one of them depends on, and what a sandbox needs to contain to serve it.
 
 mod aliases;
 mod analysis;
@@ -15,6 +15,8 @@ mod interp;
 pub mod npm;
 mod outline;
 mod params;
+pub mod pypi;
+mod python;
 mod routes;
 mod secrets;
 mod select;
@@ -66,7 +68,14 @@ use std::path::{Path, PathBuf};
 /// A project read once, to ask several things about. Reading and parsing it is most of the
 /// time a map takes. It shows the sources as they were when it was opened: open it again
 /// when they change.
-pub struct Workspace {
+pub struct Workspace(Read);
+
+enum Read {
+    Express(Box<Express>),
+    Python(Box<python::Workspace>),
+}
+
+struct Express {
     root: PathBuf,
     analysis: Analysis,
     keys: KeyCheck,
@@ -80,20 +89,47 @@ const _: fn() = || {
 
 impl Workspace {
     pub fn open(root: &Path) -> Result<Self> {
-        Ok(Self {
-            root: root.to_owned(),
-            analysis: Analysis::load(root)?,
-            keys: KeyCheck::default(),
-        })
+        Ok(Self(match stack(root) {
+            Some(pc_core::Stack::Fastapi) => Read::Python(Box::new(python::Workspace::open(root)?)),
+            // Anything else is read as before, and says what it lacks.
+            _ => Read::Express(Box::new(Express {
+                root: root.to_owned(),
+                analysis: Analysis::load(root)?,
+                keys: KeyCheck::default(),
+            })),
+        }))
     }
 
     /// Every route that can be resolved statically, with its full mounted path.
     pub fn endpoints(&self) -> Vec<Endpoint> {
+        match &self.0 {
+            Read::Express(express) => express.endpoints(),
+            Read::Python(python) => python.endpoints(),
+        }
+    }
+
+    pub fn trace(&self, endpoint: &Endpoint) -> Result<DependencyGraph> {
+        match &self.0 {
+            Read::Express(express) => express.trace(endpoint),
+            Read::Python(python) => python.trace(endpoint),
+        }
+    }
+
+    pub fn plan(&self, endpoint: &Endpoint) -> Result<BuildPlan> {
+        match &self.0 {
+            Read::Express(express) => express.plan(endpoint),
+            Read::Python(python) => python.plan(endpoint),
+        }
+    }
+}
+
+impl Express {
+    fn endpoints(&self) -> Vec<Endpoint> {
         let routes = self.analysis.routes.iter();
         routes.map(|r| r.endpoint.clone()).collect()
     }
 
-    pub fn trace(&self, endpoint: &Endpoint) -> Result<DependencyGraph> {
+    fn trace(&self, endpoint: &Endpoint) -> Result<DependencyGraph> {
         let (root, analysis) = (self.root.as_path(), &self.analysis);
         let route = analysis.route(&endpoint.id)?;
         let selection = Selection::new(root, analysis, route, &self.keys)?;
@@ -118,7 +154,7 @@ impl Workspace {
         Ok(graph)
     }
 
-    pub fn plan(&self, endpoint: &Endpoint) -> Result<BuildPlan> {
+    fn plan(&self, endpoint: &Endpoint) -> Result<BuildPlan> {
         let analysis = &self.analysis;
         let route = analysis.route(&endpoint.id)?;
         let selection = Selection::new(&self.root, analysis, route, &self.keys)?;
