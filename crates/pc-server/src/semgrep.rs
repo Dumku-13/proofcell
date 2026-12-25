@@ -12,7 +12,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use pc_core::guard::GuardError;
 use pc_core::{EventSink, NullSink, Project};
-use pc_scanners::StaticScan;
+use pc_scanners::semgrep::{DOWNLOAD_MB, IMAGE};
+use pc_scanners::{StaticScan, merge};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -22,16 +23,6 @@ use std::time::Duration;
 use tokio::sync::{OwnedRwLockReadGuard, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-// Until `pc_scanners::semgrep` is merged.
-const IMAGE: &str = "semgrep/semgrep:1.190.0-nonroot";
-const DOWNLOAD_MB: u32 = 449;
-fn merge(mut own: StaticScan, other: StaticScan) -> StaticScan {
-    own.findings.extend(other.findings);
-    own.files_read.extend(other.files_read);
-    own.skipped.extend(other.skipped);
-    own
-}
 
 pub struct Semgrep {
     install: Mutex<Install>,

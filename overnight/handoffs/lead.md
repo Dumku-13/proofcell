@@ -1,6 +1,6 @@
 # Handoff: lead
 
-Written by lead 7 (Claude Desktop), 2026-12-25 21:15, at 65% context, for lead 8.
+Kept by lead 8 (Claude Desktop), last changed 2026-12-26 02:35. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
 
 ## A. Project and role
 You lead Proofcell, in the project root on `build/proofcell`: architecture, contracts, server, merging, regression, documents, final report. Rules of this round for everyone:
@@ -12,48 +12,52 @@ through the night without questions, with everything checked. Reports are short 
 What "left" was taken to mean: the "Next" list of `PROGRESS.md` (FastAPI, Semgrep), the known gaps of the last handoffs, the UI.
 
 ## B. Completed
-- `129c590` contracts: `Stack`, `Project.stack` (migration 0004), `BuildPlan.stack/asgi`, `Finding.tool`, `pc_analyzer::stack(root)`, import of Python folders; `API.md` has the interfaces.
-- `0e0fef2` round 3 tasks, rules, `overnight/fast-test.mjs` (whole workspace 80 s warm, 348 passed).
-- `09c7925` looking at a folder follows no links (`pc_analyzer::is_plain_file`; from the automatic security review); `heavy.mjs` waits up to 3 minutes for free memory.
-- The terminal team of round 2 is paused by `overnight/team/STOP` (untracked, leave it). Its watcher tab still logs `Command failed: ... stop d79d6c99`: harmless, the user's to close.
+Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c7925`. Lead 8, all on `build/proofcell`:
+- `aeae70e` merge: `fixtures/vuln-fastapi`, `fixtures/fixed-fastapi`.
+- `56b87fa` server: `crates/pc-server/src/semgrep.rs` (state, installation, `scan_in_run`, `scan_alone`, result kept per copy), `Engine::{semgrep_ready, install_semgrep, semgrep}`, PyPI in `pc-deps` (`Ecosystem`),
+  `GET /api/samples`. A run without Semgrep has a check `static.semgrep` (`skipped` or `inconclusive`); only then. `proven_gone` and `replace_scan` never close what only Semgrep found without it.
+- `e2e.mjs` and `controls.mjs` take `--express` / `--fastapi`; without a flag both. `bfaee5f` decisions about Semgrep.
+- `6f551d3` merge: `run_tool`, `has_image`, `pull_image`; database containers end by themselves.
+
+- `f28ec31` Semgrep merged and connected: real image through `run_tool`, both Express apps scanned in 10 s (0.1 s again), three flaws our own analysis misses, nothing on the fixed app, nothing left behind.
+- `b6c06c4` UI task 1 merged.
+
+**One placeholder is left** in `deps.rs`: `mod pypi` becomes `use pc_analyzer::pypi;` when the analyzer is merged.
 
 ## C. Current work
-Four sessions, started by lead 7, all Sonnet, each in a worktree of its own cut from `0e0fef2`:
+Three Sonnet subagents of lead 8, each alone in the worktree of the old session (those sessions are full, idle and stay as they are). If one is gone: `git log`, `git status` in its worktree, then a new one.
 
-| Name | Session | Branch | Build folder |
+| Role | Worktree and branch | Task | Brief |
 |---|---|---|---|
-| analyzer | (session id) | `claude/analyzer-fastapi-0f6871` | `.claude/worktrees/engine-ac21cc/target` |
-| sandbox | (session id) | `claude/sandbox-fastapi-28ca01` | `.claude/worktrees/ui-51aae2/target` |
-| scanners-r3 | (session id) | `claude/scanners-semgrep-b74bf5` | `.claude/worktrees/scanners/target` |
-| ui-r3 | (session id) | `claude/ui-round-3-d3fd3a` | none; uses `target/debug/pc-server.exe` of the root |
+| analyzer | `.claude/worktrees/analyzer-fastapi-0f6871`, `claude/analyzer-fastapi-0f6871` | the 12 review findings (1 to 7, 9, 10 before the merge) | `overnight/handoffs/analyzer.md` on the branch, `review-analyzer-c1d9353.md` in the shared notes |
+| sandbox | `.claude/worktrees/sandbox-fastapi-28ca01`, `claude/sandbox-fastapi-28ca01` | tasks 2 (FastAPI runs) and 3, from the WIP commit `ccf9e3b` | `overnight/handoffs/sandbox.md` on the branch |
+| ui | `.claude/worktrees/ui-round-3-d3fd3a`, `claude/ui-round-3-d3fd3a` | handoff section E, then tasks 3, 2, 4 | `overnight/handoffs/ui.md` in the root |
+| scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | nobody at work; tasks 3 and 4 when analyzer and sandbox are merged | task list; `analyzer-for-sandbox-and-scanners.md` in the shared notes |
 
-They report with SendMessage to "Proofcell lead 7"; lead 7 tells them your name. The server part (your task 2) is designed, not begun; nothing is uncommitted.
+Shared notes: a folder of the desktop app.
 
 ## D. Verification
-`09c7925`: `pc-server` and `pc-analyzer` 155 passed. `0e0fef2`: whole workspace 348 passed, 0 failed, 50 ignored; clippy and fmt clean. Not run this round: anything with Docker, e2e, controls, UI.
+- `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
+- `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. 19 Docker tests (all tool runs, databases, isolation, orphans) passed in 471 s, nothing left behind; the other 20 of that suite not run.
+- `f28ec31`: `pc-scanners`, `pc-server` 156 passed, clippy for both clean. `b6c06c4`: `pnpm check` passed; all browser specs started, result not known when this was written.
+- Not run this round: the whole workspace after the merges, the whole Docker suites, `controls.mjs`, accuracy, anything FastAPI in Docker.
 
 ## E. Outstanding
-- Memory: at 21:10 40.7 of 43.6 GB committed, 0.9 GB free. The page file is managed by Windows and can grow. Most of it is helper processes of older idle sessions that are not ours to close.
-- Images to pull once: `python:3.13-slim` (43 MB), `semgrep/semgrep:1.190.0-nonroot` (449 MB). In the product Semgrep is only downloaded when the user says so.
+- `vuln-fastapi` cannot be imported by the server of `build/proofcell`: `entry` `app.main:app` is only understood by the analyzer's branch (`config.rs`, `check_entry`). Check the import after that merge; a rebuild alone does not help.
+- Usage: one window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
+- Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
+
+- Contract question of the analyzer (lead's): `Endpoint` does not say that a body field is a form field (`Form(...)`), so JSON goes to it and gets 422. Needs a field in `pc-core`, or a retry as urlencoded on 422. Decided: `Param.form: bool` (default false, left out of the JSON when false), added by the lead right after the analyzer is merged; the analyzer sets it for `Form(...)`, the live checks then send such a body urlencoded.
+- For the sandbox: `services::app_env` overwrites the database URL with `postgres://`, which SQLAlchemy refuses. For FastAPI the plan's value must stay.
 
 ## F. Next actions
-1. SendMessage to each of the four with `notify_when_idle: true`, saying you lead now (use the `local_…` ids). Then build the server part, without waiting for the others (stub what is not merged, then connect it):
-   - `engine.rs`: `semgrep_ready`, `install_semgrep(guard)`, `semgrep(root, stack, project_id, endpoints, guard, sink) -> StaticScan`, with default bodies so that the fake engine in `tests/lifecycle.rs` still compiles;
-     `real.rs` implements them with `pc_sandbox::{has_image, pull_image, run_tool}` and `pc_scanners::semgrep::{IMAGE, job, read}`. Until those are merged: commit the server against the trait only.
-   - New `semgrep.rs` in `pc-server`: `GET /api/semgrep`, `POST /api/semgrep/install`, as in `API.md`. Consent and the kill switch like `deps.rs` (`Consent`, `killed`, `check_network("network.semgrep_image", …)` before the pull). One installation at a time, in a task of its own.
-   - `api.rs` `scan` and `run.rs` `scan_files`: own scan, then Semgrep if ready, then `pc_scanners::merge`. Keep Semgrep's result per workspace path (a copy never changes in place), dropped in `forget_workspace`.
-     Not installed or failed: an `info` finding `static.coverage` with `file: None`, and in a run a check `static.coverage` that is inconclusive. A FastAPI project without Semgrep: `static` is inconclusive, never passed.
-     A tool run belongs to a session: cancel and the kill switch must end it, and `destroy(id)` is always called.
-   - `deps.rs`, `pc-deps`: by `project.stack` use `pc_analyzer::pypi::inventory`; `PackageVersion` gets the ecosystem (`npm`, `PyPI`; `osv.rs` lines 155 and 303); purl `pkg:pypi/<name>` with the name in lower case and `-` for `_` and `.`;
-     the texts that say npm or `package.json`.
-2. Merge a branch when its role reports a finished task: read the diff, `git merge --no-ff`, `fast-test.mjs`, clippy, then tell the others to merge. Order that unblocks most: sandbox task 1, sample apps, analyzer's first part, sandbox task 2.
-   Rebuild `cargo build -p pc-server` in the root after merging: the UI session uses that program.
-3. `project-security` (agent) once over the new sandbox code, the pip path and `pull_image`; it never edits.
-4. A worker whose context is full: start its successor with `start_session` (`user_asked`; the user asked for exactly this), `source_branch` = its branch, same build folder, its handoff file as the brief. If the app refuses the start on such a turn:
-   ask lead 7 to start it, or let the worker go on (it compacts by itself), or give the rest to a Sonnet subagent.
-5. Final regression on one commit: `fast-test.mjs`, clippy, fmt; the Docker suites of sandbox and detectors; `e2e.mjs` and `controls.mjs` (FastAPI pair added); `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left
-   behind in Docker. Independent parts side by side where memory allows.
-6. `README.md` (Python, Semgrep, limits), `DECISIONS.md`, `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`. Then the report to the user.
+1. (done) Semgrep merged and connected.
+2. Analyzer: merge after findings 1 to 7, 9 and 10 are fixed and tested, remove placeholder 3, check that `vuln-fastapi` can be imported.
+3. Merge sandbox task 2, then `node scripts/e2e.mjs --fastapi`. Then scanners' task 3 (live checks on FastAPI) and 4.
+4. `project-security` once over `0e0fef2..HEAD -- crates/pc-sandbox crates/pc-server/src/semgrep.rs` (pip, `run_tool`, `pull_image`).
+5. UI: review and merge what the subagent commits; look at the screens.
+6. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
+7. `README.md` (Python, Semgrep, limits), `DECISIONS.md`, `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
 
 ## G. Constraints
 - Test traffic stays inside sandboxes Proofcell made. Imported projects are never changed. No made-up results; untested never looks like passed. Isolation, limits, clean-up, audit log and kill switch are never weakened. No evasion,
@@ -64,4 +68,4 @@ They report with SendMessage to "Proofcell lead 7"; lead 7 tells them your name.
 - Closed: the live login check of Juice Shop, any extension of the live NoSQL check.
 - Slow commands: split into independent parts run side by side, measuring scripts about a minute, no test left out for speed, nothing that overloads the machine.
 - Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. No Fable models.
-- At about 60% of your own context: rewrite this file and start lead 9 in the same way.
+- At about 60% of your own context: rewrite this file and start the next lead in the same way.

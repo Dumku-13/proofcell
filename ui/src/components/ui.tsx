@@ -13,6 +13,7 @@ import { isFinal, STATUS_LABEL } from "../lib/format";
 import { describeWarning, startAdvice } from "../lib/failure";
 import { errorHeadline, inlineCode, reveal, stripAnsi } from "../lib/text";
 import { SEVERITIES, SEVERITY_LABEL, SEVERITY_TEXT, total } from "../lib/severity";
+import { toolName } from "../lib/stack";
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
 
@@ -563,6 +564,11 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 }
 
 /** How a problem was found. Without it the same title twice reads as a duplicate. */
-export function FoundBy({ source }: { source: "dynamic" | "static" }) {
-  return <span className="text-xs text-ink-3">{source === "static" ? "in source" : "by request"}</span>;
+export function FoundBy({ source, tool }: { source: "dynamic" | "static"; tool?: string | undefined }) {
+  return (
+    <span className="text-xs text-ink-3">
+      {source === "static" ? "in source" : "by request"}
+      {tool && `, by ${toolName(tool)}`}
+    </span>
+  );
 }

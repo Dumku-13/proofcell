@@ -6,6 +6,7 @@ import { endpointsQuery, projectQuery, useDeleteProject } from "../../api/querie
 import { Dialog, ErrorNote, Loading, Page, Screen, TabPanel, Tabs, Prose } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
+import { words } from "../../lib/stack";
 import { SyncProject } from "../../components/SyncProject";
 import { EndpointList } from "./EndpointList";
 import { FileBrowser } from "./FileBrowser";
@@ -45,7 +46,10 @@ export function ProjectScreen() {
       meta={
         <>
           <span className="font-mono [overflow-wrap:anywhere]">{project.data.source_path}</span>
-          <span className="block">{project.data.copied_at ? "Copied" : "Imported"} {formatDateTime(project.data.copied_at ?? project.data.created_at)}. The original is never changed.</span>
+          <span className="block">
+            {words(project.data.stack).name} project. {project.data.copied_at ? "Copied" : "Imported"}{" "}
+            {formatDateTime(project.data.copied_at ?? project.data.created_at)}. The original is never changed.
+          </span>
         </>
       }
       actions={

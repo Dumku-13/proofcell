@@ -1,0 +1,776 @@
+# Proofcell's own rules for FastAPI projects. Written for Proofcell; nothing here is taken
+# from Semgrep's registry.
+#
+# The message is data, not text for a reader: `$PARAM` is the name of the input the flow
+# starts at (it stays `$PARAM` for a source without a name). Title, CWE, severity and
+# advice are in `metadata`.
+#
+# `__ALIASES__` is replaced with the names of the project's own `Annotated[..., Depends()]`
+# types: what such a parameter holds was made by a dependency.
+
+x-anchors:
+  # A parameter of a path operation, except the ones the framework fills in itself and the
+  # ones it turns into a number, a date or an id, which cannot carry an injection.
+  - &handler-parameter
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: |
+                  @$APP.$VERB(...)
+                  def $HANDLER(..., $PARAM: $TYPE, ...):
+                    ...
+              - metavariable-regex:
+                  metavariable: $TYPE
+                  regex: ^(?!(Annotated\[\s*)?(Optional\[\s*)?(int|float|bool|UUID|uuid\.UUID|datetime|datetime\.datetime|datetime\.date|date|Decimal|PositiveInt|Request|Response|BackgroundTasks|WebSocket|Session|AsyncSession)\b)(?!Annotated\[[\s\S]*Depends\()(?!(__ALIASES__)$)
+          - patterns:
+              - pattern: |
+                  @$APP.$VERB(...)
+                  def $HANDLER(..., $PARAM, ...):
+                    ...
+              - pattern-not: |
+                  @$APP.$VERB(...)
+                  def $HANDLER(..., $PARAM: $T, ...):
+                    ...
+      - pattern-not: |
+          @$APP.$VERB(...)
+          def $HANDLER(..., $PARAM = Depends(...), ...):
+            ...
+      - pattern-not: |
+          @$APP.$VERB(...)
+          def $HANDLER(..., $PARAM: $T = Depends(...), ...):
+            ...
+      - metavariable-regex:
+          metavariable: $VERB
+          regex: ^(get|post|put|delete|patch|options|head|api_route|websocket)$
+      - focus-metavariable: $PARAM
+
+  # What the handler reads from the request object itself.
+  - &request-object
+    patterns:
+      - pattern-either:
+          - pattern: $REQ.query_params
+          - pattern: $REQ.path_params
+          - pattern: $REQ.headers
+          - pattern: $REQ.cookies
+          - pattern: $REQ.url
+          - pattern: await $REQ.json()
+          - pattern: await $REQ.body()
+          - pattern: await $REQ.form()
+      - metavariable-regex:
+          metavariable: $REQ
+          regex: ^(request|req)$
+
+  # Turned into a number or an id: nothing is left to inject.
+  - &to-number
+    pattern-either:
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+
+  # One of a fixed list, or else something else.
+  - &allow-choice
+    pattern-either:
+      - pattern: $VALUE if $VALUE in $ALLOWED else $OTHER
+      - pattern: $ALLOWED[$VALUE]
+
+  # Checked against a fixed list before it is used.
+  - &allow-list
+    by-side-effect: true
+    patterns:
+      - pattern-either:
+          - pattern: $VALUE in $ALLOWED
+          - pattern: $VALUE not in $ALLOWED
+          - pattern: re.fullmatch($RE, $VALUE, ...)
+      - metavariable-pattern:
+          metavariable: $VALUE
+          patterns:
+            - pattern-not: '"..."'
+            # The parts of a URL are for the sanitizer of the SSRF rule, which clears the whole
+            # URL; two sanitizers over one expression would leave only the narrower one.
+            - pattern-not: $URL.host
+            - pattern-not: $URL.hostname
+      - focus-metavariable: $VALUE
+
+rules:
+  - id: pc.py.sqli
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.sqli
+      title: SQL injection
+      cwe: CWE-89
+      severity: critical
+      what: becomes part of a SQL statement
+      advice: Pass values as bound parameters instead of building the statement from them.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.execute($SINK, ...)
+              - pattern: $DB.executemany($SINK, ...)
+              - pattern: $DB.executescript($SINK)
+              - pattern: $DB.exec_driver_sql($SINK, ...)
+              - pattern: sqlalchemy.text($SINK)
+              - pattern: $MODEL.objects.raw($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+      # A statement built with SQLAlchemy binds its values.
+      - pattern: sqlalchemy.select(...)
+      - pattern: sqlalchemy.insert(...)
+      - pattern: sqlalchemy.update(...)
+      - pattern: sqlalchemy.delete(...)
+      - pattern: sqlmodel.select(...)
+
+  - id: pc.py.command-injection
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.command-injection
+      title: Command injection
+      cwe: CWE-78
+      severity: critical
+      what: becomes part of a shell command
+      advice: Pass the program and its arguments as a list without `shell=True`, and check the value against an allow-list.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.system($SINK)
+              - pattern: os.popen($SINK, ...)
+              - pattern: subprocess.getoutput($SINK, ...)
+              - pattern: subprocess.getstatusoutput($SINK, ...)
+              - pattern: asyncio.create_subprocess_shell($SINK, ...)
+              - pattern: subprocess.run($SINK, ..., shell=True, ...)
+              - pattern: subprocess.call($SINK, ..., shell=True, ...)
+              - pattern: subprocess.check_call($SINK, ..., shell=True, ...)
+              - pattern: subprocess.check_output($SINK, ..., shell=True, ...)
+              - pattern: subprocess.Popen($SINK, ..., shell=True, ...)
+              - pattern: subprocess.$RUN(["sh", "-c", $SINK], ...)
+              - pattern: subprocess.$RUN(["bash", "-c", $SINK], ...)
+              - pattern: subprocess.$RUN(["/bin/sh", "-c", $SINK], ...)
+              - pattern: subprocess.$RUN(["/bin/bash", "-c", $SINK], ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+      - pattern: shlex.quote(...)
+
+  - id: pc.py.code-injection
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.code-injection
+      title: Code injection
+      cwe: CWE-94
+      severity: critical
+      what: is executed as code
+      advice: Never evaluate input. Parse it as data, or pick the behaviour from a fixed table.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($SINK, ...)
+              - pattern: exec($SINK, ...)
+              - pattern: compile($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+
+  - id: pc.py.template-injection
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.template-injection
+      title: Server-side template injection
+      cwe: CWE-1336
+      severity: critical
+      what: becomes part of a template that is rendered
+      advice: Keep the template fixed and pass the value to it as data.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $ENV.from_string($SINK, ...)
+              - pattern: jinja2.Template($SINK, ...)
+              - pattern: mako.template.Template($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+
+  - id: pc.py.unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.unsafe-deserialization
+      title: Unsafe deserialization
+      cwe: CWE-502
+      severity: critical
+      what: is deserialized by a loader that can run code
+      advice: Read input as JSON, or use `yaml.safe_load`. Never unpickle data a caller sends.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: pickle.loads($SINK, ...)
+              - pattern: pickle.load($SINK, ...)
+              - pattern: marshal.loads($SINK, ...)
+              - pattern: dill.loads($SINK, ...)
+              - pattern: jsonpickle.decode($SINK, ...)
+              - pattern: yaml.unsafe_load($SINK)
+              - pattern: yaml.full_load($SINK)
+              - patterns:
+                  - pattern: yaml.load($SINK, ...)
+                  - pattern-not: yaml.load($X, Loader=yaml.SafeLoader)
+                  - pattern-not: yaml.load($X, Loader=yaml.CSafeLoader)
+                  - pattern-not: yaml.load($X, yaml.SafeLoader)
+          - focus-metavariable: $SINK
+
+  - id: pc.py.path-traversal
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.path-traversal
+      title: Path traversal
+      cwe: CWE-22
+      severity: high
+      what: chooses a file path
+      advice: Keep only the file name, or resolve the path and check that it stays under the intended folder.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($SINK, ...)
+              - pattern: io.open($SINK, ...)
+              - pattern: aiofiles.open($SINK, ...)
+              - pattern: os.remove($SINK)
+              - pattern: os.unlink($SINK)
+              - pattern: shutil.rmtree($SINK, ...)
+              - pattern: fastapi.responses.FileResponse($SINK, ...)
+              - pattern: fastapi.responses.FileResponse(path=$SINK, ...)
+              - pattern: $SINK.read_text(...)
+              - pattern: $SINK.read_bytes()
+              - pattern: $SINK.write_text(...)
+              - pattern: $SINK.write_bytes(...)
+              - pattern: $SINK.unlink(...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+      - pattern: os.path.basename(...)
+      - pattern: pathlib.Path(...).name
+      - pattern: werkzeug.utils.secure_filename(...)
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $VALUE.is_relative_to(...)
+              - pattern: str($VALUE).startswith(...)
+          - focus-metavariable: $VALUE
+
+  - id: pc.py.xss
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.xss
+      title: Cross-site scripting
+      cwe: CWE-79
+      severity: high
+      what: is written into an HTML response
+      advice: Render it with a template that escapes, or escape it with `html.escape`.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fastapi.responses.HTMLResponse($SINK, ...)
+              - pattern: fastapi.responses.HTMLResponse(content=$SINK, ...)
+              - pattern: fastapi.Response($SINK, ..., media_type="text/html", ...)
+              - pattern: fastapi.Response(content=$SINK, ..., media_type="text/html", ...)
+              - pattern: fastapi.responses.Response($SINK, ..., media_type="text/html", ...)
+              - pattern: fastapi.responses.Response(content=$SINK, ..., media_type="text/html", ...)
+          - focus-metavariable: $SINK
+      # What an HTML route returns as it is becomes the page.
+      - patterns:
+          - pattern-inside: |
+              @$APP.$VERB(..., response_class=HTMLResponse, ...)
+              def $HANDLER(...):
+                ...
+          - pattern: return $SINK
+          - pattern-not: return HTMLResponse(...)
+          - pattern-not: return $T.TemplateResponse(...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+      - pattern: html.escape(...)
+      - pattern: markupsafe.escape(...)
+      - pattern: urllib.parse.quote(...)
+      - pattern: urllib.parse.quote_plus(...)
+      - pattern: $TEMPLATES.TemplateResponse(...)
+
+  - id: pc.py.open-redirect
+    languages: [python]
+    severity: WARNING
+    message: $PARAM
+    metadata:
+      rule_id: static.open-redirect
+      title: Open redirect
+      cwe: CWE-601
+      severity: medium
+      what: decides where the browser is redirected
+      advice: Redirect only to local paths, refusing `//` and backslashes, or to hosts on an allow-list.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fastapi.responses.RedirectResponse($SINK, ...)
+              - pattern: fastapi.responses.RedirectResponse(url=$SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+      # A check for a local path has to refuse backslashes too: browsers read `/\host` as `//host`.
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: '"\\" in $VALUE'
+              - pattern: '"\\" not in $VALUE'
+          - focus-metavariable: $VALUE
+      # The same check kept in a function of this file.
+      - patterns:
+          - pattern-inside: |
+              def $CHECK($ARG, ...):
+                  ...
+                  return <... "\\" not in $ARG ...>
+              ...
+          - pattern-either:
+              - pattern: $VALUE if $CHECK($VALUE) else $OTHER
+              - patterns:
+                  - pattern-inside: |
+                      if <... $CHECK($VALUE) ...>:
+                          ...
+                      ...
+                  - pattern: $VALUE
+
+  - id: pc.py.ssrf
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.ssrf
+      title: Server-side request forgery
+      cwe: CWE-918
+      severity: high
+      what: decides where the server sends a request
+      advice: Allow only known hosts and protocols, and never follow redirects to others.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: httpx.get($SINK, ...)
+              - pattern: httpx.post($SINK, ...)
+              - pattern: httpx.put($SINK, ...)
+              - pattern: httpx.patch($SINK, ...)
+              - pattern: httpx.delete($SINK, ...)
+              - pattern: httpx.head($SINK, ...)
+              - pattern: httpx.request($METHOD, $SINK, ...)
+              - pattern: httpx.stream($METHOD, $SINK, ...)
+              - pattern: requests.get($SINK, ...)
+              - pattern: requests.post($SINK, ...)
+              - pattern: requests.put($SINK, ...)
+              - pattern: requests.patch($SINK, ...)
+              - pattern: requests.delete($SINK, ...)
+              - pattern: requests.head($SINK, ...)
+              - pattern: requests.request($METHOD, $SINK, ...)
+              - pattern: urllib.request.urlopen($SINK, ...)
+          - focus-metavariable: $SINK
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  async with httpx.AsyncClient(...) as $CLIENT:
+                    ...
+              - pattern-inside: |
+                  with httpx.Client(...) as $CLIENT:
+                    ...
+              - pattern-inside: |
+                  async with aiohttp.ClientSession(...) as $CLIENT:
+                    ...
+              - pattern-inside: |
+                  with requests.Session() as $CLIENT:
+                    ...
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import httpx
+                          ...
+                      - pattern-inside: |
+                          from httpx import $ANY
+                          ...
+                  - metavariable-regex:
+                      metavariable: $CLIENT
+                      regex: (?i)^(self\.)?_?(http_?client|async_?client|client|http)$
+          - pattern-either:
+              - pattern: $CLIENT.get($SINK, ...)
+              - pattern: $CLIENT.post($SINK, ...)
+              - pattern: $CLIENT.put($SINK, ...)
+              - pattern: $CLIENT.patch($SINK, ...)
+              - pattern: $CLIENT.delete($SINK, ...)
+              - pattern: $CLIENT.head($SINK, ...)
+              - pattern: $CLIENT.request($METHOD, $SINK, ...)
+              - pattern: $CLIENT.stream($METHOD, $SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $VALUE.host in $ALLOWED
+              - pattern: $VALUE.host not in $ALLOWED
+              - pattern: $VALUE.hostname in $ALLOWED
+              - pattern: $VALUE.hostname not in $ALLOWED
+              - pattern: urllib.parse.urlparse($VALUE).hostname in $ALLOWED
+              - pattern: urllib.parse.urlparse($VALUE).hostname not in $ALLOWED
+              - pattern: urllib.parse.urlsplit($VALUE).hostname in $ALLOWED
+              - pattern: urllib.parse.urlsplit($VALUE).hostname not in $ALLOWED
+          - focus-metavariable: $VALUE
+
+  - id: pc.py.header-injection
+    languages: [python]
+    severity: WARNING
+    message: $PARAM
+    metadata:
+      rule_id: static.header-injection
+      title: Response header controlled by input
+      cwe: CWE-113
+      severity: medium
+      what: is written into a response header or cookie
+      advice: Encode the value with `urllib.parse.quote`, or set cookies with `set_cookie`, and never let input name a header.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RESPONSE.headers.append($NAME, $SINK)
+              - pattern: $RESPONSE.headers.append($SINK, $VALUE)
+              - pattern: $RESPONSE.headers[$NAME] = $SINK
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - *allow-list
+      - *allow-choice
+      - pattern: urllib.parse.quote(...)
+      - pattern: urllib.parse.quote_plus(...)
+
+  - id: pc.py.dynamic-require
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.dynamic-require
+      title: Module chosen by the caller
+      cwe: CWE-98
+      severity: high
+      what: names a module that is loaded
+      advice: Map the input to a fixed set of modules.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: importlib.import_module($SINK, ...)
+              - pattern: __import__($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *allow-list
+      - *allow-choice
+
+  - id: pc.py.regex-injection
+    languages: [python]
+    severity: WARNING
+    message: $PARAM
+    metadata:
+      rule_id: static.regex-injection
+      title: Regular expression built from input
+      cwe: CWE-1333
+      severity: medium
+      what: is compiled into a regular expression, which can be made to run for ever
+      advice: Escape the value with `re.escape`, or match it as plain text with `in`.
+    mode: taint
+    pattern-sources: [*handler-parameter, *request-object]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: re.compile($SINK, ...)
+              - pattern: re.search($SINK, ...)
+              - pattern: re.match($SINK, ...)
+              - pattern: re.fullmatch($SINK, ...)
+              - pattern: re.findall($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - pattern: re.escape(...)
+
+  # A query object that the caller shapes. Only where the value can be something other than
+  # a plain string: a model field typed `str` is checked by the framework.
+  - id: pc.py.nosqli
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.nosqli
+      title: NoSQL injection
+      cwe: CWE-943
+      severity: high
+      what: reaches a database query as an object, so operators such as `$ne` are obeyed
+      advice: Type every field as `str` or another scalar, or convert it, before querying.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              @$APP.$VERB(...)
+              def $HANDLER(..., $PARAM: $TYPE, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(Annotated\[\s*)?(Optional\[\s*)?(dict|Dict|Any)\b(?![\s\S]*Depends\()
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              class $MODEL(..., BaseModel, ...):
+                ...
+                $FIELD: $KIND
+                ...
+              ...
+          - pattern-inside: |
+              def $HANDLER(..., $PARAM: $MODEL, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $KIND
+              regex: ^(Optional\[\s*)?(Any|dict|Dict)\b
+          - pattern: $PARAM.$FIELD
+      - patterns:
+          - pattern-inside: |
+              class $MODEL(..., BaseModel, ...):
+                ...
+                $FIELD: $KIND = $DEFAULT
+                ...
+              ...
+          - pattern-inside: |
+              def $HANDLER(..., $PARAM: $MODEL, ...):
+                ...
+          - metavariable-regex:
+              metavariable: $KIND
+              regex: ^(Optional\[\s*)?(Any|dict|Dict)\b
+          - pattern: $PARAM.$FIELD
+      - patterns:
+          - pattern: await $REQ.json()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(request|req)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: '$STORE.find({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.find_one({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.count_documents({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.delete_one({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.delete_many({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.update_one({..., $KEY: $SINK, ...}, ...)'
+              - pattern: '$STORE.update_many({..., $KEY: $SINK, ...}, ...)'
+              - pattern: $STORE.find_one($SINK, ...)
+              - pattern: $STORE.delete_many($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - *to-number
+      - pattern: str(...)
+
+  - id: pc.py.env-exposed
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.env-exposed
+      title: Environment variables are sent to the caller
+      cwe: CWE-526
+      severity: high
+      what: ""
+      advice: Return only the values a caller is meant to see, never the whole environment.
+    patterns:
+      - pattern-inside: |
+          @$APP.$VERB(...)
+          def $HANDLER(...):
+            ...
+      - pattern-either:
+          - pattern: return os.environ
+          - pattern: return dict(os.environ)
+          - pattern: 'return {..., $KEY: os.environ, ...}'
+          - pattern: 'return {..., $KEY: dict(os.environ), ...}'
+          - pattern: fastapi.responses.JSONResponse(dict(os.environ), ...)
+          - pattern: 'fastapi.responses.JSONResponse({..., $KEY: dict(os.environ), ...}, ...)'
+
+  - id: pc.py.debug-enabled
+    languages: [python]
+    severity: WARNING
+    message: $PARAM
+    metadata:
+      rule_id: static.debug-enabled
+      title: Debug mode is on
+      cwe: CWE-489
+      severity: medium
+      what: ""
+      advice: Leave `debug` off outside development. It sends tracebacks to the caller.
+    pattern-either:
+      - pattern: fastapi.FastAPI(..., debug=True, ...)
+      - pattern: starlette.applications.Starlette(..., debug=True, ...)
+
+  - id: pc.py.cors-credentials
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.cors-credentials
+      title: CORS lets any website send credentialed requests
+      cwe: CWE-942
+      severity: high
+      what: ""
+      advice: List the origins you trust instead of allowing all of them with credentials.
+    pattern-either:
+      - pattern: $APP.add_middleware($CORS, ..., allow_origins=["*"], ..., allow_credentials=True, ...)
+      - pattern: $APP.add_middleware($CORS, ..., allow_origin_regex=".*", ..., allow_credentials=True, ...)
+
+  - id: pc.py.jwt-not-verified
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.jwt-not-verified
+      title: A JWT is read without checking its signature
+      cwe: CWE-347
+      severity: high
+      what: ""
+      advice: Verify the signature with a fixed `algorithms` list, without `none`.
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: jwt.decode(..., algorithms=[..., "none", ...], ...)
+      - pattern: jose.jwt.get_unverified_claims(...)
+
+  - id: pc.py.jwt-literal-secret
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.jwt-literal-secret
+      title: A JWT secret is written in the source
+      cwe: CWE-798
+      severity: high
+      what: ""
+      advice: Read the signing key from the environment and rotate the one in the code.
+      secret: true
+    pattern-either:
+      - pattern: jwt.encode($PAYLOAD, "...", ...)
+      - pattern: jwt.decode($TOKEN, "...", ...)
+
+  - id: pc.py.tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.tls-verification-disabled
+      title: TLS certificate verification is turned off
+      cwe: CWE-295
+      severity: high
+      what: ""
+      advice: Remove `verify=False`. For a private certificate authority, pass its certificate to `verify`.
+    pattern-either:
+      - pattern: httpx.$CALL(..., verify=False, ...)
+      - pattern: requests.$CALL(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+
+  - id: pc.py.weak-password-hash
+    languages: [python]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.weak-password-hash
+      title: Passwords are hashed with a fast algorithm
+      cwe: CWE-916
+      severity: high
+      what: ""
+      advice: Hash passwords with scrypt, bcrypt or Argon2 and a salt per password.
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5($VALUE, ...)
+          - pattern: hashlib.sha1($VALUE, ...)
+          - pattern: hashlib.sha256($VALUE, ...)
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: (?i).*(passw|pwd).*
+
+  - id: pc.py.insecure-random
+    languages: [python]
+    severity: WARNING
+    message: $PARAM
+    metadata:
+      rule_id: static.insecure-random
+      title: A secret value comes from the `random` module
+      cwe: CWE-338
+      severity: medium
+      what: ""
+      advice: Use `secrets.token_urlsafe` or `secrets.choice`.
+    patterns:
+      - pattern-either:
+          - pattern: $NAME = random.$PICK(...)
+          - pattern: $NAME = "".join(random.$PICK(...))
+          - pattern: $NAME = "".join($X for $Y in random.$PICK(...))
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(token|secret|passw|api_?key|otp|session_?id).*
+
+  # Candidates only: Proofcell's own judgement of the value decides, and masks it.
+  - id: pc.py.secret
+    languages: [generic]
+    severity: ERROR
+    message: $PARAM
+    metadata:
+      rule_id: static.secret
+      title: Secret in source
+      cwe: CWE-798
+      severity: high
+      what: ""
+      advice: Revoke this value, then read the new one from the environment or a secret store.
+      secret: true
+    paths:
+      include: ["*.py"]
+    pattern-either:
+      - pattern-regex: (?i)\b\w*(secret|passwd|password|api_?key|access_?key|auth_?token|private_?key|client_?secret|token)\w*["']?\s*(:\s*str\s*)?[:=]\s*[rbf]?["'][^"'\s]{8,}["']
+      - pattern-regex: \b(AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\b[sr]k_live_[0-9A-Za-z]{24,}\b|\bxox[baprs]-[0-9A-Za-z-]{20,}\b|\bAIza[0-9A-Za-z_-]{35}\b|-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY
+      - pattern-regex: \b(postgres(ql)?|mysql|mongodb(\+srv)?|rediss?|amqps?)://[^\s:/@'"`$]+:[^\s:/@'"`$]{4,}@

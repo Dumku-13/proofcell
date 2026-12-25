@@ -6,6 +6,7 @@ import { Plate, PlateLegend } from "../../components/Plate";
 import { cx, Empty, ErrorNote, Loading, Panel } from "../../components/ui";
 import { filterEndpoints } from "../../lib/filters";
 import { plural } from "../../lib/format";
+import { words } from "../../lib/stack";
 import { buildPlate, coverage } from "../../lib/plate";
 import { EndpointRow, ROW_GRID } from "./EndpointRow";
 
@@ -117,9 +118,11 @@ export function EndpointList({ projectId }: { projectId: string }) {
       <div ref={body}>
         <Panel className="dense">
           {!endpoints.data.length ? (
-            <Empty title="No Express routes found">
-              Proofcell looks for app and router calls such as app.get(). Check the Files tab, or set the entry file in
-              proofcell.json and import again.
+            <Empty title={`No ${words(project.data?.stack).name} routes found`}>
+              {project.data?.stack === "fastapi"
+                ? "Proofcell looks for app and router decorators such as @app.get()."
+                : "Proofcell looks for app and router calls such as app.get()."}{" "}
+              Check the Files tab, or set the entry file in proofcell.json and import again.
             </Empty>
           ) : !shown.length ? (
             <Empty title="No endpoint matches the filter" />
@@ -146,7 +149,7 @@ export function EndpointList({ projectId }: { projectId: string }) {
                   <span>Last result</span>
                   <span>Method and path</span>
                   <span>File</span>
-                  <span>Middleware</span>
+                  <span>{words(project.data?.stack).guard.column}</span>
                   <span>Inputs</span>
                 </div>
               </div>
@@ -158,6 +161,7 @@ export function EndpointList({ projectId }: { projectId: string }) {
                     endpoint={endpoint}
                     well={sessions.data ? wells.get(endpoint.id) : undefined}
                     query={q}
+                    guards={words(project.data?.stack).guard.many}
                   />
                 ))}
               </ul>

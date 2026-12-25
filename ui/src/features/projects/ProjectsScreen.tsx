@@ -5,6 +5,7 @@ import { Empty, ErrorNote, Loading, Screen } from "../../components/ui";
 import { formatDateTime, plural } from "../../lib/format";
 import { buildPlate, coverage } from "../../lib/plate";
 import { useTitle } from "../../lib/useTitle";
+import { words } from "../../lib/stack";
 
 export function ProjectsScreen() {
   useTitle("Projects");
@@ -25,7 +26,7 @@ export function ProjectsScreen() {
       ) : projects.isError ? (
         <ErrorNote className="m-4" error={projects.error} onRetry={() => void projects.refetch()} />
       ) : !projects.data.length ? (
-        <Empty title="No projects yet">Import a folder with an Express app to list its endpoints.</Empty>
+        <Empty title="No projects yet">Import a folder with an Express or FastAPI app to list its endpoints.</Empty>
       ) : (
         <ul className="divide-y divide-line border-b border-line">
           {projects.data.map((project, i) => {
@@ -37,7 +38,7 @@ export function ProjectsScreen() {
                   <span className="flex flex-wrap items-baseline justify-between gap-x-3">
                     <span className="min-w-0 truncate text-lg font-semibold [font-stretch:108%]">{project.name}</span>
                     <span className="text-sm text-ink-3">
-                      {plural(project.endpoint_count, "endpoint")}, imported {formatDateTime(project.created_at)}
+                      {words(project.stack).name}, {plural(project.endpoint_count, "endpoint")}, imported {formatDateTime(project.created_at)}
                     </span>
                   </span>
                   <span className="block truncate font-mono text-xs text-ink-3">{project.source_path}</span>
