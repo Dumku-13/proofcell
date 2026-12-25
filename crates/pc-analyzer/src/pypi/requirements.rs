@@ -160,7 +160,9 @@ pub fn decoded(bytes: &[u8]) -> (String, bool) {
             && line.match_indices("coding").any(|(at, word)| {
                 let rest = line[at + word.len()..].trim_start();
                 rest.strip_prefix([':', '=']).is_some_and(|name| {
-                    !name.trim_start().to_ascii_lowercase().starts_with("utf-8")
+                    // Only the start of it: there can be many of these on a long line.
+                    let start = name.trim_start().as_bytes().get(..5);
+                    !start.is_some_and(|s| s.eq_ignore_ascii_case(b"utf-8"))
                 })
             })
     });
