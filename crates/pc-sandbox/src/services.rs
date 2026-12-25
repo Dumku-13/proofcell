@@ -133,10 +133,8 @@ pub(crate) fn definition(kind: ServiceKind) -> Service {
 pub(crate) fn app_env(specs: &[ServiceSpec], env: &mut BTreeMap<String, String>, keep: bool) {
     for spec in specs {
         let service = definition(spec.kind);
-        if !spec.env.is_empty() {
-            if !keep || !env.contains_key(&spec.env) {
-                env.insert(spec.env.clone(), service.url.to_owned());
-            }
+        if !spec.env.is_empty() && !(keep && env.contains_key(&spec.env)) {
+            env.insert(spec.env.clone(), service.url.to_owned());
         }
         // `new Pool()` with no arguments reads these.
         if spec.kind == ServiceKind::Postgres {
