@@ -51,7 +51,7 @@ const NPM_INSTALL: &str = "npm install --ignore-scripts --no-audit --no-fund --n
 const NPM_CAN_REFUSE: &str = "RUN known=$(npm config ls -l); for kind in git remote file directory; do \
     echo \"$known\" | grep -q \"^allow-$kind = \" || \
     { echo \"this npm cannot refuse $kind dependencies: update the node:24-slim image\"; exit 1; }; done";
-const MAX_CONTEXT_BYTES: usize = 200 * 1024 * 1024;
+pub(crate) const MAX_CONTEXT_BYTES: usize = 200 * 1024 * 1024;
 const MAX_REFUSALS_LOGGED: usize = 30;
 /// How many images of one project are kept, so that going back to an endpoint is quick.
 const KEEP_IMAGES: usize = 5;
@@ -111,8 +111,8 @@ pub(crate) struct Context_ {
     pub placeholders: Vec<String>,
 }
 
-/// A path from the plan that is safe to copy: relative and inside the project.
-fn checked(path: &str) -> Result<PathBuf> {
+/// Refuses anything but a relative path that stays where it is put.
+pub(crate) fn plain(path: &str) -> Result<PathBuf> {
     let path_buf = PathBuf::from(path);
     ensure!(
         !path.is_empty()
@@ -121,6 +121,12 @@ fn checked(path: &str) -> Result<PathBuf> {
                 .all(|c| matches!(c, Component::Normal(_))),
         "refusing to copy {path:?}: not a plain relative path"
     );
+    Ok(path_buf)
+}
+
+/// A path from the plan that is safe to copy: relative and inside the project.
+fn checked(path: &str) -> Result<PathBuf> {
+    let path_buf = plain(path)?;
     // The analyzer's rule again, in case a plan did not come from it.
     ensure!(
         !pc_analyzer::is_secret(path),
@@ -738,7 +744,7 @@ fn out_of_date(lockfile: &str, stale: &[String]) -> String {
 }
 
 /// How soon a build notices the kill switch.
-const KILL_POLL: Duration = Duration::from_millis(200);
+pub(crate) const KILL_POLL: Duration = Duration::from_millis(200);
 
 /// Held shared by every build, and alone to remove build steps, which a build that is running
 /// may be about to build on. This covers one process: a second server on the same Docker can

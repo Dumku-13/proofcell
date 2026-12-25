@@ -1,0 +1,98 @@
+{
+  "entry": "app.main:app",
+  "port": 8000,
+  "env": {
+    "APP_SECRET": "fixture-not-a-real-secret"
+  },
+  "identities": [
+    {
+      "role": "anonymous"
+    },
+    {
+      "role": "user",
+      "headers": {
+        "authorization": "Bearer token-alice"
+      },
+      "owns": {
+        "id": "1"
+      }
+    },
+    {
+      "role": "other",
+      "headers": {
+        "authorization": "Bearer token-bob"
+      },
+      "owns": {
+        "id": "2"
+      }
+    },
+    {
+      "role": "admin",
+      "headers": {
+        "authorization": "Bearer token-root"
+      }
+    }
+  ],
+  "access": {
+    "GET /orders/:id": "user",
+    "GET /admin/stats": "admin",
+    "GET /users/search": "anonymous",
+    "GET /users/greet": "anonymous",
+    "GET /users/profile": "anonymous",
+    "POST /users/login": "anonymous",
+    "GET /tools/files": "anonymous",
+    "POST /tools/ping": "anonymous",
+    "GET /tools/fetch": "anonymous",
+    "GET /tools/go": "anonymous",
+    "GET /tools/render": "anonymous",
+    "GET /debug": "anonymous"
+  },
+  "samples": {
+    "GET /users/search": {
+      "query": {
+        "q": "ali"
+      }
+    },
+    "GET /users/greet": {
+      "query": {
+        "name": "alice"
+      }
+    },
+    "GET /tools/files": {
+      "query": {
+        "name": "hello.txt"
+      }
+    },
+    "POST /tools/ping": {
+      "body": {
+        "host": "localhost"
+      }
+    },
+    "GET /tools/fetch": {
+      "query": {
+        "url": "http://127.0.0.1:8000/debug"
+      }
+    },
+    "GET /tools/go": {
+      "query": {
+        "to": "/"
+      }
+    },
+    "GET /users/profile": {
+      "query": {
+        "name": "alice"
+      }
+    },
+    "POST /users/login": {
+      "body": {
+        "name": "alice",
+        "pin": "wrong-pin"
+      }
+    },
+    "GET /tools/render": {
+      "query": {
+        "name": "alice"
+      }
+    }
+  }
+}

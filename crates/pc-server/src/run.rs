@@ -2,6 +2,7 @@
 //! between, the sandbox is destroyed and the session reaches a final status.
 
 use crate::engine::{DynamicRun, SandboxRequest};
+use crate::semgrep::{Gap, Scanned, scan_in_run};
 use crate::state::{ActiveRun, Shared};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
@@ -317,14 +318,14 @@ async fn close_findings(state: &Shared, session: &Session) -> Result<()> {
 
 /// Waits until an aborted task is really gone, or it could still create containers after
 /// the cleanup.
-async fn stop<T>(work: tokio::task::JoinHandle<T>) {
+pub(crate) async fn stop<T>(work: tokio::task::JoinHandle<T>) {
     if !work.is_finished() {
         work.abort();
         let _ = work.await;
     }
 }
 
-async fn destroy(state: &Shared, id: &str) -> Result<()> {
+pub(crate) async fn destroy(state: &Shared, id: &str) -> Result<()> {
     state.guard.close(id);
     let mut last = None;
     for attempt in 0..3 {
@@ -382,7 +383,7 @@ async fn work(
     sink.emit(EventKind::Graph, serde_json::to_value(&graph)?);
 
     if session.suites.contains(&Suite::Static) {
-        scan_files(&state, &session, &sink, &root, &endpoint.id, &graph).await?;
+        scan_files(&state, &session, &sink, &project, &endpoint.id, &graph).await?;
     }
     let dynamic: Vec<Suite> = session
         .suites
@@ -477,8 +478,8 @@ const UNSURE: &str = "This file is loaded by code the endpoint uses, but no use 
 async fn scan_files(
     state: &Shared,
     session: &Session,
-    sink: &SessionSink,
-    root: &std::path::Path,
+    sink: &Arc<SessionSink>,
+    project: &Project,
     endpoint_id: &str,
     graph: &pc_core::DependencyGraph,
 ) -> Result<()> {
@@ -497,8 +498,7 @@ async fn scan_files(
         .filter(|n| n.use_uncertain)
         .filter_map(|n| n.file.as_deref())
         .collect();
-    let (engine, dir, project_id) = (state.engine.clone(), root.to_path_buf(), session.project_id);
-    let scan = tokio::task::spawn_blocking(move || engine.scan(&dir, project_id)).await??;
+    let Scanned { scan, gap } = scan_in_run(state, project, session.id, sink.clone()).await?;
     // Informational notes are not failures.
     let (mut found, mut problems, mut maybe) = (0, 0, 0);
     // Files with a finding that is left out here, so this run cannot speak for them.
@@ -534,7 +534,8 @@ async fn scan_files(
         }
     }
     let used: std::collections::BTreeSet<&str> = files.iter().copied().collect();
-    let read: Vec<&String> = scan
+    // Each once, also if both analyses read it.
+    let read: std::collections::BTreeSet<&String> = scan
         .files_read
         .iter()
         .filter(|f| used.contains(f.as_str()))
@@ -611,6 +612,17 @@ async fn scan_files(
             "Files that could not be fully analyzed",
             CheckOutcome::Inconclusive,
             missed.join(", "),
+        ));
+    }
+    if let Some(gap) = gap {
+        checks.push(check(
+            pc_core::SEMGREP_CHECK,
+            "Second source analysis, by Semgrep",
+            match gap {
+                Gap::NotRun(_) => CheckOutcome::Skipped,
+                Gap::Failed(_) => CheckOutcome::Inconclusive,
+            },
+            format!("Semgrep did not check these files: {}", gap.why()),
         ));
     }
     for check in checks {

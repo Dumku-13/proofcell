@@ -1,5 +1,6 @@
 //! A CycloneDX 1.6 software bill of materials, in JSON.
 
+use crate::Ecosystem;
 use chrono::{DateTime, SecondsFormat, Utc};
 use pc_core::Dependency;
 use serde_json::{Map, Value, json};
@@ -8,7 +9,7 @@ use uuid::Uuid;
 /// One installed package.
 pub struct Component<'a> {
     pub dependency: &'a Dependency,
-    /// Whether it is a version from the npm registry. Only such a package gets a `purl`,
+    /// Whether it is a version from the public registry. Only such a package gets a `purl`,
     /// so that no tool takes a private one for the public package of the same name.
     pub from_registry: bool,
 }
@@ -29,10 +30,15 @@ fn encoded(text: &str) -> String {
         .collect()
 }
 
-/// `pkg:npm/%40scope/name@1.0.0`
-fn purl(name: &str, version: &str) -> String {
+/// `pkg:npm/%40scope/name@1.0.0`, `pkg:pypi/name@1.0.0`
+fn purl(ecosystem: Ecosystem, name: &str, version: &str) -> String {
+    let name = ecosystem.canonical(name);
     let path: Vec<String> = name.split('/').map(encoded).collect();
-    format!("pkg:npm/{}@{}", path.join("/"), encoded(version))
+    let kind = match ecosystem {
+        Ecosystem::Npm => "npm",
+        Ecosystem::PyPi => "pypi",
+    };
+    format!("pkg:{kind}/{}@{}", path.join("/"), encoded(version))
 }
 
 fn component(component: &Component<'_>, reference: &str) -> Value {
@@ -74,7 +80,12 @@ fn component(component: &Component<'_>, reference: &str) -> Value {
 }
 
 /// The bill of materials of the project called `project`.
-pub fn sbom(project: &str, components: &[Component<'_>], now: DateTime<Utc>) -> Value {
+pub fn sbom(
+    project: &str,
+    ecosystem: Ecosystem,
+    components: &[Component<'_>],
+    now: DateTime<Utc>,
+) -> Value {
     let mut direct = Vec::new();
     let listed: Vec<Value> = components
         .iter()
@@ -83,7 +94,7 @@ pub fn sbom(project: &str, components: &[Component<'_>], now: DateTime<Utc>) -> 
             let d = c.dependency;
             // Unique, as each registry version is listed once.
             let reference = if c.from_registry {
-                purl(&d.name, &d.version)
+                purl(ecosystem, &d.name, &d.version)
             } else {
                 format!("local:{}@{}#{at}", d.name, d.version)
             };
@@ -193,7 +204,7 @@ mod tests {
                 from_registry: p.unknown_source.is_none(),
             })
             .collect();
-        let bom = sbom("vuln-express", &components, Utc::now());
+        let bom = sbom("vuln-express", Ecosystem::Npm, &components, Utc::now());
         assert_valid(&bom);
         assert_eq!(
             bom["components"].as_array().unwrap().len(),
@@ -234,7 +245,7 @@ mod tests {
                 from_registry: false,
             },
         ];
-        let bom = sbom("demo", &components, Utc::now());
+        let bom = sbom("demo", Ecosystem::Npm, &components, Utc::now());
         assert_valid(&bom);
         let listed = &bom["components"];
         assert_eq!(listed[0]["purl"], "pkg:npm/%40types/node@24.0.0%2Bbuild.1");
@@ -250,5 +261,15 @@ mod tests {
                 .len(),
             3
         );
+
+        let python = dependency("Flask_Login", "0.6.3", false);
+        let component = Component {
+            dependency: &python,
+            from_registry: true,
+        };
+        let bom = sbom("demo", Ecosystem::PyPi, &[component], Utc::now());
+        assert_valid(&bom);
+        assert_eq!(bom["components"][0]["purl"], "pkg:pypi/flask-login@0.6.3");
+        assert_eq!(bom["components"][0]["name"], "Flask_Login");
     }
 }

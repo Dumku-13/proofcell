@@ -295,12 +295,13 @@ impl Store {
 
     /// Swaps the results of the last project-wide static scan for new ones. A `complete`
     /// scan, one that read every file, also closes what earlier runs found in the source
-    /// and it did not.
+    /// and it did not. What only Semgrep can find is closed only if it took part.
     pub async fn replace_scan(
         &self,
         project: Uuid,
         findings: &[Finding],
         complete: bool,
+        with_semgrep: bool,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM findings WHERE project_id = ? AND session_id IS NULL")
@@ -315,11 +316,13 @@ impl Store {
                 "UPDATE findings SET resolved_by = 'scan'
                  WHERE project_id = ?1 AND session_id IS NOT NULL AND resolved_by IS NULL
                    AND data ->> 'source' = 'static'
+                   AND (?2 OR data ->> 'tool' IS NOT 'semgrep')
                    AND data ->> 'fingerprint' NOT IN (
                        SELECT data ->> 'fingerprint' FROM findings
                        WHERE project_id = ?1 AND session_id IS NULL)",
             )
             .bind(project.to_string())
+            .bind(with_semgrep)
             .execute(&mut *tx)
             .await?;
         }
@@ -656,7 +659,11 @@ mod tests {
             file: Some("a.js".into()),
             ..a_finding(&p, s, print, Severity::High)
         };
-        db.add_findings(&[source(Some(&old), "a"), source(Some(&old), "b")])
+        let semgreps = Finding {
+            tool: Some("semgrep".into()),
+            ..source(Some(&old), "c")
+        };
+        db.add_findings(&[source(Some(&old), "a"), source(Some(&old), "b"), semgreps])
             .await
             .unwrap();
         let open = async || {
@@ -665,11 +672,15 @@ mod tests {
             prints.sort();
             prints.concat()
         };
-        db.replace_scan(p.id, &[source(None, "a")], false)
+        db.replace_scan(p.id, &[source(None, "a")], false, true)
             .await
             .unwrap();
-        assert_eq!(open().await, "ab", "an incomplete scan closes nothing");
-        db.replace_scan(p.id, &[source(None, "a")], true)
+        assert_eq!(open().await, "abc", "an incomplete scan closes nothing");
+        db.replace_scan(p.id, &[source(None, "a")], true, false)
+            .await
+            .unwrap();
+        assert_eq!(open().await, "ac", "nobody looked for what Semgrep found");
+        db.replace_scan(p.id, &[source(None, "a")], true, true)
             .await
             .unwrap();
         assert_eq!(open().await, "a");
@@ -689,9 +700,14 @@ mod tests {
             .await
             .unwrap();
         for print in ["scan1", "scan2"] {
-            db.replace_scan(p.id, &[a_finding(&p, None, print, Severity::Low)], true)
-                .await
-                .unwrap();
+            db.replace_scan(
+                p.id,
+                &[a_finding(&p, None, print, Severity::Low)],
+                true,
+                true,
+            )
+            .await
+            .unwrap();
         }
         let prints: Vec<_> = db
             .findings(Some(p.id), None)

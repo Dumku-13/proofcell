@@ -6,4 +6,5 @@ pub mod real;
 pub mod report;
 pub mod run;
 mod samples;
+mod semgrep;
 pub mod state;

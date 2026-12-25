@@ -20,6 +20,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | GET `/api/health` | | `{ ok, version, docker: bool, docker_version: string\|null, kill_switch: bool }` |
 | GET `/api/semgrep` | | `{ state: "missing"\|"installing"\|"ready"\|"unavailable", image, download_mb, error: string\|null }`. `unavailable`: Docker does not answer. `error` is why the last installation failed |
 | POST `/api/semgrep/install` | `{ allow_network: true }` | the same, at once, with `installing`; poll GET. Downloads the pinned Semgrep image from Docker Hub, once. Nothing of a project is sent. 400 unless `allow_network` is true; 409 while the kill switch is engaged. Written to the audit log |
+| GET `/api/samples` | | `{ samples: { name, stack, path }[] }`: the apps with planted flaws that come with Proofcell, ready for `POST /api/projects`. Empty if they are not next to the program's working folder |
 | GET `/api/stats` | | `{ projects, sessions, findings: SeverityCounts, recent_sessions: Session[] }` |
 | GET `/api/fs?path=` | | `{ path, parent: string\|null, roots: string[], dirs: { name, path, is_project: bool }[] }` for the folder picker; no `path` means the home folder; `roots` are drives |
 | GET `/api/projects` | | `Project[]` |
@@ -38,7 +39,7 @@ user to open the link that Proofcell printed at start. The token is new at every
 | DELETE `/api/projects/{id}/samples?endpoint=` | | `Project`. Takes only this sample out (`sample.remove`), also one of an endpoint that is gone; 404 if there is none |
 | GET `/api/projects/{id}/endpoints` | | `Endpoint[]` |
 | GET `/api/projects/{id}/graph?endpoint=` | | `DependencyGraph` |
-| POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan). Runs our own analysis and, once it is installed, Semgrep; `tool` says which found it. A file that could not be fully read is an `info` finding `static.coverage`; so is Semgrep when it is not installed or failed, with `file: null` |
+| POST `/api/projects/{id}/scan` | | `Finding[]` (white-box, whole project; replaces the previous scan). Runs our own analysis and, once it is installed, Semgrep; `tool` says which found it. A file that could not be fully read is an `info` finding `static.coverage`; so is Semgrep when it is not installed or failed, with `file: null`. A run reports that as a check `static.semgrep`, `skipped` or `inconclusive`, and only then |
 | GET `/api/projects/{id}/dependencies` | | `DependencyReport` from the lockfile, plus the result of the last check of this same copy. Never uses the network |
 | POST `/api/projects/{id}/dependencies/check` | `{ allow_network: true }` | `DependencyReport`. Sends package names and versions, nothing else, to `api.osv.dev`. Written to the audit log first. A restricted (private) package published on registry.npmjs.org looks like a public one in a lockfile, so its name is sent too. An entry without an address counts as public if the project's `.npmrc` sets up no other registry for it; settings outside the project are not read. 400 unless `allow_network` is true; 409 while the kill switch is engaged or with more than 20,000 packages; 502 if the service cannot be reached or answers with more than can be reported |
 | GET `/api/projects/{id}/sbom` | | CycloneDX 1.6 JSON file |
