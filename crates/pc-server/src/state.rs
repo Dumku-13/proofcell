@@ -1,4 +1,5 @@
 use crate::engine::Engine;
+use crate::semgrep::Semgrep;
 use anyhow::Result;
 use pc_core::{DependencyGraph, Endpoint, Guard, Project};
 use pc_store::Store;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub run_timeout: Duration,
     /// One sandbox at a time: they are heavy, and results stay comparable.
     pub slots: Semaphore,
+    pub semgrep: Semgrep,
     runs: Mutex<HashMap<Uuid, ActiveRun>>,
     endpoints: Mutex<HashMap<String, Arc<Vec<Endpoint>>>>,
     /// By workspace path and endpoint id.
@@ -72,6 +74,7 @@ impl AppState {
             cookie: secret(),
             run_timeout: Duration::from_secs(15 * 60),
             slots: Semaphore::new(1),
+            semgrep: Semgrep::default(),
             runs: Mutex::default(),
             endpoints: Mutex::default(),
             graphs: Mutex::default(),
@@ -158,6 +161,7 @@ impl AppState {
 
     pub fn forget_workspace(&self, path: &str) {
         self.engine.forget(Path::new(path));
+        self.semgrep.forget(path);
         lock(&self.endpoints).remove(path);
         lock(&self.graphs).retain(|(of, _), _| of != path);
     }

@@ -17,6 +17,11 @@ fn about_access(rule: &str) -> bool {
     ["auth", "authz"].contains(&family(rule))
 }
 
+/// `Finding::tool` of what Semgrep found.
+const SEMGREP: &str = "semgrep";
+/// Reported by a run that Semgrep had no part in, and only then.
+pub const SEMGREP_CHECK: &str = "static.semgrep";
+
 impl Finding {
     /// Whether a later run in which this finding is absent proves that it is gone.
     /// `before` are the suites of the run that found it; `after` and `checks` belong to the
@@ -31,7 +36,10 @@ impl Finding {
             // to leave out may be where the bad input comes from.
             let own = || checks.iter().filter(|c| c.suite == Suite::Static);
             return own().any(|c| self.file.is_some() && examined(c, &self.file))
-                && own().all(|c| matches!(c.outcome, Passed | Failed));
+                // What our own analysis found does not need Semgrep to be proven gone.
+                && own()
+                    .filter(|c| c.rule_id != SEMGREP_CHECK || self.tool.as_deref() == Some(SEMGREP))
+                    .all(|c| matches!(c.outcome, Passed | Failed));
         }
         let mut vouching = checks
             .iter()
@@ -156,6 +164,15 @@ mod tests {
             f.proven_gone(ALL, ALL, &list),
             "it found another problem, not this one"
         );
+        for outcome in [Skipped, Inconclusive] {
+            let mut list = list.clone();
+            list.extend(checks(&[(SEMGREP_CHECK, outcome)]));
+            f.tool = None;
+            assert!(f.proven_gone(ALL, ALL, &list), "our own analysis looked");
+            f.tool = Some("semgrep".into());
+            assert!(!f.proven_gone(ALL, ALL, &list), "Semgrep did not look");
+        }
+        assert!(f.proven_gone(ALL, ALL, &list), "Semgrep looked again");
         list.extend(checks(&[("static.coverage", Inconclusive)]));
         assert!(!f.proven_gone(ALL, ALL, &list));
     }
