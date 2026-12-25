@@ -140,6 +140,15 @@ pub fn read(
     })
 }
 
+/// The end of what Semgrep wrote besides its report, to say why it failed. It can quote the
+/// project's source, so secrets are masked, and before the text is cut: half a key would no
+/// longer look like one.
+pub fn last_words(stderr: &str) -> String {
+    let said = redact(stderr.trim());
+    let from = said.char_indices().rev().nth(499).map_or(0, |(at, _)| at);
+    said[from..].to_owned()
+}
+
 /// The files Semgrep did not fully check, each with why.
 fn gaps(
     job: &Job,
@@ -201,7 +210,7 @@ fn local(path: &str) -> String {
 
 fn short(message: &str) -> String {
     let line = message.lines().next().unwrap_or_default().trim();
-    redact(&line.chars().take(200).collect::<String>())
+    redact(line).chars().take(200).collect()
 }
 
 /// One match of a rule of ours, ready to become a finding.

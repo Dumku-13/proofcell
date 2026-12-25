@@ -1,6 +1,6 @@
 # Handoff: lead
 
-Kept by lead 8 (Claude Desktop), last changed 2026-12-26 02:35. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
+Kept by lead 8 (Claude Desktop), last changed 2026-12-26 02:40. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
 
 ## A. Project and role
 You lead Proofcell, in the project root on `build/proofcell`: architecture, contracts, server, merging, regression, documents, final report. Rules of this round for everyone:
@@ -29,9 +29,9 @@ Three Sonnet subagents of lead 8, each alone in the worktree of the old session 
 
 | Role | Worktree and branch | Task | Brief |
 |---|---|---|---|
-| analyzer | `.claude/worktrees/analyzer-fastapi-0f6871`, `claude/analyzer-fastapi-0f6871` | the 12 review findings (1 to 7, 9, 10 before the merge) | `overnight/handoffs/analyzer.md` on the branch, `review-analyzer-c1d9353.md` in the shared notes |
-| sandbox | `.claude/worktrees/sandbox-fastapi-28ca01`, `claude/sandbox-fastapi-28ca01` | tasks 2 (FastAPI runs) and 3, from the WIP commit `ccf9e3b` | `overnight/handoffs/sandbox.md` on the branch |
-| ui | `.claude/worktrees/ui-round-3-d3fd3a`, `claude/ui-round-3-d3fd3a` | handoff section E, then tasks 3, 2, 4 | `overnight/handoffs/ui.md` in the root |
+| analyzer | `.claude/worktrees/analyzer-fastapi-0f6871`, `claude/analyzer-fastapi-0f6871` | first an endless loop in a test of `dbcde8d`, then the 12 review findings (1 to 7, 9, 10 before the merge), then `is_python_leftover` shared (a project's own folder `env/`) | `overnight/handoffs/analyzer.md` on the branch, `review-analyzer-c1d9353.md` in the shared notes |
+| sandbox | `.claude/worktrees/sandbox-fastapi-28ca01`, `claude/sandbox-fastapi-28ca01` | FastAPI runs (`c618505`; its author reports 43 of 43 Docker tests on `25a51d2`, not repeated by the lead). Now the four fixes of the security review, see E. Merge after those | `overnight/handoffs/sandbox.md` on the branch |
+| ui | `.claude/worktrees/ui-round-3-d3fd3a`, `claude/ui-round-3-d3fd3a` | told to finish the first run, commit and stop, because of the usage limit; tasks 2 and 4 are open | `overnight/handoffs/ui.md` in the root |
 | scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | nobody at work; tasks 3 and 4 when analyzer and sandbox are merged | task list; `analyzer-for-sandbox-and-scanners.md` in the shared notes |
 
 Shared notes: a folder of the desktop app.
@@ -39,22 +39,25 @@ Shared notes: a folder of the desktop app.
 ## D. Verification
 - `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
 - `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. 19 Docker tests (all tool runs, databases, isolation, orphans) passed in 471 s, nothing left behind; the other 20 of that suite not run.
-- `f28ec31`: `pc-scanners`, `pc-server` 156 passed, clippy for both clean. `b6c06c4`: `pnpm check` passed; all browser specs started, result not known when this was written.
+- `f28ec31`: `pc-scanners`, `pc-server` 156 passed, clippy for both clean. `b6c06c4`: `pnpm check` passed; browser specs 63 passed, 1 failed (`e2e/map.spec.ts:40`, over its 60 s; 2 of 3 repeats failed too). Fix claimed in `3b33c04` on the UI branch, not checked.
 - Not run this round: the whole workspace after the merges, the whole Docker suites, `controls.mjs`, accuracy, anything FastAPI in Docker.
 
 ## E. Outstanding
+- Security review of 2026-12-26, 02:30 (read only, no way out of the sandbox found; 3 medium, 3 low). With the sandbox: pip installs as root into `/usr/local` (a wheel can replace `sh`, `timeout`, or modules pip loads later) -> own build user
+  and prefix, absolute paths, numeric user; packages left out are missing from `info.mocked`; `proofcell.json`'s database address reaches a FastAPI app. Lead: secrets in Semgrep's error output (fixed). Analyzer, then lead at the merge: a project's
+  own `env/` folder is skipped silently -> use `pc_analyzer::is_python_leftover` in `import.rs` and `semgrep/mod.rs::python_files`.
+- Before the merge of the sandbox, look at the diff of those fixes; a second full security review is not needed.
 - `vuln-fastapi` cannot be imported by the server of `build/proofcell`: `entry` `app.main:app` is only understood by the analyzer's branch (`config.rs`, `check_entry`). Check the import after that merge; a rebuild alone does not help.
-- Usage: one window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
+- Usage: 11% to 34% between 02:20 and 02:32; reset 06:50, a one-shot wakes lead 8 at 06:54. One window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
 - Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
 
-- Contract question of the analyzer (lead's): `Endpoint` does not say that a body field is a form field (`Form(...)`), so JSON goes to it and gets 422. Needs a field in `pc-core`, or a retry as urlencoded on 422.
-- For the sandbox: `services::app_env` overwrites the database URL with `postgres://`, which SQLAlchemy refuses. For FastAPI the plan's value must stay.
+- Contract question of the analyzer (lead's): `Endpoint` does not say that a body field is a form field (`Form(...)`), so JSON goes to it and gets 422. Needs a field in `pc-core`, or a retry as urlencoded on 422. Decided: `Param.form: bool` (default false, left out of the JSON when false), added by the lead right after the analyzer is merged; the analyzer sets it for `Form(...)`, the live checks then send such a body urlencoded.
 
 ## F. Next actions
 1. (done) Semgrep merged and connected.
 2. Analyzer: merge after findings 1 to 7, 9 and 10 are fixed and tested, remove placeholder 3, check that `vuln-fastapi` can be imported.
 3. Merge sandbox task 2, then `node scripts/e2e.mjs --fastapi`. Then scanners' task 3 (live checks on FastAPI) and 4.
-4. `project-security` once over `0e0fef2..HEAD -- crates/pc-sandbox crates/pc-server/src/semgrep.rs` (pip, `run_tool`, `pull_image`).
+4. (done) security review; its fixes are in E.
 5. UI: review and merge what the subagent commits; look at the screens.
 6. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
 7. `README.md` (Python, Semgrep, limits), `DECISIONS.md`, `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.

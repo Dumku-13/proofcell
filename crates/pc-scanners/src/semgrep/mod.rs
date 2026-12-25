@@ -9,7 +9,7 @@ mod read;
 #[cfg(test)]
 mod tests;
 
-pub use read::read;
+pub use read::{last_words, read};
 
 use crate::statics::{looks_like_utf16, relative_lossy};
 use pc_core::Stack;
