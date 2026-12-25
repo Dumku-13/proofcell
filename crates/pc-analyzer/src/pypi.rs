@@ -4,7 +4,7 @@
 
 mod locks;
 mod requirements;
-pub use requirements::names_another_index;
+pub use requirements::{decoded, logical_lines, names_another_index};
 
 use crate::npm::{self, Installed, Inventory};
 use pc_core::Dependency;
@@ -93,11 +93,13 @@ impl Declared {
 
 fn text(root: &Path, name: &str) -> Result<Option<String>, String> {
     // The same limits as for npm's files.
-    let bytes = npm::read(&root.join(name), name)?;
-    Ok(bytes.map(|b| {
-        let text = String::from_utf8_lossy(&b);
-        text.trim_start_matches('\u{feff}').to_owned()
-    }))
+    let Some(bytes) = npm::read(&root.join(name), name)? else {
+        return Ok(None);
+    };
+    match requirements::decoded(&bytes) {
+        (text, true) => Ok(Some(text)),
+        _ => Err(format!("{name} is not text in UTF-8 or UTF-16")),
+    }
 }
 
 /// The folders above `file` in the project, the nearest first, the root last.

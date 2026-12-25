@@ -1,6 +1,6 @@
 //! `requirements*.txt`, and the lines of the same form in `pyproject.toml`.
 
-use super::{text, valid_name};
+use super::valid_name;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
@@ -132,6 +132,62 @@ pub(crate) fn read(root: &Path, folder: &str) -> Listed {
     listed
 }
 
+/// The text of a list of packages, and whether that is certainly what it says. Windows
+/// PowerShell writes UTF-16, which pip reads by its mark, as this does.
+pub fn decoded(bytes: &[u8]) -> (String, bool) {
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units = rest.chunks(2).map(|pair| match *pair {
+            [a, b] => unit([a, b]),
+            // Cut in the middle: not a character.
+            _ => 0xD800,
+        });
+        let text: Result<String, _> = char::decode_utf16(units).collect();
+        text.unwrap_or_else(|_| "\0".to_owned())
+    };
+    let (text, valid) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (wide(rest, u16::from_le_bytes), true),
+        [0xFE, 0xFF, rest @ ..] => (wide(rest, u16::from_be_bytes), true),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => (text.trim_start_matches('\u{feff}').to_owned(), true),
+            Err(_) => (String::from_utf8_lossy(bytes).into_owned(), false),
+        },
+    };
+    let certain = valid && !text.contains('\0');
+    (text, certain)
+}
+
+/// The lines of a requirements file as pip takes them: split where Python splits, and one
+/// that ends in a backslash goes on in the next, unless it is a comment.
+pub fn logical_lines(text: &str) -> Vec<String> {
+    let text = text.replace("\r\n", "\n");
+    let ends = |c: char| {
+        matches!(
+            c,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'
+                ..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    let mut lines = Vec::new();
+    let mut open: Option<String> = None;
+    for line in text.split(ends) {
+        let comment = line.trim_start().starts_with('#');
+        if line.ends_with('\\') && !comment {
+            let part = line.trim_matches('\\');
+            open.get_or_insert_default().push_str(part);
+            continue;
+        }
+        let mut whole = open.take().unwrap_or_default();
+        if comment {
+            // Keeps what stands before it from running into the comment.
+            whole.push(' ');
+        }
+        whole.push_str(line);
+        lines.push(whole);
+    }
+    lines.extend(open);
+    lines
+}
+
 /// The options of a line, each with what is given to it: `-r x`, `--name=x`, `-ihttps://x`.
 /// Empty if the line does not start with one. pip takes quotes away.
 fn options(line: &str) -> Vec<(String, String)> {
@@ -180,6 +236,11 @@ pub fn names_another_index(line: &str) -> bool {
         "--use-feature",
         "--no-index",
     ];
+    let line = line.trim();
+    // What a variable or an escaped character stands for is not read here.
+    if line.starts_with("${") || (line.starts_with('-') && line.contains('\\')) {
+        return true;
+    }
     options(line).iter().any(|(flag, value)| {
         !HARMLESS.contains(&flag.as_str())
             && value.trim_end_matches('/') != "https://pypi.org/simple"
@@ -211,20 +272,22 @@ fn read_file(
         return;
     }
     seen.insert((name.to_owned(), kind.limits));
-    let Ok(Some(content)) = text(root, name) else {
+    let Ok(Some(content)) = crate::npm::read(&root.join(name), name) else {
         listed.other_index = true;
         return;
     };
+    let (content, certain) = decoded(&content);
+    listed.other_index |= !certain;
     listed.files += usize::from(!kind.limits);
     let folder = name.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let joined = content.replace("\\\r\n", " ").replace("\\\n", " ");
-    listed.other_index |= joined.lines().nth(MAX_LINES).is_some();
-    for line in joined.lines().take(MAX_LINES) {
-        let line = match line.find(" #") {
-            Some(at) => &line[..at],
-            None => line,
-        }
-        .trim();
+    let lines = logical_lines(&content);
+    listed.other_index |= lines.len() > MAX_LINES;
+    for line in lines.iter().take(MAX_LINES) {
+        let comment = line.match_indices('#').map(|(at, _)| at);
+        let comment = comment
+            .filter(|at| line[..*at].ends_with(char::is_whitespace))
+            .min();
+        let line = line[..comment.unwrap_or(line.len())].trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }

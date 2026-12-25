@@ -356,3 +356,40 @@ fn an_included_list_that_is_not_read_could_name_another_index() {
     let listed = requirements::read(dir.path(), "backend");
     assert_eq!((listed.requirements.len(), listed.other_index), (1, false));
 }
+
+#[test]
+fn lines_are_split_and_joined_as_pip_does() {
+    for (text, expected) in [
+        ("a==1 \\\n --hash=x\r\nb", vec!["a==1  --hash=x", "b"]),
+        // A comment does not go on in the next line.
+        ("# note \\\n-i x", vec![" # note \\", "-i x"]),
+        ("a\r-i x\u{c}b", vec!["a", "-i x", "b"]),
+        ("--index-\\\nurl x", vec!["--index-url x"]),
+        ("a \\", vec!["a "]),
+    ] {
+        assert_eq!(logical_lines(text), expected, "{text:?}");
+    }
+    assert!(names_another_index(r"--no-\binary x"));
+    assert!(names_another_index("${OPTIONS}"));
+}
+
+#[test]
+fn a_list_written_by_powershell_is_read_and_one_that_is_no_text_is_not_trusted() {
+    let found = |bytes: Vec<u8>| {
+        let dir = project(&[("requirements.txt", "")]);
+        std::fs::write(dir.path().join("requirements.txt"), bytes).unwrap();
+        inventory(dir.path()).unwrap()
+    };
+    let text = "acme==1.0\r\n";
+    let wide = |unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        let text = format!("\u{feff}{text}");
+        text.encode_utf16().flat_map(unit).collect()
+    };
+    for bytes in [wide(u16::to_le_bytes), wide(u16::to_be_bytes)] {
+        let found = found(bytes);
+        assert_eq!(rows(&found), [("acme", "1.0", true, false, None)]);
+    }
+    let latin = [text.as_bytes(), b"# caf\xe9\n"].concat();
+    let found = found(latin);
+    assert_eq!(rows(&found), [("acme", "1.0", true, false, Some(PRIVATE))]);
+}
