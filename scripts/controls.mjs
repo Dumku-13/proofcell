@@ -3,7 +3,8 @@
 // - replace a vulnerable app with its fixed twin: every finding must be confirmed as fixed
 // - cancel a run while it builds and while it tests, then the kill switch
 //
-//   node scripts/controls.mjs
+//   node scripts/controls.mjs             everything
+//   node scripts/controls.mjs --fastapi   only the twin of the FastAPI app (or --express: all but that)
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -115,17 +116,17 @@ async function stopping() {
   }
 }
 
-async function everythingFixed() {
+async function everythingFixed(stack) {
   const { api, stop } = await startServer();
   const app = mkdtempSync(join(tmpdir(), "proofcell-twin-"));
-  const use = (name) => cpSync(join(root, "fixtures", name), app, { recursive: true, force: true, filter: (f) => !f.includes("node_modules") });
+  const use = (name) => cpSync(join(root, "fixtures", name), app, { recursive: true, force: true, filter: (f) => !/node_modules|__pycache__/.test(f) });
   try {
-    use("vuln-express");
+    use(`vuln-${stack}`);
     const project = await api("POST", "/projects", { path: app, name: "twin" });
     const run = async (endpoint) => {
       const { id } = await api("POST", "/sessions", { project_id: project.id, endpoint_id: endpoint, suites: ["injection", "validation", "authentication", "authorization", "canary", "static"] });
       const done = await until(api, id, () => false);
-      check(done.status === "completed", `${endpoint} ${done.status}${done.error ? `: ${done.error.slice(0, 600)}` : ""}`);
+      check(done.status === "completed", `${stack} ${endpoint} ${done.status}${done.error ? `: ${done.error.slice(0, 600)}` : ""}`);
       return done;
     };
     const endpoints = ["GET /users/search", "GET /debug"];
@@ -133,23 +134,25 @@ async function everythingFixed() {
     for (const e of endpoints) before[e] = await run(e);
     const marked = (await api("GET", `/findings?session=${before["GET /debug"].id}`)).find((f) => f.rule_id === "canary.leak");
     check(marked?.evidence.highlights?.length > 0 && marked.evidence.response.body.includes(marked.evidence.highlights[0]), "the evidence marks the proof inside the response");
-    use("fixed-express");
+    use(`fixed-${stack}`);
     await api("POST", `/projects/${project.id}/sync`);
     for (const e of endpoints) {
       const diff = await api("GET", `/sessions/${(await run(e)).id}/diff?before=${before[e].id}`);
       const real = (list) => list.filter((f) => f.severity !== "info").map((f) => f.rule_id);
-      check(real(diff.fixed).length > 0 && !real(diff.unverified).length && !real(diff.remaining).length, `${e}: all fixed (${real(diff.fixed)}), unverified (${real(diff.unverified)}), remaining (${real(diff.remaining)})`);
+      check(real(diff.fixed).length > 0 && !real(diff.unverified).length && !real(diff.remaining).length, `${stack} ${e}: all fixed (${real(diff.fixed)}), unverified (${real(diff.unverified)}), remaining (${real(diff.remaining)})`);
     }
     const open = (await api("GET", "/findings")).filter((f) => f.severity !== "info");
-    check(open.length === 0, `no open finding is left (${open.map((f) => f.rule_id)})`);
+    check(open.length === 0, `${stack}: no open finding is left (${open.map((f) => f.rule_id)})`);
   } catch (e) {
-    check(false, `everything fixed: ${e.message}`);
+    check(false, `${stack}, everything fixed: ${e.message}`);
   } finally {
     await stop();
     rmSync(app, { recursive: true, force: true });
   }
 }
 
-await Promise.all([fixAndCompare(), everythingFixed(), stopping()]);
+const only = (stack) => process.argv.includes(`--${stack}`);
+if (!only("fastapi")) await Promise.all([fixAndCompare(), everythingFixed("express"), stopping()]);
+if (!only("express")) await everythingFixed("fastapi");
 console.log(problems.length ? `\nFAILED\n- ${problems.join("\n- ")}` : "\nOK");
 process.exit(problems.length ? 1 : 0);
