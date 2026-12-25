@@ -96,10 +96,19 @@ async fn run(fixture: &'static str, endpoint: &Endpoint) -> Run {
 
 /// The vulnerable twin reports exactly `expected`; the fixed one nothing.
 async fn twins(endpoint: Endpoint, expected: &[&str]) -> (Run, Run) {
-    let (vuln, fixed) = tokio::join!(
-        run("vuln-express", &endpoint),
-        run("fixed-express", &endpoint)
-    );
+    pair(["vuln-express", "fixed-express"], endpoint, expected).await
+}
+
+async fn fastapi_twins(endpoint: Endpoint, expected: &[&str]) -> (Run, Run) {
+    pair(["vuln-fastapi", "fixed-fastapi"], endpoint, expected).await
+}
+
+async fn pair(
+    [vuln, fixed]: [&'static str; 2],
+    endpoint: Endpoint,
+    expected: &[&str],
+) -> (Run, Run) {
+    let (vuln, fixed) = tokio::join!(run(vuln, &endpoint), run(fixed, &endpoint));
     assert_eq!(vuln.rules(), expected, "vuln: {}", vuln.describe());
     assert!(fixed.findings.is_empty(), "fixed: {}", fixed.describe());
     (vuln, fixed)
@@ -328,4 +337,191 @@ async fn a_fastapi_form_is_sent_as_a_form() {
     let sql = sql.unwrap();
     assert_eq!(sql.outcome, CheckOutcome::Passed, "{}", run.describe());
     assert_eq!(sql.covered, ["body", "title"], "{}", run.describe());
+}
+
+// The same flaws as in the Express pair, in the FastAPI one.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_sql_injection() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/users/search",
+            "app/routers/users.py",
+            &[],
+            &["query:q"],
+        ),
+        &["sqli.error-based", "validation.stack-trace"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_another_users_order() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/orders/:id",
+            "app/routers/orders.py",
+            &["require_auth"],
+            &["path:id"],
+        ),
+        &["authz.idor"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_admin_route_without_a_role_check() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/admin/stats",
+            "app/routers/admin.py",
+            &["require_auth"],
+            &[],
+        ),
+        &["authz.role-bypass"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_command_injection() {
+    fastapi_twins(
+        endpoint(
+            "POST",
+            "/tools/ping",
+            "app/routers/tools.py",
+            &[],
+            &["body:host"],
+        ),
+        &["cmdi.marker"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_path_traversal() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/tools/files",
+            "app/routers/tools.py",
+            &[],
+            &["query:name"],
+        ),
+        &["path.traversal"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_reflected_xss() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/users/greet",
+            "app/routers/users.py",
+            &[],
+            &["query:name"],
+        ),
+        &["xss.reflected"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_canary_leak_on_debug() {
+    fastapi_twins(
+        endpoint("GET", "/debug", "app/main.py", &[], &[]),
+        &["canary.leak"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_ssrf() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/tools/fetch",
+            "app/routers/tools.py",
+            &[],
+            &["query:url"],
+        ),
+        &["ssrf.callback"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_open_redirect() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/tools/go",
+            "app/routers/tools.py",
+            &[],
+            &["query:to"],
+        ),
+        &["redirect.open"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_header_injection() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/users/profile",
+            "app/routers/users.py",
+            &[],
+            &["query:name"],
+        ),
+        &["header.injection"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_nosql_injection() {
+    fastapi_twins(
+        endpoint(
+            "POST",
+            "/users/login",
+            "app/routers/users.py",
+            &[],
+            &["body:name", "body:pin"],
+        ),
+        &["nosqli.operator"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn fastapi_template_injection() {
+    fastapi_twins(
+        endpoint(
+            "GET",
+            "/tools/render",
+            "app/routers/tools.py",
+            &[],
+            &["query:name"],
+        ),
+        &["ssti.computed"],
+    )
+    .await;
 }
