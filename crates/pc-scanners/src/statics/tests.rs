@@ -960,6 +960,29 @@ app.post("/b", {second}.single("f"), (req, res) => res.end());
     assert_eq!(owner("keep"), None);
 }
 
+/// A check that only some routes run says nothing about the others in the same file.
+#[test]
+fn an_unverified_token_in_a_middleware_belongs_to_the_routes_that_run_it() {
+    let found = scan(&[(
+        "app.js",
+        r#"const express = require("express"); const jwt = require("jsonwebtoken");
+const app = express();
+function weak(req, res, next) { req.claims = jwt.decode(req.headers.authorization); next(); }
+function strong(req, res, next) { req.claims = jwt.verify(req.headers.authorization, KEY); next(); }
+app.get("/v1/a", weak, (req, res) => res.json(req.claims));
+app.get("/v1/b", weak, (req, res) => res.json(req.claims));
+app.get("/v2/a", strong, (req, res) => res.json(req.claims));
+"#,
+    )]);
+    let found = found
+        .iter()
+        .filter(|f| f.rule_id == "static.jwt-not-verified");
+    let found: Vec<_> = found.collect();
+    let owners: Vec<_> = found.iter().map(|f| f.endpoint_id.as_deref()).collect();
+    assert_eq!(owners, [Some("GET /v1/a"), Some("GET /v1/b")]);
+    assert_ne!(found[0].fingerprint, found[1].fingerprint);
+}
+
 #[test]
 fn a_secret_one_route_reads_belongs_to_that_route() {
     let owner = |declare: &str, after: &str| {

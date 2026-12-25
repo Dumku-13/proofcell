@@ -129,6 +129,8 @@ fn keeps_client_name(file: &SourceFile, call: Node<'_>) -> bool {
     callee == Some(done) && given == Some(&format!("{upload}.originalname"))
 }
 
+pub(crate) const JWT_NOT_VERIFIED: &str = "static.jwt-not-verified";
+
 pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
     let mut out = Vec::new();
     let mut origin_any = None;
@@ -341,7 +343,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                         }
                         if name == "decode" && !checked_elsewhere(file, node, &arguments) {
                             add(
-                                "static.jwt-not-verified",
+                                JWT_NOT_VERIFIED,
                                 "A JWT is read without checking its signature",
                                 "CWE-347",
                                 Severity::High,
@@ -356,7 +358,7 @@ pub(crate) fn scan(file: &SourceFile) -> Vec<Weakness> {
                         });
                         if none {
                             add(
-                                "static.jwt-not-verified",
+                                JWT_NOT_VERIFIED,
                                 "A JWT is accepted with no signature",
                                 "CWE-347",
                                 Severity::Critical,
@@ -431,7 +433,7 @@ fn manual_jwt(file: &SourceFile) -> Option<Weakness> {
         if split_token {
             let line = file.line(node);
             found = Some(Weakness {
-                rule: "static.jwt-not-verified",
+                rule: JWT_NOT_VERIFIED,
                 title: "A JWT is read without checking its signature",
                 cwe: "CWE-347",
                 severity: Severity::High,

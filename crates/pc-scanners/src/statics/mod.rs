@@ -566,6 +566,27 @@ impl Routes {
     }
 }
 
+/// The endpoints that name, as a middleware, the function around this line.
+fn middleware_users<'e>(file: &SourceFile, line: u32, endpoints: &'e [Endpoint]) -> Vec<&'e str> {
+    let mut names = Vec::new();
+    pc_js::walk(file.root(), &mut |node| {
+        let around = file.line(node) <= line && line as usize <= node.end_position().row + 1;
+        let named = matches!(node.kind(), "function_declaration" | "variable_declarator");
+        if around
+            && named
+            && let Some(name) = node.child_by_field_name("name")
+        {
+            names.push(file.text(name));
+        }
+    });
+    let runs = |middleware: &String| {
+        let last = middleware.rsplit('.').next().unwrap_or(middleware);
+        names.contains(&last)
+    };
+    let users = endpoints.iter().filter(|e| e.middlewares.iter().any(runs));
+    users.map(|e| e.id.as_str()).collect()
+}
+
 /// Reads a source file as text even when it is not valid UTF-8, instead of
 /// dropping it: a scan that silently skips a file must never read as having
 /// passed it.
@@ -713,32 +734,40 @@ fn scan_project(
         }
         let mut counts: HashMap<(&str, String), usize> = HashMap::new();
         for weak in config::scan(file) {
+            // A check in a middleware is run by the routes that name it, and no others.
+            let mut owners: Vec<Option<&str>> = Vec::new();
+            if weak.rule == config::JWT_NOT_VERIFIED && routes.at(&file.path, weak.line).is_none() {
+                let users = middleware_users(file, weak.line, endpoints);
+                owners.extend(users.into_iter().map(Some));
+            }
+            if owners.is_empty() {
+                owners.push(None);
+            }
             let text = weak.detail.clone();
             let nth = counts.entry((weak.rule, text.clone())).or_default();
             let index = nth.to_string();
             *nth += 1;
-            let mut found = finding(
-                project_id,
-                weak.rule,
-                &file.path,
-                weak.line,
-                &[&text, &index],
-            );
-            if weak.rule == config::UPLOAD_NAME {
-                found.endpoint_id = routes.only_user(file, weak.line).map(str::to_owned);
+            for owner in owners {
+                let mut parts = vec![text.as_str(), index.as_str()];
+                parts.extend(owner);
+                let mut found = finding(project_id, weak.rule, &file.path, weak.line, &parts);
+                found.endpoint_id = owner.map(str::to_owned);
+                if weak.rule == config::UPLOAD_NAME {
+                    found.endpoint_id = routes.only_user(file, weak.line).map(str::to_owned);
+                }
+                found.title = weak.title.into();
+                found.severity = weak.severity;
+                found.cwe = weak.cwe.into();
+                found.description = format!("{}.", weak.title);
+                found.recommendation = weak.fix.into();
+                found.evidence.trace = vec![TraceStep {
+                    file: file.path.clone(),
+                    line: weak.line,
+                    code: weak.detail.clone(),
+                    note: weak.title.into(),
+                }];
+                out.push(found);
             }
-            found.title = weak.title.into();
-            found.severity = weak.severity;
-            found.cwe = weak.cwe.into();
-            found.description = format!("{}.", weak.title);
-            found.recommendation = weak.fix.into();
-            found.evidence.trace = vec![TraceStep {
-                file: file.path.clone(),
-                line: weak.line,
-                code: weak.detail,
-                note: weak.title.into(),
-            }];
-            out.push(found);
         }
     }
     let mut non_code = Vec::new();

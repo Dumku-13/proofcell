@@ -9,10 +9,10 @@
     "POST /tools/ping": { "flaws": { "command injection": ["cmdi.marker", "static.command-injection"] }, "also": ["validation.stack-trace"] },
     "GET /tools/fetch": { "flaws": { "SSRF": ["ssrf.callback", "static.ssrf"] }, "also": ["validation.stack-trace"] },
     "GET /tools/go": { "flaws": { "open redirect": ["redirect.open", "static.open-redirect"] } },
-    "GET /tools/render": { "flaws": { "template injection": ["ssti.computed", "static.code-injection"] }, "also": ["static.dangerous-call"] },
+    "GET /tools/render": { "flaws": { "template injection": ["ssti.computed", "static.code-injection", "static.template-injection"] }, "also": ["static.dangerous-call"] },
     "GET /orders/:id": { "flaws": { "another user's order": ["authz.idor"] } },
     "GET /admin/stats": { "flaws": { "no role check": ["authz.role-bypass"] } },
-    "GET /debug": { "flaws": { "environment leak": ["canary.leak"] } }
+    "GET /debug": { "flaws": { "environment leak": ["canary.leak", "static.env-exposed"] } }
   },
   "fixed-express": {
     "GET /users/search": {},
