@@ -1,15 +1,16 @@
 //! The production engine: the analyzer, sandbox and scanner crates.
 
 use crate::engine::{DynamicRun, Engine, SandboxRequest, ToolRun};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use pc_analyzer::Workspace;
 use pc_core::{
     BuildPlan, DependencyGraph, Endpoint, EventSink, Finding, Guard, HttpResponse, ProjectConfig,
     Target,
 };
-use pc_sandbox::{Sandbox, SandboxSpec};
+use pc_sandbox::{Sandbox, SandboxSpec, ToolSpec};
 use pc_scanners::DynamicContext;
+use pc_scanners::semgrep::{self, IMAGE};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -89,22 +90,53 @@ impl Engine for RealEngine {
         pc_scanners::reproduces(finding, response)
     }
 
-    // Until `pc_sandbox::run_tool` and `pc_scanners::semgrep` are merged.
     async fn semgrep_ready(&self) -> Result<bool> {
-        Ok(false)
+        pc_sandbox::has_image(IMAGE).await
     }
 
-    async fn install_semgrep(&self, _: Guard) -> Result<()> {
-        anyhow::bail!("this version cannot install it yet")
+    async fn install_semgrep(&self, guard: Guard) -> Result<()> {
+        pc_sandbox::pull_image(IMAGE, guard).await
     }
 
     async fn semgrep(
         &self,
-        _: ToolRun,
-        _: Guard,
-        _: Arc<dyn EventSink>,
+        run: ToolRun,
+        guard: Guard,
+        sink: Arc<dyn EventSink>,
     ) -> Result<pc_scanners::StaticScan> {
-        anyhow::bail!("this version cannot run it yet")
+        let (root, stack) = (run.root, run.stack);
+        let job = tokio::task::spawn_blocking(move || semgrep::job(&root, stack)).await??;
+        let spec = ToolSpec {
+            id: run.id,
+            instance: self.instance.clone(),
+            image: IMAGE.into(),
+            command: job.command.clone(),
+            files: job.files.clone(),
+            env: job.env.clone(),
+            memory_bytes: job.memory_bytes,
+            timeout: job.timeout,
+        };
+        let output = pc_sandbox::run_tool(spec, guard, sink).await?;
+        ensure!(
+            !output.timed_out,
+            "it did not finish within {} seconds",
+            job.timeout.as_secs()
+        );
+        ensure!(!output.truncated, "its report was too long to read");
+        semgrep::read(
+            &job,
+            &output.stdout,
+            output.exit_code,
+            run.project_id,
+            &run.endpoints,
+        )
+        .with_context(|| match output.stderr.trim() {
+            "" => "its report".to_owned(),
+            said => {
+                let from = said.char_indices().rev().nth(499).map_or(0, |(at, _)| at);
+                format!("it said: {}", &said[from..])
+            }
+        })
     }
 
     async fn docker_version(&self) -> Option<String> {
