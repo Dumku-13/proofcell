@@ -2,7 +2,7 @@
  * What differs on screen between the two kinds of project. Paths, checks and results are the same for
  * both; these are the words that are not.
  */
-import type { CheckResult, Stack, Suite } from "../api/types";
+import type { CheckResult, Finding, Stack, Suite } from "../api/types";
 
 export const STACK: Record<
   Stack,
@@ -37,11 +37,12 @@ export const STACK: Record<
 export const words = (stack: Stack | undefined) => STACK[stack ?? "express"];
 
 /**
- * Source analysis was asked for and no check of it could end either way: the source is not tested,
- * whatever the other suites found.
+ * Source analysis was asked for, no check of it could end either way and it found nothing: the source
+ * is not tested, whatever the other suites found. A check also ends inconclusive when the files were
+ * read and only its findings are uncertain, which a finding from the source shows.
  */
-export function sourceUntested(suites: Suite[], checks: CheckResult[]): boolean {
-  if (!suites.includes("static")) return false;
+export function sourceUntested(suites: Suite[], checks: CheckResult[], findings: Pick<Finding, "source">[] = []): boolean {
+  if (!suites.includes("static") || findings.some((f) => f.source === "static")) return false;
   return !checks.some((c) => c.suite === "static" && (c.outcome === "passed" || c.outcome === "failed"));
 }
 

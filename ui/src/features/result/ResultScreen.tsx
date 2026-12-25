@@ -69,7 +69,7 @@ function Result({ result }: { result: SessionResult }) {
   const standIns = splitStandIns(result.sandbox?.mocked);
   const doubt = done ? verdict(checks, result.request_count) : null;
   // Said only of a run that ended well: one that stopped early says so already.
-  const unread = done && ranToTheEnd && sourceUntested(session.suites, checks);
+  const unread = done && ranToTheEnd && sourceUntested(session.suites, checks, findings);
   const copiedAt = project.data?.copied_at;
   const older = !!copiedAt && Date.parse(session.created_at) < Date.parse(copiedAt);
 

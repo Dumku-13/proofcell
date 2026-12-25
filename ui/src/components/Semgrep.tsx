@@ -28,25 +28,34 @@ export function SemgrepSetup({ stack, className }: { stack: Stack; className?: s
   return (
     <section
       aria-label="Semgrep"
-      className={cx("rounded-md border py-2.5 pr-3 text-sm", only ? "untested border-dashed border-medium" : "border-line bg-surface pl-3", className)}
+      // Where it is only an addition it takes the width, so that the findings stay in view.
+      className={cx(
+        "rounded-md border py-2.5 pr-3 text-sm",
+        only ? "untested border-dashed border-medium" : "flex flex-wrap items-start gap-x-10 gap-y-1 border-line bg-surface pl-3",
+        className,
+      )}
     >
-      <p className={cx("font-semibold", only && "text-medium")}>
-        <span role="status">{titleOf(status.state)}</span>
-      </p>
-      <p className="max-w-[68ch] text-ink-2">
-        {only
-          ? "Nothing else reads FastAPI source, so the source of this project is not tested."
-          : "Proofcell's own checks read the source. Semgrep adds a second reading with more of Proofcell's rules."}
-      </p>
-      <SemgrepInstall status={status}>
-        {(downloading) => (
-          <>
-            {downloading ? "Downloading" : "Installing downloads"} {status.download_mb} MB from Docker Hub, once: the image{" "}
-            <span className="font-mono text-xs">{status.image.split("@")[0]}</span>. Nothing of your project is sent. It then runs
-            on this machine with no network.
-          </>
-        )}
-      </SemgrepInstall>
+      <div className="max-w-[68ch] min-w-0">
+        <p className={cx("font-semibold", only && "text-medium")}>
+          <span role="status">{titleOf(status.state)}</span>
+        </p>
+        <p className="text-ink-2">
+          {only
+            ? "Nothing else reads FastAPI source, so the source of this project is not tested."
+            : "Proofcell's own checks read the source. Semgrep adds a second reading with more of Proofcell's rules."}
+        </p>
+      </div>
+      <div className="max-w-[68ch] min-w-0">
+        <SemgrepInstall status={status}>
+          {(downloading) => (
+            <>
+              {downloading ? "Downloading" : "Installing downloads"} {status.download_mb} MB from Docker Hub, once: the image{" "}
+              <span className="font-mono text-xs">{status.image.split("@")[0]}</span>. Nothing of your project is sent. It then runs
+              on this machine with no network.
+            </>
+          )}
+        </SemgrepInstall>
+      </div>
     </section>
   );
 }

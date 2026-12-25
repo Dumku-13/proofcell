@@ -24,6 +24,13 @@ describe("sourceUntested", () => {
     expect(sourceUntested(["static"], [check("static", "failed"), check("static", "inconclusive", "static.coverage")])).toBe(false);
   });
 
+  it("is false when source was read and only the findings are uncertain", () => {
+    // The server ends such a check inconclusive: the file may not be used by this endpoint.
+    expect(sourceUntested(["static"], [check("static", "inconclusive")], [{ source: "static" }])).toBe(false);
+    // What a request found says nothing about whether any file was read.
+    expect(sourceUntested(["static"], [check("static", "inconclusive")], [{ source: "dynamic" }])).toBe(true);
+  });
+
   it("says nothing of a run that did not ask for it", () => {
     expect(sourceUntested(["injection"], [check("injection", "passed", "sqli")])).toBe(false);
   });
