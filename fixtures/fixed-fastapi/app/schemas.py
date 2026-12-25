@@ -7,11 +7,5 @@ class User(BaseModel):
     role: str
 
 
-class Login(BaseModel):
-    # Plain strings only: an operator object is refused with 422.
-    name: str = ""
-    pin: str = ""
-
-
 class Ping(BaseModel):
     host: str = Field("127.0.0.1", pattern=r"^[a-zA-Z0-9.-]{1,100}$")

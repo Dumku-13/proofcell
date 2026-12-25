@@ -6,9 +6,12 @@
 //! check that was never really exercised is `inconclusive`, not `passed`.
 
 mod dynamic;
+mod merge;
 mod replay;
+pub mod semgrep;
 mod statics;
 
 pub use dynamic::{DynamicContext, run_dynamic};
+pub use merge::merge;
 pub use replay::reproduces;
 pub use statics::{StaticScan, run_static, run_static_for};

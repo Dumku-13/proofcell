@@ -6,6 +6,8 @@ mod secrets;
 mod taint;
 mod value;
 
+pub(crate) use secrets::redact;
+
 use anyhow::Context as _;
 use pc_core::{Confidence, Endpoint, Evidence, Finding, FindingSource, Severity, TraceStep};
 use pc_js::SourceFile;
@@ -179,7 +181,7 @@ fn flow_finding(project_id: Uuid, hit: &Hit, nth: usize, from: Option<&str>) -> 
 /// Unicode: `pc_js::relative` (which `read_other`'s own output otherwise
 /// uses) returns `None` for that case, which must never mean the file is
 /// silently left out of `skipped` too.
-fn relative_lossy(root: &Path, path: &Path) -> String {
+pub(crate) fn relative_lossy(root: &Path, path: &Path) -> String {
     pc_js::relative(root, path).unwrap_or_else(|| {
         path.strip_prefix(root)
             .unwrap_or(path)
@@ -193,7 +195,7 @@ fn relative_lossy(root: &Path, path: &Path) -> String {
 /// (lossily) would turn every secret and every brace in it to replacement
 /// characters, which must read as "not checked", never as "checked and
 /// clean".
-fn looks_like_utf16(bytes: &[u8]) -> bool {
+pub(crate) fn looks_like_utf16(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return true;
     }
@@ -208,7 +210,7 @@ fn looks_like_utf16(bytes: &[u8]) -> bool {
 /// is not caught by it. Kept apart from `pc_analyzer`'s own, similarly
 /// named but not identical check, which this crate does not reuse because
 /// it is private.
-fn is_test_file(path: &str) -> bool {
+pub(crate) fn is_test_file(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let mut segments = lower.split('/').rev();
     let name = segments.next().unwrap_or_default();
@@ -350,7 +352,7 @@ fn read_other(root: &Path, skipped: &mut Vec<(String, String)>) -> Vec<(String, 
     out
 }
 
-fn secret_findings(project_id: Uuid, file: &str, text: &str, out: &mut Vec<Finding>) {
+pub(crate) fn secret_findings(project_id: Uuid, file: &str, text: &str, out: &mut Vec<Finding>) {
     for secret in secrets::scan(text) {
         let mut found = finding(project_id, secret.rule, file, secret.line, &[&secret.name]);
         found.title = if secret.name == secret.what {
@@ -463,13 +465,13 @@ fn find_registrations(file: &SourceFile) -> Vec<Registration> {
 /// walk could not resolve to a span, or two registrations whose spans
 /// both cover the line (two verbs sharing one line, the same handler
 /// registered under two routes) all give `None`.
-struct Routes {
+pub(crate) struct Routes {
     /// File, endpoint id, first and last line.
     spans: Vec<(String, String, (u32, u32))>,
 }
 
 impl Routes {
-    fn new(files: &[SourceFile], endpoints: &[Endpoint]) -> Self {
+    pub(crate) fn new(files: &[SourceFile], endpoints: &[Endpoint]) -> Self {
         // Every registration call this syntax walk found, per file, keyed by
         // (method, line) the same way `pc_analyzer` itself identifies one --
         // `None` once a second call lands on the same key, since there is then
@@ -526,7 +528,7 @@ impl Routes {
 
     /// The only endpoint that uses the top-level variable declared around `line`, if nothing
     /// else does: `const upload = multer(..)` belongs to the route it is put in front of.
-    fn only_user(&self, file: &SourceFile, line: u32) -> Option<&str> {
+    pub(crate) fn only_user(&self, file: &SourceFile, line: u32) -> Option<&str> {
         let mut name = None;
         pc_js::walk(file.root(), &mut |node| {
             let around = file.line(node) <= line && line as usize <= node.end_position().row + 1;
@@ -554,7 +556,7 @@ impl Routes {
         used.iter().all(|id| *id == Some(first)).then_some(first)
     }
 
-    fn at(&self, file: &str, line: u32) -> Option<&str> {
+    pub(crate) fn at(&self, file: &str, line: u32) -> Option<&str> {
         let mut matches = self
             .spans
             .iter()
