@@ -18,6 +18,14 @@ const SEED_DIR: &str = "/docker-entrypoint-initdb.d";
 /// Holds the official entrypoint back until the seed file is in place. The name is
 /// hidden, so the entrypoint does not take it for a seed.
 const SEED_READY: &str = "/docker-entrypoint-initdb.d/.ready";
+/// Stops the database after `$0` seconds. No `timeout` can: the official entrypoints switch
+/// to the database's own user, which nothing without the right to kill may then signal, and
+/// BusyBox's cannot stop a container it is the first process of. So the first process ends
+/// itself, on which the kernel kills everything else in the container.
+const LIMITED: &str = r#"trap 'exit 124' USR1
+( sleep "$0"; kill -USR1 1 ) &
+"$@" &
+wait $!"#;
 const WAIT_FOR_SEED: &str =
     "until [ -e /docker-entrypoint-initdb.d/.ready ]; do sleep 0.1; done; exec \"$@\"";
 
@@ -189,7 +197,7 @@ pub(crate) async fn create(
         _ => None,
     };
     let lifetime = lifetime.as_secs().to_string();
-    let mut entrypoint = vec!["timeout", "-s", "KILL", &lifetime];
+    let mut entrypoint = vec!["sh", "-c", LIMITED, &lifetime];
     if seed.is_some() {
         entrypoint.extend(["sh", "-c", WAIT_FOR_SEED, "sh"]);
     }
