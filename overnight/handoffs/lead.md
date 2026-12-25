@@ -31,7 +31,7 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 | analyzer | (session id), `claude/analyzer-fastapi-0f6871` | `fb83a51` reads FastAPI and has `pypi`; reviewed, 12 findings, not merged. It has the list (also `review-analyzer-c1d9353.md` in the shared notes folder); merge after 1 to 7, 9 and 10 |
 | sandbox | a Sonnet subagent of lead 8 in `.claude/worktrees/sandbox-fastapi-28ca01`; the session (session id) is full and idle | tasks 2 (FastAPI runs) and 3. If the subagent is gone: `git log` and `git status` there, then a new one with `overnight/handoffs/sandbox.md` of that branch |
 | scanners-r3 | (session id), `claude/scanners-semgrep-b74bf5` | Semgrep: rules, `job`, `read`, `merge` written, not committed; must be tried with the real image through `run_tool` |
-| ui-r3 | (session id), `claude/ui-round-3-d3fd3a` | task 1 committed (`6a5364b`, `6ae6177`), not reviewed or merged; pauses until the usage window is new (01:50 IST); then its tasks 2 to 4. It uses the root's `target/debug/pc-server.exe` |
+| ui-r3 | (session id) (context full, idle), `claude/ui-round-3-d3fd3a` at `8b9d2b3` | task 1 committed (`6a5364b`, `18ca855`), to be reviewed and merged. Its report: `pnpm check` and 23 browser tests passed on `18ca855`; flow, dependencies, sample, map and plate specs only on `6a5364b`. Tasks 2 to 4 need a successor after 01:50 IST, brief: `overnight/handoffs/ui.md` |
 
 ## D. Verification
 - `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
@@ -39,6 +39,7 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 - Not run this round: the whole workspace after the merges, the whole Docker suites, `controls.mjs`, accuracy, anything FastAPI in Docker, UI, Semgrep's real image inside `run_tool`.
 
 ## E. Outstanding
+- `vuln-fastapi` cannot be imported by the server of `build/proofcell`: `entry` `app.main:app` is only understood by the analyzer's branch (`config.rs`, `check_entry`). Check the import after that merge; a rebuild alone does not help.
 - Usage: 81% of the 5-hour window at 21:45, new window at 01:50 IST. When it stops sessions, go on from `git status`.
 - Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
 
