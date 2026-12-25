@@ -1,6 +1,6 @@
 # Handoff: lead
 
-Kept by lead 8 (Claude Desktop), last changed 2026-12-26 03:28. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
+Kept by lead 8 (Claude Desktop), last changed 2026-12-26 05:10. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
 
 ## A. Project and role
 You lead Proofcell, in the project root on `build/proofcell`: architecture, contracts, server, merging, regression, documents, final report. Rules of this round for everyone:
@@ -29,8 +29,8 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 ## C. Current work
 | Role | Worktree and branch | State |
 |---|---|---|
-| scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | Sonnet subagent at work since 03:12: form bodies, live checks on FastAPI, accuracy.json, known gaps |
-| lead | works in `.claude/worktrees/ui-round-3-d3fd3a`, branch `claude/ui-round-3-d3fd3a`, with `CARGO_TARGET_DIR` of the root; merges with `git -C` | e2e of both stacks running on `945eedf` (`.proofcell/e2e-both.log` there) |
+| scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | done, reviewed and merged (`46824b7`), nobody at work |
+| lead | works in `.claude/worktrees/ui-round-3-d3fd3a`, branch `claude/ui-round-3-d3fd3a`, with `CARGO_TARGET_DIR` of the root; merges with `git -C` | every backend suite runs on `46824b7` in the background (`.proofcell/regression.sh` there; logs and `summary` in `.proofcell/reg/`) |
 | analyzer, sandbox, ui | their worktrees | done and merged, nobody at work. UI tasks 2 and 4 open (`overnight/handoffs/ui.md`) |
 
 Shared notes: a folder of the desktop app.
@@ -48,13 +48,13 @@ Shared notes: a folder of the desktop app.
 - Decided: copies from before the `pip.conf` change need no marker, because no FastAPI project could be imported then.
 - Open, small: old-style `-nspkg.pth` packages, FastAPI with MySQL, Mongo or Redis not tried; refused npm packages are only in the log; no overall time budget for the analysis; the limit of 200 inputs cuts silently;
   sandbox: lines without a package name (a bare Git address) are only in the log.
-- Usage: 67% at 03:27 (all sessions); reset 06:50, a one-shot wakes lead 8 at 06:54. One window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
+- Usage: 89% at 04:09; reset 06:50, a one-shot wakes lead 8 at 06:54. One window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
 - Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
 
 
 ## F. Next actions
 1. (done) e2e of both stacks on `945eedf`: 48 of 48 runs as expected, exit 0 (check `.proofcell/e2e-both.log`).
-2. Scanners: review and merge what the subagent commits.
+2. (done) Scanners merged. Read `.proofcell/reg/summary` of the regression on `46824b7`; mend what failed and repeat that suite.
 3. UI tasks 2 and 4, also on the real server with the FastAPI sample (first run was only seen on the mock server).
 4. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
 5. (`README.md` and `DECISIONS.md` done 03:30, update if behaviour changes) `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.

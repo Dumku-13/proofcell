@@ -37,9 +37,9 @@ then every suite on one commit. Contracts first: `API.md`, sections "Rust interf
    SQL, command, path, SSRF, redirect, template, `eval`, unsafe deserialization, secrets in code, weak JWT, debug and CORS settings. Fixed fixture stays quiet. Offline (`--metrics off`, no registry).
    A file Semgrep could not parse or that timed out is in `skipped`.
 2. [x] **Sample apps `vuln-fastapi` and `fixed-fastapi`**: same routes and flaws as the Express pair where Python has them, with `proofcell.json`, pinned `requirements.txt` whose packages have wheels.
-3. [ ] **Live checks on FastAPI**, once analyzer and sandbox are merged: 422 is a refusal, Python tracebacks and database errors as evidence, Jinja2 templates, `subprocess`, `pickle`/`yaml` only if a live proof is harmless.
+3. [x] **Live checks on FastAPI**, once analyzer and sandbox are merged: 422 is a refusal, Python tracebacks and database errors as evidence, Jinja2 templates, `subprocess`, `pickle`/`yaml` only if a live proof is harmless.
    Both apps in `accuracy.json`; Docker tests like those of the Express pair.
-4. [ ] Known gaps: `jwt.decode` without `verify` (`try-jwt`), and a 500 the sandbox itself causes must not give findings on inputs.
+4. [x] Known gaps: `jwt.decode` without `verify` (`try-jwt`), and a 500 the sandbox itself causes must not give findings on inputs.
 
 ## UI
 
