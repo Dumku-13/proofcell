@@ -411,3 +411,11 @@ fn a_line_that_only_pip_can_read_makes_the_source_unknown() {
         assert_eq!(source.is_some(), unknown, "{line:?}");
     }
 }
+
+#[test]
+fn a_long_line_of_encodings_is_read_in_little_time() {
+    let text = format!("# {}", "coding:utf-8 ".repeat(400_000));
+    let started = std::time::Instant::now();
+    assert!(decoded(text.as_bytes()).1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
