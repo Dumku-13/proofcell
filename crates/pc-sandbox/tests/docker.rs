@@ -27,6 +27,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 
+#[path = "docker/fastapi.rs"]
+mod fastapi;
 #[path = "docker/tool.rs"]
 mod tool;
 
@@ -399,7 +401,7 @@ fn free_port() -> u16 {
 
 /// The app must not reach the Docker host through its own network either: neither a
 /// service of the host's nor a port another container publishes.
-async fn assert_no_way_to_the_host_through_the_network(app: &str) {
+async fn assert_no_way_to_the_host_through_the_network(app: &str, probe: &[&str]) {
     let (service, published) = (free_port(), free_port());
     let listen = |port: u16| {
         format!("require('net').createServer((s) => s.end('hi')).listen({port}, '0.0.0.0')")
@@ -455,7 +457,7 @@ async fn assert_no_way_to_the_host_through_the_network(app: &str) {
     let (address, gateway) = gateway_address(&network).await;
     assert_eq!(gateway, None, "the sandbox network has a host address");
     let targets = targets(&address);
-    let mut command = vec!["node", "-e", PROBE];
+    let mut command = probe.to_vec();
     command.extend(targets.iter().map(String::as_str));
     let inside: Value = serde_json::from_str(exec(app, &command).await.trim()).unwrap();
     println!("from the app: {inside}");
@@ -471,6 +473,42 @@ async fn the_app_is_isolated_and_hardened() {
     assert!(docker_version().await.is_some());
     let before = others().await;
     let run = start(&fixture("vuln-express"), "GET /debug").await;
+    let expected = Expected {
+        probe: &["node", "-e", PROBE],
+        user: "node",
+        listening: "vuln-express listening",
+        variables: &[
+            "APP_SECRET",
+            "HOME",
+            "HOSTNAME",
+            "INTERNAL_API_SECRET",
+            "NODE_VERSION",
+            "PATH",
+            "PORT",
+            "PWD",
+            "SHLVL",
+            "YARN_VERSION",
+            "OLDPWD",
+            "_",
+        ],
+    };
+    assert_isolated_and_hardened(&run, before, &expected).await;
+}
+
+/// What differs between the two stacks.
+struct Expected<'a> {
+    /// Runs the probe in the app's container.
+    probe: &'a [&'a str],
+    user: &'a str,
+    listening: &'a str,
+    variables: &'a [&'a str],
+}
+
+async fn assert_isolated_and_hardened(
+    run: &Run,
+    before: BTreeMap<String, String>,
+    expected: &Expected<'_>,
+) {
     let app = format!("proofcell-{}-app", run.id);
 
     // Something on the host that must stay out of reach.
@@ -494,7 +532,7 @@ async fn the_app_is_isolated_and_hardened() {
         "control reaches the host"
     );
 
-    let mut command = vec!["node", "-e", PROBE];
+    let mut command = expected.probe.to_vec();
     command.extend(targets.iter().map(String::as_str));
     let inside: Value = serde_json::from_str(exec(&app, &command).await.trim()).unwrap();
     println!("inside the sandbox: {inside}");
@@ -503,7 +541,7 @@ async fn the_app_is_isolated_and_hardened() {
     }
     assert!(inside["dns"].as_str().unwrap().starts_with("failed"));
     assert_eq!(inside["defaultRoutes"], 0);
-    assert_no_way_to_the_host_through_the_network(&app).await;
+    assert_no_way_to_the_host_through_the_network(&app, expected.probe).await;
 
     let report = exec(
         &app,
@@ -562,21 +600,7 @@ async fn the_app_is_isolated_and_hardened() {
         .unwrap();
     for name in names.split(',').filter(|n| !n.is_empty()) {
         assert!(
-            [
-                "APP_SECRET",
-                "HOME",
-                "HOSTNAME",
-                "INTERNAL_API_SECRET",
-                "NODE_VERSION",
-                "PATH",
-                "PORT",
-                "PWD",
-                "SHLVL",
-                "YARN_VERSION",
-                "OLDPWD",
-                "_",
-            ]
-            .contains(&name),
+            expected.variables.contains(&name),
             "unexpected variable {name}"
         );
     }
@@ -598,7 +622,7 @@ async fn the_app_is_isolated_and_hardened() {
     assert!(!debug.body.contains("PC_CANARY"));
     let logs = run.sandbox.drain_logs().await;
     assert!(
-        logs.iter().any(|l| l.contains("vuln-express listening")),
+        logs.iter().any(|l| l.contains(expected.listening)),
         "{logs:?}"
     );
 
@@ -620,7 +644,7 @@ async fn the_app_is_isolated_and_hardened() {
     println!("{info}");
     assert_eq!(info["state"], "ready");
     assert_eq!(info["internet_access"], false);
-    assert_eq!(info["user"], "node");
+    assert_eq!(info["user"], expected.user);
     assert_eq!(info["memory_limit_bytes"], 536_870_912_u64);
     assert_eq!(info["pids_limit"], 128);
     assert_eq!(info["read_only_root"], true);
@@ -1814,7 +1838,13 @@ async fn an_app_that_was_never_built_starts_with_placeholders() {
     let server = "const fs = require('node:fs'); const { join } = require('node:path');
         fs.accessSync(join(__dirname, 'dist', 'index.html'));
         const app = require('express')();
-        app.get('/size', (req, res) => res.send(String(fs.statSync('dist/index.html').size))); app.listen(3000);";
+        app.get('/size', (req, res) => res.send(String(fs.statSync('dist/index.html').size)));
+        app.get('/config', (req, res) => res.json(JSON.parse(fs.readFileSync('dist/config.json', 'utf8'))));
+        app.get('/report', (req, res) => {
+          try { res.send(fs.readFileSync('dist/report.html', 'utf8')); }
+          catch (error) { console.log(error.message); res.status(500).end(); }
+        });
+        app.listen(3000);";
     let dir = project(&[
         ("package.json", r#"{"dependencies":{"express":"^5"}}"#),
         ("server.js", server),
@@ -1832,19 +1862,35 @@ async fn an_app_that_was_never_built_starts_with_placeholders() {
         assert!(message.contains(expected), "{message}");
     }
 
-    let settings = r#"{"placeholders":["dist/index.html"]}"#;
+    let settings = r#"{"placeholders":["dist/index.html","dist/config.json"]}"#;
     std::fs::write(dir.path().join("proofcell.json"), settings).unwrap();
     let run = start(dir.path(), "GET /size").await;
     assert_eq!(get(&run.sandbox, "/size").await.body, "0");
+    // A stand-in that is read as JSON has to be JSON.
+    assert_eq!(get(&run.sandbox, "/config").await.body, "{}");
+    // A file that is missed while the app runs is named in the log.
+    assert_eq!(get(&run.sandbox, "/report").await.status, 500);
+    run.sandbox.drain_logs().await;
+    assert!(
+        run.sink.events().iter().any(|(kind, data)| {
+            *kind == EventKind::Log
+                && data["line"].as_str().is_some_and(|line| {
+                    line.starts_with("the app looked for dist/report.html, which is not")
+                })
+        }),
+        "no line about the missing file"
+    );
     let events = run.sink.events();
     let (_, ready) = events
         .iter()
         .rfind(|(kind, _)| *kind == EventKind::Sandbox)
         .unwrap();
     let mocked = ready["mocked"].to_string();
-    assert!(
-        mocked.contains("dist/index.html: an empty file"),
-        "{mocked}"
-    );
+    for said in [
+        "dist/index.html: an empty file",
+        "dist/config.json: an empty JSON object",
+    ] {
+        assert!(mocked.contains(said), "{mocked}");
+    }
     assert!(!dir.path().join("dist").exists(), "the project was changed");
 }

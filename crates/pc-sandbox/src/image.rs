@@ -6,8 +6,10 @@
 //! the same packages, also after the project is deleted or synced, or for another project.
 
 use crate::docker::{
-    DEPS_LABEL, INSTANCE_LABEL, LABEL, LAYER_LABEL, NODE_IMAGE, PROJECT_LABEL, SWEEP_LABEL,
+    DEPS_LABEL, INSTANCE_LABEL, LABEL, LAYER_LABEL, NODE_IMAGE, PROJECT_LABEL, PYTHON_IMAGE,
+    SWEEP_LABEL,
 };
+use crate::python;
 use anyhow::{Context, Result, bail, ensure};
 use bollard::Docker;
 use bollard::errors::Error as DockerError;
@@ -18,10 +20,10 @@ use bollard::query_parameters::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use pc_analyzer::npm;
-use pc_core::{BuildPlan, EventSink, Guard, GuardError};
+use pc_core::{BuildPlan, EventSink, Guard, GuardError, Stack};
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError};
 use std::time::Duration;
@@ -109,6 +111,10 @@ pub(crate) struct Context_ {
     pub scripted: Vec<String>,
     /// Files created empty.
     pub placeholders: Vec<String>,
+    /// Python packages that may be left out if pypi.org has no wheel of them.
+    pub optional: Vec<String>,
+    /// Python packages that are not installed, each with why.
+    pub missing: Vec<(String, &'static str)>,
 }
 
 /// Refuses anything but a relative path that stays where it is put.
@@ -135,7 +141,7 @@ fn checked(path: &str) -> Result<PathBuf> {
     Ok(path_buf)
 }
 
-fn read_inside(root: &Path, canonical_root: &Path, path: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_inside(root: &Path, canonical_root: &Path, path: &str) -> Result<Vec<u8>> {
     let relative = checked(path)?;
     let full = root
         .join(relative)
@@ -318,6 +324,9 @@ pub(crate) fn missing_files(output: &str) -> Vec<String> {
                 r"ENOENT: no such file or directory, (?:open|access|l?stat|copyfile|realpath) '(?:/app/|\./)?([^/'][^']*)'",
             ),
             rx(
+                r"FileNotFoundError: \[Errno 2\] No such file or directory: '(?:/app/|\./)?([^/'][^']*)'",
+            ),
+            rx(
                 r"(?i)\bfile:? ['\x22`]?([\w@./-]+\.\w+)['\x22`]? (?:is missing|is not present|was not found|not found|does not exist)",
             ),
         ]
@@ -393,12 +402,10 @@ fn install_steps(typescript: bool, has_dependencies: bool, stand_ins: &[&str]) -
     lines
 }
 
-/// The project's own part, on top of `base`.
-fn app_steps(base: Vec<String>, owner: ImageOwner<'_>) -> String {
+/// The project's own part, on top of `base`, run as `user`.
+pub(crate) fn app_steps(base: Vec<String>, user: &str, owner: ImageOwner<'_>) -> String {
     let mut lines = base;
-    lines.push("COPY app/ ./".to_owned());
-    lines.push("COPY pc/ /pc/".to_owned());
-    lines.push("USER node".to_owned());
+    lines.push(format!("USER {user}"));
     // Last, so that the layers before it are shared and only this one is the project's.
     lines.push(format!(
         "LABEL {LAYER_LABEL}=app {INSTANCE_LABEL}={} {PROJECT_LABEL}={}",
@@ -407,7 +414,7 @@ fn app_steps(base: Vec<String>, owner: ImageOwner<'_>) -> String {
     lines.join("\n") + "\n"
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .take(10)
@@ -416,7 +423,7 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 /// A build context. Fixed metadata, so equal content gives an equal archive.
-fn archive(entries: &BTreeMap<String, Vec<u8>>, dockerfile: &str) -> Result<Vec<u8>> {
+pub(crate) fn archive(entries: &BTreeMap<String, Vec<u8>>, dockerfile: &str) -> Result<Vec<u8>> {
     let mut tar = tar::Builder::new(Vec::new());
     let dockerfile = ("Dockerfile", dockerfile.as_bytes());
     let files = entries.iter().map(|(p, d)| (p.as_str(), d.as_slice()));
@@ -442,8 +449,11 @@ fn from_node(base_id: &str) -> [String; 2] {
 }
 
 /// The image of the installed packages, from the files it needs.
-fn deps_image(files: &BTreeMap<String, Vec<u8>>, steps: &[String], base_id: &str) -> Result<Image> {
-    let head = from_node(base_id);
+pub(crate) fn deps_image(
+    files: &BTreeMap<String, Vec<u8>>,
+    head: &[String; 2],
+    steps: &[String],
+) -> Result<Image> {
     let body = head.iter().chain(steps).cloned().collect::<Vec<_>>();
     let key = hash(&archive(files, &body.join("\n"))?);
     let mut lines = body;
@@ -479,8 +489,10 @@ pub(crate) fn context(
     preload: &str,
     owner: ImageOwner<'_>,
     base_id: &str,
+    without: &BTreeSet<String>,
     sink: &dyn EventSink,
 ) -> Result<Context_> {
+    let fastapi = plan.stack == Stack::Fastapi;
     let canonical_root = root
         .canonicalize()
         .with_context(|| format!("no project folder at {}", root.display()))?;
@@ -488,9 +500,10 @@ pub(crate) fn context(
 
     for path in &plan.files {
         // Our own manifest replaces the root one; installs never come from the project.
-        if path == "package.json"
-            || npm::LOCKFILES.contains(&path.as_str())
-            || path.split('/').any(|p| p == "node_modules")
+        if !fastapi
+            && (path == "package.json"
+                || npm::LOCKFILES.contains(&path.as_str())
+                || path.split('/').any(|p| p == "node_modules"))
         {
             continue;
         }
@@ -499,7 +512,11 @@ pub(crate) fn context(
     }
     for path in &plan.stub_modules {
         checked(path)?;
-        entries.insert(format!("app/{path}"), stub_for(root, path)?.into_bytes());
+        let stub = match fastapi {
+            true => python::STUB.to_owned(),
+            false => stub_for(root, path)?,
+        };
+        entries.insert(format!("app/{path}"), stub.into_bytes());
     }
     let mut placeholders = Vec::new();
     for path in &plan.placeholders {
@@ -523,6 +540,19 @@ pub(crate) fn context(
         "the entry file {} is not among the planned files",
         entry.display()
     );
+    if fastapi {
+        return python::context(
+            root,
+            &canonical_root,
+            plan,
+            entries,
+            placeholders,
+            owner,
+            base_id,
+            without,
+            sink,
+        );
+    }
 
     let original: serde_json::Value =
         match npm::read(&root.join("package.json"), "package.json").map_err(anyhow::Error::msg)? {
@@ -701,15 +731,17 @@ pub(crate) fn context(
     }
 
     let (deps, base) = if installs {
-        let image = deps_image(&installed, &steps, base_id)?;
+        let image = deps_image(&installed, &from_node(base_id), &steps)?;
         let base = vec![format!("FROM {}", image.tag)];
         (Some(image), base)
     } else {
         let head = from_node(base_id);
-        (None, head.into_iter().chain(steps).collect())
+        (None, head.into_iter().chain(steps).collect::<Vec<_>>())
     };
+    let mut base = base;
+    base.extend(["COPY app/ ./".to_owned(), "COPY pc/ /pc/".to_owned()]);
     // The same content, on the same packages, is the same image.
-    let tar = archive(&entries, &app_steps(base, owner))?;
+    let tar = archive(&entries, &app_steps(base, "node", owner))?;
     Ok(Context_ {
         app: Image {
             tag: format!("proofcell-app:{}", hash(&tar)),
@@ -720,6 +752,8 @@ pub(crate) fn context(
         stand_ins,
         scripted,
         placeholders,
+        optional: Vec::new(),
+        missing: Vec::new(),
     })
 }
 
@@ -1097,14 +1131,20 @@ async fn evict(docker: &Docker, cache: Cache, only: &[String]) -> Result<usize> 
             continue;
         };
         let tagged = found.metadata.and_then(|m| m.last_tag_time);
-        unused.push((tagged.map(|t| t.to_string()), image.created, image.id));
+        let on_python = image.labels.contains_key(python::FROM_LABEL);
+        let tagged = tagged.map(|t| t.to_string());
+        unused.push((tagged, image.created, image.id, on_python));
     }
     // The same format throughout, so the text sorts by time.
     unused.sort();
     unused.reverse();
-    let base = unpacked_size(docker, NODE_IMAGE).await.unwrap_or_default();
+    let node = unpacked_size(docker, NODE_IMAGE).await.unwrap_or_default();
+    let python = unpacked_size(docker, PYTHON_IMAGE)
+        .await
+        .unwrap_or_default();
     let (mut kept, mut total, mut removed) = (0, 0, 0);
-    for (_, _, id) in unused {
+    for (_, _, id, on_python) in unused {
+        let base = if on_python { python } else { node };
         let size = unpacked_size(docker, &id).await.unwrap_or(base) - base;
         if kept < cache.images && total + size <= cache.bytes {
             kept += 1;
@@ -1314,7 +1354,8 @@ mod tests {
             wanted.packages = packages;
             let tags = |base: &str| {
                 let sink = &pc_core::NullSink;
-                let built = context(dir.path(), &wanted, "", OWNER, base, sink).unwrap();
+                let built =
+                    context(dir.path(), &wanted, "", OWNER, base, &BTreeSet::new(), sink).unwrap();
                 (built.app.tag, built.deps.map(|d| d.tag))
             };
             let (old, new) = (tags("sha256:old"), tags("sha256:new"));
@@ -1340,6 +1381,7 @@ mod tests {
                 "",
                 OWNER,
                 BASE,
+                &BTreeSet::new(),
                 &pc_core::NullSink,
             )
         };
@@ -1389,7 +1431,16 @@ mod tests {
         let mut wanted = plan(&["server.js"]);
         wanted.stub_modules = vec!["cjs.js".into(), "esm.ts".into()];
         let sink = MemorySink::default();
-        let built = context(dir.path(), &wanted, "// preload", OWNER, BASE, &sink).unwrap();
+        let built = context(
+            dir.path(),
+            &wanted,
+            "// preload",
+            OWNER,
+            BASE,
+            &BTreeSet::new(),
+            &sink,
+        )
+        .unwrap();
         let (files, installed) = both(&built);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -1431,7 +1482,16 @@ mod tests {
                 .any(|(_, data)| data.to_string().contains("ghost is not declared"))
         );
         // Same input, same image.
-        let again = context(dir.path(), &wanted, "// preload", OWNER, BASE, &sink).unwrap();
+        let again = context(
+            dir.path(),
+            &wanted,
+            "// preload",
+            OWNER,
+            BASE,
+            &BTreeSet::new(),
+            &sink,
+        )
+        .unwrap();
         assert_eq!(built.app.tag, again.app.tag);
     }
 
@@ -1460,7 +1520,16 @@ mod tests {
                 instance: project,
                 project,
             };
-            let built = context(dir.path(), &wanted, "", owner, BASE, &pc_core::NullSink).unwrap();
+            let built = context(
+                dir.path(),
+                &wanted,
+                "",
+                owner,
+                BASE,
+                &BTreeSet::new(),
+                &pc_core::NullSink,
+            )
+            .unwrap();
             let installed = both(&built).1;
             (built.deps.unwrap().tag, built.app.tag, installed)
         };
@@ -1500,7 +1569,16 @@ mod tests {
         let mut wanted = plan(&["server.js"]);
         wanted.packages = vec!["bcrypt".into(), "express".into(), "sqlite3".into()];
         let sink = MemorySink::default();
-        let built = context(dir.path(), &wanted, "", OWNER, BASE, &sink).unwrap();
+        let built = context(
+            dir.path(),
+            &wanted,
+            "",
+            OWNER,
+            BASE,
+            &BTreeSet::new(),
+            &sink,
+        )
+        .unwrap();
         assert_eq!(built.stand_ins, ["sqlite3"]);
         assert_eq!(built.scripted, ["bcrypt"]);
         let files = both(&built).1;
@@ -1546,7 +1624,16 @@ mod tests {
             "cjs.js".into(),
         ];
         let sink = MemorySink::default();
-        let built = context(dir.path(), &wanted, "", OWNER, BASE, &sink).unwrap();
+        let built = context(
+            dir.path(),
+            &wanted,
+            "",
+            OWNER,
+            BASE,
+            &BTreeSet::new(),
+            &sink,
+        )
+        .unwrap();
         assert_eq!(built.placeholders, ["dist/index.html", "dist/i18n/en.json"]);
         let files = entries(&built.app.tar);
         assert_eq!(files["app/dist/index.html"], "");
@@ -1558,7 +1645,15 @@ mod tests {
         assert!(log.contains("en.json is an empty JSON object"), "{log}");
         for bad in ["../x.js", ".env", "node_modules/x/index.js", "/etc/x"] {
             wanted.placeholders = vec![bad.into()];
-            let result = context(dir.path(), &wanted, "", OWNER, BASE, &sink);
+            let result = context(
+                dir.path(),
+                &wanted,
+                "",
+                OWNER,
+                BASE,
+                &BTreeSet::new(),
+                &sink,
+            );
             assert!(result.is_err(), "{bad} was accepted");
         }
     }
@@ -1638,6 +1733,8 @@ mod tests {
                 stand_ins: Vec::new(),
                 scripted: Vec::new(),
                 placeholders: Vec::new(),
+                optional: Vec::new(),
+                missing: Vec::new(),
             };
             let (docker, guard) = (docker.clone(), guard.clone());
             async move { build(&docker, context, OWNER, &guard, &pc_core::NullSink).await }
@@ -1712,6 +1809,8 @@ mod tests {
             stand_ins: Vec::new(),
             scripted: Vec::new(),
             placeholders: Vec::new(),
+            optional: Vec::new(),
+            missing: Vec::new(),
         };
         let sinks = [
             pc_core::MemorySink::default(),
@@ -1834,7 +1933,16 @@ mod tests {
             ..Default::default()
         };
         let sink = pc_core::NullSink;
-        let context = context(dir.path(), &wanted, "// preload", owner, BASE, &sink).unwrap();
+        let context = context(
+            dir.path(),
+            &wanted,
+            "// preload",
+            owner,
+            BASE,
+            &BTreeSet::new(),
+            &sink,
+        )
+        .unwrap();
         let tag = context.app.tag.clone();
         build(docker, context, owner, &guard(), &sink)
             .await
@@ -1992,7 +2100,7 @@ mod tests {
     fn marked_app(mark: &str, owner: ImageOwner<'_>, content: &str, more: &str) -> Context_ {
         let [from, label] = from_node(BASE);
         let mark_step = format!("LABEL proofcell-test={mark}");
-        let mut dockerfile = app_steps(vec![from, label, mark_step], owner);
+        let mut dockerfile = app_steps(vec![from, label, mark_step], "node", owner);
         dockerfile.push_str(more);
         let files = BTreeMap::from([
             ("app/server.js".to_owned(), content.as_bytes().to_vec()),
@@ -2009,6 +2117,8 @@ mod tests {
             stand_ins: Vec::new(),
             scripted: Vec::new(),
             placeholders: Vec::new(),
+            optional: Vec::new(),
+            missing: Vec::new(),
         }
     }
 
@@ -2235,7 +2345,16 @@ mod tests {
             std::fs::write(dir.path().join(path), text).unwrap();
         }
         let sink = MemorySink::default();
-        let built = context(dir.path(), &plan(&["server.js"]), "", OWNER, BASE, &sink).unwrap();
+        let built = context(
+            dir.path(),
+            &plan(&["server.js"]),
+            "",
+            OWNER,
+            BASE,
+            &BTreeSet::new(),
+            &sink,
+        )
+        .unwrap();
         let (app, files) = both(&built);
         for (path, text) in app.iter().chain(&files) {
             for bad in ["x.invalid", "hunter2", "10.0.0.1", "ghost\": \"git"] {
@@ -2268,10 +2387,18 @@ mod tests {
             "node_modules/private":{"version":"1.0.0","resolved":"https://npm.corp.invalid/p.tgz"}}}"#;
         std::fs::write(dir.path().join("package-lock.json"), lock).unwrap();
         let wanted = plan(&["server.js"]);
-        let error = context(dir.path(), &wanted, "", OWNER, BASE, &pc_core::NullSink)
-            .err()
-            .unwrap()
-            .to_string();
+        let error = context(
+            dir.path(),
+            &wanted,
+            "",
+            OWNER,
+            BASE,
+            &BTreeSet::new(),
+            &pc_core::NullSink,
+        )
+        .err()
+        .unwrap()
+        .to_string();
         assert!(error.contains("takes private from outside"), "{error}");
     }
 
@@ -2287,7 +2414,15 @@ mod tests {
             "server.js/../../x",
         ] {
             let wanted = plan(&["server.js", bad]);
-            let result = context(dir.path(), &wanted, "", OWNER, BASE, &pc_core::NullSink);
+            let result = context(
+                dir.path(),
+                &wanted,
+                "",
+                OWNER,
+                BASE,
+                &BTreeSet::new(),
+                &pc_core::NullSink,
+            );
             assert!(result.is_err(), "{bad} was accepted");
         }
     }

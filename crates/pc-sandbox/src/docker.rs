@@ -32,6 +32,9 @@ pub(crate) const DEPS_LABEL: &str = "proofcell.deps";
 /// On every step built by a version that removes its steps itself. Only such steps are removed.
 pub(crate) const SWEEP_LABEL: &str = "proofcell.sweep";
 pub(crate) const NODE_IMAGE: &str = "node:24-slim";
+/// Pinned: the base of FastAPI apps and of their packages.
+pub(crate) const PYTHON_IMAGE: &str =
+    "python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f";
 /// Docker's own name for no network at all.
 pub(crate) const NO_NETWORK: &str = "none";
 
@@ -270,9 +273,10 @@ pub(crate) async fn upload(
     then: &str,
 ) -> Result<()> {
     // Counted, because a named pipe cannot signal the end of the input.
-    const RECEIVE: &str = r#"head -c "$1" > "$2" && [ "$(wc -c < "$2")" -eq "$1" ] && : > "$3""#;
+    const RECEIVE: &str =
+        r#"/usr/bin/head -c "$1" > "$2" && [ "$(wc -c < "$2")" -eq "$1" ] && : > "$3""#;
     let length = content.len().to_string();
-    let command = ["sh", "-c", RECEIVE, "sh", &length, path, then];
+    let command = ["/bin/sh", "-c", RECEIVE, "sh", &length, path, then];
     let exec = docker
         .create_exec(
             name,
@@ -355,7 +359,7 @@ pub(crate) async fn write_file(
     content: &str,
 ) -> Result<()> {
     let script = r#"umask 077 && printf '%s\n' "$1" > "$2""#;
-    let command = ["sh", "-c", script, "sh", content, path];
+    let command = ["/bin/sh", "-c", script, "sh", content, path];
     let exec = docker
         .create_exec(
             name,
