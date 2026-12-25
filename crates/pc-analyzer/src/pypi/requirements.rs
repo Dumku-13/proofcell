@@ -152,7 +152,16 @@ pub fn decoded(bytes: &[u8]) -> (String, bool) {
             Err(_) => (String::from_utf8_lossy(bytes).into_owned(), false),
         },
     };
-    let certain = valid && !text.contains('\0');
+    // Python and Rust do not agree on what all of these are, and no such list needs them.
+    let odd = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{c}');
+    // pip follows such a line: `# -*- coding: latin-1 -*-`.
+    let declared = text.lines().take(2).any(|line| {
+        let named = line.split_once("coding").map(|(_, rest)| rest.trim_start());
+        let named = named.and_then(|rest| rest.strip_prefix([':', '=']));
+        let named = named.map(|name| name.trim_start().to_ascii_lowercase());
+        line.starts_with('#') && named.is_some_and(|n| !n.starts_with("utf-8"))
+    });
+    let certain = valid && !declared && !text.contains(odd);
     (text, certain)
 }
 
@@ -238,7 +247,7 @@ pub fn names_another_index(line: &str) -> bool {
     ];
     let line = line.trim();
     // What a variable or an escaped character stands for is not read here.
-    if line.starts_with("${") || (line.starts_with('-') && line.contains('\\')) {
+    if line.starts_with("${") || (line.starts_with('-') && line.contains(['\\', '$'])) {
         return true;
     }
     options(line).iter().any(|(flag, value)| {
@@ -291,8 +300,8 @@ fn read_file(
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        listed.other_index |= names_another_index(line);
         if line.starts_with('-') {
-            listed.other_index |= names_another_index(line);
             for (flag, value) in options(line) {
                 let limits = match flag.as_str() {
                     "-r" | "--requirement" => kind.limits,

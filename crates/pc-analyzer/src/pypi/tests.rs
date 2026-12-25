@@ -393,3 +393,20 @@ fn a_list_written_by_powershell_is_read_and_one_that_is_no_text_is_not_trusted()
     let found = found(latin);
     assert_eq!(rows(&found), [("acme", "1.0", true, false, Some(PRIVATE))]);
 }
+
+#[test]
+fn a_line_that_only_pip_can_read_makes_the_source_unknown() {
+    for (line, unknown) in [
+        ("# encoding of the café: none", false),
+        ("# -*- coding: utf-8 -*-", false),
+        ("# -*- coding: utf-7 -*-", true),
+        ("${OPTIONS}", true),
+        ("--pre ${OPTIONS}", true),
+        ("\u{1f}-i https://x.invalid/simple", true),
+    ] {
+        let dir = project(&[("requirements.txt", &format!("{line}\nacme==1.0\n"))]);
+        let found = inventory(dir.path()).unwrap();
+        let source = found.packages[0].unknown_source;
+        assert_eq!(source.is_some(), unknown, "{line:?}");
+    }
+}
