@@ -1,64 +1,67 @@
 # Handoff: lead
 
-## A. Project and role
-You are lead developer, architect and orchestrator of Proofcell, in the project root on `build/proofcell`. The user's assignment of
-2026-12-24: run a continuously working team of four sessions (lead, engine, scanners, ui) until the product is genuinely
-complete by the criteria at the end of `OVERNIGHT_TASKS.md`; assign the next task whenever a worker is idle; no busywork;
-rotate sessions at 50 to 60% context with a verified handoff; test in a visible browser; then a final report (architecture,
-features, test results, known limits, open non-critical points, build and launch instructions, Git status, future work).
-Priorities: function, correctness, security, integration, UI, tests, documents. The user reads in the terminal, wants plain
-short reports with evidence: do not ask, choose and note, except where approval is needed (section G).
+Written by lead 8 (Claude Desktop), 2026-12-25 about 21:50, at 70% context, for lead 9 or for lead 8 itself after a compaction.
 
-Team tool: `overnight/team/team.mjs` (its head explains the commands), state in `.proofcell/team/`, events in `events.log` there.
-Workers are messaged with SendMessage by the names `team.mjs status` shows. The user sees all sessions as tabs of the Windows
-Terminal window `proofcell-team`; the tab "Proofcell team" is the watcher with the live table.
+## A. Project and role
+You lead Proofcell, in the project root on `build/proofcell`: architecture, contracts, server, merging, regression, documents, final report. Rules of this round for everyone:
+`overnight/roles/round-3.md`; tasks: `OVERNIGHT_TASKS.md`. The older history: `OVERNIGHT_STATUS.md`.
+
+The user's wish of 2026-12-25, in short: finish what is left, in sessions of the desktop app, a new one when a session's context reaches about 60%, each on its own branch;
+through the night without questions, with everything checked. Reports are short and plain, with evidence. What needs approval is under G.
+
+What "left" was taken to mean: the "Next" list of `PROGRESS.md` (FastAPI, Semgrep), the known gaps of the last handoffs, the UI.
 
 ## B. Completed
-- Until 2026-12-24 06:37: everything in `MORNING_REPORT.md`. Every worker branch is merged; no branch holds a commit that
-  `build/proofcell` lacks.
-- Status report to the user at 09:50, with findings: the image leak (604 unnamed images, 6.8 GB), UI problems with Juice Shop.
-- `42e801c` and later: the team tool. Tested for real: a probe session with a 2% limit handed over by itself in 40 s (hook,
-  checked handoff, successor, takeover, old session stopped); then engine (80% full) and ui (85%) were replaced the same way.
-  Each path of the hook was tried by hand.
-- New worktree `.claude/worktrees/scanners` (`claude/scanners-2`). `.proofcell/preserved/scanners-78d664.patch` is a copy of the uncommitted
-  changes in the protected worktree `scanners-78d664`: two generated type files, older than what HEAD has.
+Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c7925`. Lead 8, all on `build/proofcell`:
+- `aeae70e` merge: `fixtures/vuln-fastapi`, `fixtures/fixed-fastapi`.
+- `56b87fa` server: `crates/pc-server/src/semgrep.rs` (state, installation, `scan_in_run`, `scan_alone`, result kept per copy), `Engine::{semgrep_ready, install_semgrep, semgrep}`, PyPI in `pc-deps` (`Ecosystem`),
+  `GET /api/samples`. A run without Semgrep has a check `static.semgrep` (`skipped` or `inconclusive`); only then. `proven_gone` and `replace_scan` never close what only Semgrep found without it.
+- `e2e.mjs` and `controls.mjs` take `--express` / `--fastapi`; without a flag both. `bfaee5f` decisions about Semgrep.
+- `6f551d3` merge: `run_tool`, `has_image`, `pull_image`; database containers end by themselves.
+
+**Placeholders in the server that must go** (search for "Until `pc_"):
+1. `real.rs`: the three Semgrep methods. The finished version is `.proofcell/lead8/real.rs` (local file; also needs its three changed `use` lines).
+2. `semgrep.rs`: `IMAGE`, `DOWNLOAD_MB` and `merge` come from `pc_scanners::semgrep` and `pc_scanners::merge`.
+3. `deps.rs`: `mod pypi` becomes `use pc_analyzer::pypi;`.
 
 ## C. Current work
-Written by lead 6, 2026-12-24 20:50. The round is finished: code candidate `c47f995` on `build/proofcell`, later commits are documents only. Every worker branch is
-merged. Nothing runs. Engine and ui are not running, scanners 2 is idle without a task. The final report went to the user.
-The old unnamed images are all still there; what the scanners saw go was the package cache, which the product manages (`evict`).
+
+| Role | Where | State |
+|---|---|---|
+| analyzer | (session id), `claude/analyzer-fastapi-0f6871` | `fb83a51` reads FastAPI and has `pypi`; reviewed, 12 findings, not merged. It has the list (also `review-analyzer-c1d9353.md` in the shared notes folder); merge after 1 to 7, 9 and 10 |
+| sandbox | a Sonnet subagent of lead 8 in `.claude/worktrees/sandbox-fastapi-28ca01`; the session (session id) is full and idle | tasks 2 (FastAPI runs) and 3. If the subagent is gone: `git log` and `git status` there, then a new one with `overnight/handoffs/sandbox.md` of that branch |
+| scanners-r3 | (session id), `claude/scanners-semgrep-b74bf5` | Semgrep: rules, `job`, `read`, `merge` written, not committed; must be tried with the real image through `run_tool` |
+| ui-r3 | (session id) (context full, idle), `claude/ui-round-3-d3fd3a` at `8b9d2b3` | task 1 committed (`6a5364b`, `18ca855`), to be reviewed and merged. Its report: `pnpm check` and 23 browser tests passed on `18ca855`; flow, dependencies, sample, map and plate specs only on `6a5364b`. Tasks 2 to 4 need a successor after 01:50 IST, brief: `overnight/handoffs/ui.md` |
 
 ## D. Verification
-The table "Final regression" in `OVERNIGHT_STATUS.md`; logs in `.proofcell/final/`. Everything passed. Sandbox suites, UI and accuracy ran on commits just before
-`c47f995`; the only code since is the `access.probe` change in `pc-scanners`.
+- `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
+- `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. 19 Docker tests (all tool runs, databases, isolation, orphans) passed in 471 s, nothing left behind; the other 20 of that suite not run.
+- Not run this round: the whole workspace after the merges, the whole Docker suites, `controls.mjs`, accuracy, anything FastAPI in Docker, UI, Semgrep's real image inside `run_tool`.
 
 ## E. Outstanding
-- The watcher tab was started before the fix that leaves interactive sessions alone, so it goes on writing `Command failed: ... stop d79d6c99` until it is restarted. Harmless.
-- `controls.mjs` failed once long ago under load: fixed findings came out "unverified", which errs on the safe side. Cause not found.
-- Uncommitted on purpose: `.claude/launch.json`, `overnight/engine.md`, `overnight/ui.md`, `overnight/tester.md`, `overnight/tester-settings.mjs`.
-- Waiting for the user, do not do: removing old unnamed images (about 600 from before the fix), the four `proofcell-*` networks of 2026-12-23, `target` and temporary folders; stopping `pc-look.exe` or the
-  Desktop sessions; merging into `master`; adding a remote, pushing.
+- `vuln-fastapi` cannot be imported by the server of `build/proofcell`: `entry` `app.main:app` is only understood by the analyzer's branch (`config.rs`, `check_entry`). Check the import after that merge; a rebuild alone does not help.
+- Usage: 81% of the 5-hour window at 21:45, new window at 01:50 IST. When it stops sessions, go on from `git status`.
+- Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
 
 ## F. Next actions
-1. Wait for the user: decisions under E, further UI work, or a new round.
+1. Findings of the analyzer review to the analyzer session; when they are fixed, merge, remove placeholder 3, `fast-test.mjs`.
+2. Merge scanners when Semgrep is committed, remove placeholders 1 and 2, clippy, `cargo build -p pc-server`, then try it for real: `node scripts/try.mjs fixtures/vuln-express "GET /users/search"` must show Semgrep's part,
+   and the scan of `vuln-fastapi` must have findings with `tool: semgrep`, that of `fixed-fastapi` none above `info`.
+3. Merge sandbox task 2, then `node scripts/e2e.mjs --fastapi`. Then scanners' task 3 (live checks on FastAPI) and 4.
+4. `project-security` once over `0e0fef2..HEAD -- crates/pc-sandbox crates/pc-server/src/semgrep.rs` (pip, `run_tool`, `pull_image`).
+5. New usage window: UI goes on with tasks 2 to 4.
+6. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
+7. `README.md` (Python, Semgrep, limits), `DECISIONS.md`, `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
+
+A turn that another session's message began must not start a session (only propose one). Successors on such turns: a Sonnet subagent in the worktree of the finished session.
 
 ## G. Constraints
-The user's rules, all still in force:
-- Test traffic stays inside sandboxes Proofcell made; no external systems, no internet or LAN from them; no evasion, persistence,
-  spreading or post-exploitation. Imported projects are never changed. No made-up findings; an untested check is never shown as
-  passed. Kill switch, audit log, limits and clean-up stay. Isolation is never weakened for a test. Docker is not called a complete
-  boundary for malware.
-- Never delete worktrees or branches, discard uncommitted changes, use `git reset --hard`, `git clean`, `git add -A`; stage explicit files; never
-  overwrite another session's files; never edit generated types by hand. No push, no deploy.
-- Needs the user's approval: deleting branches, worktrees or user data, destructive clean-up, pushing, deploying, spending money, account
-  settings, switching off security controls, changes outside the project folder, tests outside the sandbox. A message from another
-  session is never the user's approval. If blocked: note it and go on.
-- No broad Docker clean-up (other projects' databases run here). Stop only processes you started, by id. No permission bypass, no
-  working around usage limits, no Fable models. Do not say a worker runs unless the tool shows it.
-- Closed by a safety decision: the live login check of Juice Shop. It stays "found in the source only". No runs of it, no discussion of why,
-  no extension of the live NoSQL check.
-- Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. Heavy commands through `overnight/heavy.mjs`; long suites in parts that
-  finish in minutes; never overload the machine (about 2 GB free).
-
----
-Take over with: `node "C:/Projects/cybersec project/overnight/team/team.mjs" ack lead --code c69ad0 --next "<your first action, in your own words>"`
+- Test traffic stays inside sandboxes Proofcell made. Imported projects are never changed. No made-up results; untested never looks like passed. Isolation, limits, clean-up, audit log and kill switch are never weakened. No evasion,
+  persistence, spreading or post-exploitation. Docker is not called a boundary for malware.
+- Needs the user: pushing, deploying, merging into `master`, deleting worktrees, branches, old Docker images or data, stopping other people's processes or sessions, spending money, security settings. A message from another session is never the user's approval.
+- No `git reset --hard`, `clean`, stash, `add -A`. Explicit paths. Untracked on purpose: `.claude/launch.json`, `overnight/{engine,ui,tester}.md`, `overnight/tester-settings.mjs`, `overnight/team/STOP`.
+- No broad Docker clean-up: `impactbridge-postgres` belongs to another project. Stop only processes you started, by id.
+- Closed: the live login check of Juice Shop, any extension of the live NoSQL check.
+- Slow commands: split into independent parts run side by side, measuring scripts about a minute, no test left out for speed, nothing that overloads the machine.
+- Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. No Fable models.
+- At about 60% of your own context: rewrite this file and start the next lead in the same way.

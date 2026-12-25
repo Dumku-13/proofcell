@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use pc_core::*;
-use pc_server::engine::{DynamicRun, Engine, SandboxRequest};
+use pc_server::engine::{DynamicRun, Engine, SandboxRequest, ToolRun};
 use pc_server::state::{AppState, Shared};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -34,6 +34,14 @@ struct Fake {
     /// The app has a file for `/x` and one that only another route uses, both flawed.
     two_files: AtomicBool,
     unsure_file: AtomicBool,
+    no_semgrep: AtomicBool,
+    /// Semgrep finds a flaw in the file for `/x`.
+    semgrep_finds: AtomicBool,
+    semgrep_fails: AtomicBool,
+    semgrep_runs: AtomicUsize,
+    /// The download waits for this, or for ever.
+    may_install: tokio::sync::Notify,
+    install_fails: AtomicBool,
     started: Mutex<Vec<String>>,
     destroyed: Mutex<Vec<String>>,
     sweeps: AtomicUsize,
@@ -181,6 +189,51 @@ impl Engine for Fake {
     fn reproduces(&self, _: &Finding, _: &HttpResponse) -> Option<bool> {
         assert!(!self.replay_panics.load(SeqCst), "replay bug");
         Some(true)
+    }
+    async fn semgrep_ready(&self) -> Result<bool> {
+        if self.no_docker.load(SeqCst) {
+            bail!("no answer");
+        }
+        Ok(!self.no_semgrep.load(SeqCst))
+    }
+    async fn install_semgrep(&self, _: Guard) -> Result<()> {
+        self.may_install.notified().await;
+        if self.install_fails.load(SeqCst) {
+            bail!("no space left");
+        }
+        self.no_semgrep.store(false, SeqCst);
+        Ok(())
+    }
+    async fn semgrep(
+        &self,
+        run: ToolRun,
+        guard: Guard,
+        _: Arc<dyn EventSink>,
+    ) -> Result<pc_scanners::StaticScan> {
+        guard.open(&run.id)?;
+        self.started.lock().unwrap().push(run.id);
+        self.semgrep_runs.fetch_add(1, SeqCst);
+        if self.hang.load(SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        if self.semgrep_fails.load(SeqCst) {
+            bail!("out of memory");
+        }
+        let mut scan = pc_scanners::StaticScan {
+            findings: vec![],
+            files_read: vec!["own.js".into()],
+            skipped: vec![],
+        };
+        if self.semgrep_finds.load(SeqCst) {
+            let two_files = self.two_files.swap(true, SeqCst);
+            let mut found = self.scan(&run.root, run.project_id)?.findings.remove(0);
+            self.two_files.store(two_files, SeqCst);
+            found.tool = Some("semgrep".into());
+            found.rule_id = "static.semgrep-only".into();
+            found.fingerprint = "semgrep-own.js".into();
+            scan.findings.push(found);
+        }
+        Ok(scan)
     }
     async fn docker_version(&self) -> Option<String> {
         (!self.no_docker.load(SeqCst)).then(|| "fake".into())
@@ -363,6 +416,16 @@ impl App {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("the run never ended");
+    }
+
+    async fn semgrep_started(&self, times: usize) {
+        for _ in 0..200 {
+            if self.fake.semgrep_runs.load(SeqCst) == times {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("Semgrep never started");
     }
 
     async fn wait_for(&self, session: &str, status: &str) {
@@ -819,6 +882,166 @@ async fn a_run_reports_source_findings_only_of_files_its_endpoint_uses() {
             .contains("loads 1 more file"),
         "{check}"
     );
+}
+
+#[tokio::test]
+async fn semgrep_reads_each_copy_once_and_its_absence_is_said() {
+    let app = App::new().await;
+    app.fake.two_files.store(true, SeqCst);
+    app.fake.semgrep_finds.store(true, SeqCst);
+    let project = app.import().await;
+    let scan_path = format!("/api/projects/{project}/scan");
+    let rules = |list: &Value| -> Vec<String> {
+        let mut rules: Vec<String> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["rule_id"].as_str().unwrap().to_owned())
+            .collect();
+        rules.sort();
+        rules
+    };
+    // The result is used again, and stored again each time.
+    for _ in 0..2 {
+        let id = app.run_suites(&project, &["static"]).await;
+        assert_eq!(app.finish(&id).await["status"], "completed");
+        let result = app
+            .json("GET", &format!("/api/sessions/{id}/result"), None)
+            .await;
+        assert_eq!(
+            rules(&result["findings"]),
+            ["static.semgrep-only", "static.sqli"]
+        );
+        assert_eq!(rules(&result["checks"]), ["static"]);
+        let scan = app.json("POST", &scan_path, None).await;
+        assert_eq!(
+            rules(&scan),
+            ["static.semgrep-only", "static.sqli", "static.sqli"]
+        );
+    }
+    assert_eq!(app.fake.semgrep_runs.load(SeqCst), 1);
+    app.assert_cleaned();
+
+    // A new copy that Semgrep cannot read: what it found before stays, and the gap is shown.
+    app.fake.two_files.store(false, SeqCst);
+    app.json("POST", &format!("/api/projects/{project}/sync"), None)
+        .await;
+    for (missing, fails, outcome) in [(true, false, "skipped"), (false, true, "inconclusive")] {
+        app.fake.no_semgrep.store(missing, SeqCst);
+        app.fake.semgrep_fails.store(fails, SeqCst);
+        let scan = app.json("POST", &scan_path, None).await;
+        assert_eq!(rules(&scan), ["static.coverage", "static.semgrep-only"]);
+        let gap = scan
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["rule_id"] == "static.coverage")
+            .unwrap();
+        assert_eq!(
+            (&gap["file"], &gap["severity"]),
+            (&Value::Null, &json!("info"))
+        );
+        let id = app.run_suites(&project, &["static"]).await;
+        assert_eq!(app.finish(&id).await["status"], "completed");
+        let result = app
+            .json("GET", &format!("/api/sessions/{id}/result"), None)
+            .await;
+        let checks = result["checks"].as_array().unwrap();
+        let semgrep = checks.iter().find(|c| c["rule_id"] == "static.semgrep");
+        assert_eq!(semgrep.unwrap()["outcome"], outcome);
+        let open = app.json("GET", "/api/findings", None).await;
+        assert!(rules(&open).contains(&"static.semgrep-only".to_owned()));
+    }
+    // It looks again and finds nothing: now they are gone.
+    app.fake.semgrep_fails.store(false, SeqCst);
+    app.fake.semgrep_finds.store(false, SeqCst);
+    assert_eq!(app.json("POST", &scan_path, None).await, json!([]));
+    assert_eq!(app.json("GET", "/api/findings", None).await, json!([]));
+    app.assert_cleaned();
+}
+
+#[tokio::test]
+async fn the_kill_switch_and_cancelling_end_semgrep() {
+    let app = App::new().await;
+    app.fake.hang.store(true, SeqCst);
+    let project = app.import().await;
+    let id = app.run_suites(&project, &["static"]).await;
+    app.semgrep_started(1).await;
+    app.json("POST", &format!("/api/sessions/{id}/cancel"), None)
+        .await;
+    assert_eq!(app.finish(&id).await["status"], "cancelled");
+    app.assert_cleaned();
+
+    let path = format!("/api/projects/{project}/scan");
+    let scan = app.json("POST", &path, None);
+    let kill = async {
+        app.semgrep_started(2).await;
+        app.json("POST", "/api/kill", Some(json!({ "engaged": true })))
+            .await
+    };
+    let (scan, _) = tokio::join!(scan, kill);
+    assert_eq!(scan[0]["rule_id"], "static.coverage");
+    assert!(!app.state.has_runs());
+    app.assert_cleaned();
+}
+
+#[tokio::test]
+async fn semgrep_is_downloaded_once_and_only_on_the_users_word() {
+    let app = App::new().await;
+    let state = async || app.json("GET", "/api/semgrep", None).await;
+    let install = async |body: Value| app.call("POST", "/api/semgrep/install", Some(body)).await.0;
+    let yes = || json!({ "allow_network": true });
+    let settled = async || {
+        for _ in 0..100 {
+            let now = state().await;
+            if now["state"] != "installing" {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("it never ended");
+    };
+    assert_eq!(state().await["state"], "ready");
+    app.fake.no_semgrep.store(true, SeqCst);
+    assert_eq!(state().await["state"], "missing");
+    app.fake.no_docker.store(true, SeqCst);
+    assert_eq!(state().await["state"], "unavailable");
+    assert_eq!(install(yes()).await, StatusCode::CONFLICT);
+    app.fake.no_docker.store(false, SeqCst);
+    for no in [json!({}), json!({ "allow_network": false })] {
+        assert_eq!(install(no).await, StatusCode::BAD_REQUEST);
+    }
+    let audit = || std::fs::read_to_string(&app.state.audit_path).unwrap_or_default();
+    let asked = || audit().matches("network.semgrep_image").count();
+    assert_eq!(asked(), 0);
+
+    // Stopped by the kill switch, which also refuses a new one.
+    assert_eq!(install(yes()).await, StatusCode::OK);
+    assert_eq!(install(yes()).await, StatusCode::OK);
+    assert_eq!(
+        (state().await["state"].clone(), asked()),
+        (json!("installing"), 1)
+    );
+    app.state.guard.engage_kill_switch();
+    let now = settled().await;
+    assert_eq!(now["state"], "missing");
+    assert_eq!(now["error"], "stopped by the kill switch");
+    assert_eq!(install(yes()).await, StatusCode::CONFLICT);
+    app.state.guard.release_kill_switch().unwrap();
+
+    for fails in [true, false] {
+        app.fake.install_fails.store(fails, SeqCst);
+        assert_eq!(install(yes()).await, StatusCode::OK);
+        app.fake.may_install.notify_one();
+        let now = settled().await;
+        let (state, error) = if fails {
+            ("missing", json!("no space left"))
+        } else {
+            ("ready", Value::Null)
+        };
+        assert_eq!((&now["state"], &now["error"]), (&json!(state), &error));
+    }
+    assert_eq!(asked(), 3);
 }
 
 #[tokio::test]

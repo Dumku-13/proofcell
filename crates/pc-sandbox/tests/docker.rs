@@ -15,7 +15,7 @@ use bollard::query_parameters::{
 use futures_util::StreamExt;
 use pc_core::{
     CanaryKind, EventKind, EventSink, Guard, GuardError, HttpRequest, HttpResponse, MemorySink,
-    Target, TargetError,
+    ServiceKind, ServiceSpec, Target, TargetError,
 };
 use pc_sandbox::{
     Limits, Sandbox, SandboxSpec, cleanup_orphans, destroy, docker_version, remove_images,
@@ -26,6 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
+
+#[path = "docker/tool.rs"]
+mod tool;
 
 /// `cleanup_orphans` removes every sandbox, so it must run alone.
 static EVERYONE: RwLock<()> = RwLock::const_new(());
@@ -723,6 +726,68 @@ async fn containers_stop_by_themselves_after_the_lifetime() {
     assert!(matches!(late, Err(TargetError::Unreachable(_))), "{late:?}");
     destroy(&id).await.unwrap();
     assert_eq!(labelled(&id).await, Vec::<String>::new());
+}
+
+/// Their entrypoints switch to a user that a `timeout` of root may not signal without the
+/// right to kill, and two of them run on Alpine, whose `timeout` cannot stop a container it is
+/// the first process of.
+async fn assert_databases_stop(kinds: [ServiceKind; 2], roles: [&str; 2], lifetime: u64) {
+    let id = new_id();
+    let _cleanup = Cleanup(id.clone());
+    let limits = Limits {
+        lifetime: Duration::from_secs(lifetime),
+        ..Limits::default()
+    };
+    let mut spec = spec(&id, &fixture("vuln-express"), "GET /debug");
+    spec.plan.services = kinds
+        .into_iter()
+        .map(|kind| ServiceSpec {
+            kind,
+            env: String::new(),
+            seed: None,
+        })
+        .collect();
+    let _sandbox =
+        Sandbox::start_with_limits(spec, guard(), Arc::new(MemorySink::default()), limits)
+            .await
+            .unwrap();
+    // Every container was created before `start` returned.
+    tokio::time::sleep(Duration::from_secs(lifetime + 4)).await;
+    let mut still = Vec::new();
+    for role in roles.into_iter().chain(["app", "gateway"]) {
+        let state = docker()
+            .inspect_container(
+                &format!("proofcell-{id}-{role}"),
+                None::<InspectContainerOptions>,
+            )
+            .await
+            .unwrap()
+            .state
+            .unwrap();
+        if state.running != Some(false) {
+            still.push(role);
+        }
+    }
+    assert!(
+        still.is_empty(),
+        "still running after their time: {still:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn postgres_and_redis_stop_by_themselves_too() {
+    let _shared = EVERYONE.read().await;
+    let kinds = [ServiceKind::Postgres, ServiceKind::Redis];
+    assert_databases_stop(kinds, ["postgres", "redis"], 40).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn mysql_and_mongo_stop_by_themselves_too() {
+    let _shared = EVERYONE.read().await;
+    let kinds = [ServiceKind::Mysql, ServiceKind::Mongo];
+    assert_databases_stop(kinds, ["mysql", "mongo"], 150).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -24,7 +24,7 @@ then every suite on one commit. Contracts first: `API.md`, sections "Rust interf
 
 ## Sandbox
 
-1. [ ] **`run_tool`, `has_image`, `pull_image`** as in `API.md`. Isolation proven by Docker tests like those of the app container: no network, no mounts, not root, no capabilities, limits,
+1. [x] **`run_tool`, `has_image`, `pull_image`** as in `API.md`. Isolation proven by Docker tests like those of the app container: no network, no mounts, not root, no capabilities, limits,
    gone afterwards, also after a time-out, a kill and a dropped future; `destroy(id)` and `cleanup_orphans` find it.
 2. [ ] **FastAPI apps run.** Image from a pinned `python:3.13-slim`; packages in an image of their own with the same cache, limits and eviction as npm's; `pip` with wheels only, from pypi.org only,
    no code of a package during the install. The project's versions if it pins them. `uvicorn` is added when the project does not list it, and that is said. Same hardening, canaries, callback listener,
@@ -36,7 +36,7 @@ then every suite on one commit. Contracts first: `API.md`, sections "Rust interf
 1. [ ] **Semgrep.** `pc_scanners::semgrep` and `merge` as in `API.md`. Our own rules only, for JavaScript/TypeScript and for Python (FastAPI sources: handler parameters, model fields, `Request`):
    SQL, command, path, SSRF, redirect, template, `eval`, unsafe deserialization, secrets in code, weak JWT, debug and CORS settings. Fixed fixture stays quiet. Offline (`--metrics off`, no registry).
    A file Semgrep could not parse or that timed out is in `skipped`.
-2. [ ] **Sample apps `vuln-fastapi` and `fixed-fastapi`**: same routes and flaws as the Express pair where Python has them, with `proofcell.json`, pinned `requirements.txt` whose packages have wheels.
+2. [x] **Sample apps `vuln-fastapi` and `fixed-fastapi`**: same routes and flaws as the Express pair where Python has them, with `proofcell.json`, pinned `requirements.txt` whose packages have wheels.
 3. [ ] **Live checks on FastAPI**, once analyzer and sandbox are merged: 422 is a refusal, Python tracebacks and database errors as evidence, Jinja2 templates, `subprocess`, `pickle`/`yaml` only if a live proof is harmless.
    Both apps in `accuracy.json`; Docker tests like those of the Express pair.
 4. [ ] Known gaps: `jwt.decode` without `verify` (`try-jwt`), and a 500 the sandbox itself causes must not give findings on inputs.

@@ -31,10 +31,47 @@ const MAX_ADVISORY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LIST: usize = 20;
 const MAX_SUMMARY: usize = 500;
 
+/// Where a package comes from. The same name is another package elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ecosystem {
+    Npm,
+    PyPi,
+}
+
+impl Ecosystem {
+    /// What the service calls it.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Npm => "npm",
+            Self::PyPi => "PyPI",
+        }
+    }
+
+    /// The one spelling of a name. PyPI takes `Flask_Login` and `flask-login` for the same.
+    pub(crate) fn canonical(self, name: &str) -> String {
+        match self {
+            Self::Npm => name.to_owned(),
+            Self::PyPi => name
+                .split(['-', '_', '.'])
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_ascii_lowercase(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PackageVersion {
+    pub ecosystem: Ecosystem,
     pub name: String,
     pub version: String,
+}
+
+impl PackageVersion {
+    fn key(&self) -> (Ecosystem, String) {
+        (self.ecosystem, self.ecosystem.canonical(&self.name))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -114,7 +151,7 @@ struct Record {
     aliases: Vec<String>,
     severity: Option<Severity>,
     /// The versions that fix it, for each of the packages asked about.
-    fixed: BTreeMap<String, BTreeSet<String>>,
+    fixed: BTreeMap<(Ecosystem, String), BTreeSet<String>>,
 }
 
 fn list(value: Option<&Value>) -> &[Value] {
@@ -126,7 +163,8 @@ fn is_malware(id: &str) -> bool {
     id.starts_with("MAL-")
 }
 
-fn record(id: &str, detail: &Value, wanted: &BTreeSet<String>) -> Record {
+/// `wanted` are the packages to take from it, by their canonical names.
+fn record(id: &str, detail: &Value, wanted: &BTreeSet<(Ecosystem, String)>) -> Record {
     let text = |key: &str| detail.get(key).and_then(Value::as_str).map(plain);
     let summary = text("summary")
         .filter(|s| !s.is_empty())
@@ -144,15 +182,21 @@ fn record(id: &str, detail: &Value, wanted: &BTreeSet<String>) -> Record {
     } else {
         rating(detail.pointer("/database_specific/severity"))
     };
-    let mut fixed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut fixed: BTreeMap<(Ecosystem, String), BTreeSet<String>> = BTreeMap::new();
     for affected in list(detail.get("affected")) {
         let Some(name) = affected.pointer("/package/name").and_then(Value::as_str) else {
             continue;
         };
-        let ecosystem = affected
+        let ecosystem = match affected
             .pointer("/package/ecosystem")
-            .and_then(Value::as_str);
-        if ecosystem != Some("npm") || !wanted.contains(name) {
+            .and_then(Value::as_str)
+        {
+            Some("npm") => Ecosystem::Npm,
+            Some("PyPI") => Ecosystem::PyPi,
+            _ => continue,
+        };
+        let package = (ecosystem, ecosystem.canonical(name));
+        if !wanted.contains(&package) {
             continue;
         }
         let versions = list(affected.get("ranges"))
@@ -166,7 +210,7 @@ fn record(id: &str, detail: &Value, wanted: &BTreeSet<String>) -> Record {
                     && v.chars()
                         .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
             });
-        let kept = fixed.entry(name.to_owned()).or_default();
+        let kept = fixed.entry(package).or_default();
         for version in versions {
             if kept.len() < MAX_LIST {
                 kept.insert(version.to_owned());
@@ -193,7 +237,7 @@ fn advisory(id: &str, record: &Record, package: &PackageVersion) -> Advisory {
         severity: record.severity,
         fixed_in: record
             .fixed
-            .get(&package.name)
+            .get(&package.key())
             .map(|versions| versions.iter().cloned().collect())
             .unwrap_or_default(),
         url: format!("https://osv.dev/vulnerability/{id}"),
@@ -249,14 +293,9 @@ impl Osv {
             .context("set up the connection")?;
         let found = self.matches(&client, packages).await?;
         // Owned values only: borrowed ones would keep this future off other threads.
-        let wanted: Vec<(String, BTreeSet<String>)> = found
+        let wanted: Vec<(String, BTreeSet<(Ecosystem, String)>)> = found
             .iter()
-            .map(|(id, affected)| {
-                (
-                    id.clone(),
-                    affected.iter().map(|p| p.name.clone()).collect(),
-                )
-            })
+            .map(|(id, affected)| (id.clone(), affected.iter().map(|p| p.key()).collect()))
             .collect();
         let records: BTreeMap<String, Record> = stream::iter(wanted)
             .map(|(id, names)| {
@@ -300,7 +339,10 @@ impl Osv {
                 let queries: Vec<Query> = batch
                     .iter()
                     .map(|(p, token)| Query {
-                        package: json!({ "name": p.name, "ecosystem": "npm" }),
+                        package: json!({
+                            "name": p.ecosystem.canonical(&p.name),
+                            "ecosystem": p.ecosystem.id(),
+                        }),
                         version: &p.version,
                         page_token: token.clone(),
                     })
@@ -360,7 +402,7 @@ async fn fetch(
     client: Client,
     url: String,
     id: String,
-    wanted: BTreeSet<String>,
+    wanted: BTreeSet<(Ecosystem, String)>,
 ) -> Result<(String, Record)> {
     let response = client
         .get(url)
@@ -406,6 +448,7 @@ mod tests {
     fn packages(list: &[(&str, &str)]) -> Vec<PackageVersion> {
         list.iter()
             .map(|(name, version)| PackageVersion {
+                ecosystem: Ecosystem::Npm,
                 name: (*name).to_owned(),
                 version: (*version).to_owned(),
             })
@@ -502,6 +545,37 @@ mod tests {
         assert_eq!(asked[1].1["queries"].as_array().unwrap().len(), 1);
     }
 
+    #[tokio::test]
+    async fn python_packages_are_known_by_any_spelling_and_not_mixed_with_npm() {
+        let asked = Asked::default();
+        let answer = |State(asked): State<Asked>, Json(request): Json<Value>| async move {
+            let count = request["queries"].as_array().unwrap().len();
+            asked.lock().unwrap().push((String::new(), request));
+            Json(json!({ "results": vec![json!({ "vulns": [{ "id": "GHSA-py" }] }); count] }))
+        };
+        let fixed = |ecosystem, name, version| {
+            json!({ "package": { "ecosystem": ecosystem, "name": name },
+                "ranges": [{ "type": "ECOSYSTEM", "events": [{ "fixed": version }] }] })
+        };
+        let record = json!({ "affected": [
+            fixed("npm", "flask-login", "1.1.1"),
+            fixed("PyPI", "Flask-Login", "0.6.4"),
+        ]});
+        let router = Router::new()
+            .route("/v1/querybatch", post(answer))
+            .route("/v1/vulns/{id}", get(async move || Json(record)))
+            .with_state(asked.clone());
+        let mut wanted = packages(&[("Flask_Login", "0.6.3")]);
+        wanted[0].ecosystem = Ecosystem::PyPi;
+        let found = serve(router).await.lookup(&wanted).await.unwrap();
+        assert_eq!(found[0].package, "Flask_Login");
+        assert_eq!(found[0].fixed_in, ["0.6.4"]);
+        assert_eq!(
+            asked.lock().unwrap()[0].1["queries"][0]["package"],
+            json!({ "name": "flask-login", "ecosystem": "PyPI" })
+        );
+    }
+
     async fn failure(router: Router) -> String {
         let osv = serve(router).await;
         let error = osv.lookup(&packages(&[("ms", "1.0.0")])).await.unwrap_err();
@@ -555,6 +629,7 @@ mod tests {
         let many = |count: usize| -> Vec<PackageVersion> {
             (0..count)
                 .map(|n| PackageVersion {
+                    ecosystem: Ecosystem::Npm,
                     name: format!("p{n}"),
                     version: "1.0.0".to_owned(),
                 })
@@ -583,8 +658,9 @@ mod tests {
             "details": "x".repeat(100_000),
             "aliases": vec!["CVE-1"; 1000],
         });
-        let kept = record("GHSA-x", &detail, &BTreeSet::from(["ms".to_owned()]));
-        assert_eq!(kept.fixed.keys().collect::<Vec<_>>(), ["ms"]);
+        let ms = (Ecosystem::Npm, "ms".to_owned());
+        let kept = record("GHSA-x", &detail, &BTreeSet::from([ms.clone()]));
+        assert_eq!(kept.fixed.keys().collect::<Vec<_>>(), [&ms]);
         assert_eq!(kept.summary.len(), MAX_SUMMARY);
         assert_eq!(kept.aliases.len(), MAX_LIST);
     }

@@ -33,7 +33,7 @@ mod usage_tests;
 pub use config::load_config;
 
 pub use select::is_secret;
-pub use stack::{PYTHON_SKIP_DIRS, stack};
+pub use stack::{PYTHON_SKIP_DIRS, is_plain_file, stack};
 
 /// Packages the sandbox replaces with a stand-in of its own, and why. Each needs an install
 /// script for its native part, and those are never run.
