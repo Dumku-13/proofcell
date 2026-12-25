@@ -31,7 +31,8 @@ let db;
 function reset({ empty = false, fastapi = process.env.MOCK_FASTAPI === "1", semgrep = process.env.MOCK_SEMGREP ?? "ready", docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, refused = false, strict = false, leftBehind = false, endpoints = 0 } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
   // "fail" is a missing Semgrep whose installation will not work.
-  const scanner = { state: semgrep === "fail" ? "missing" : semgrep, fails: semgrep === "fail", error: null };
+  // `fail`: the installation fails. `broken`: installed, and every run of it fails.
+  const scanner = { state: semgrep === "fail" ? "missing" : semgrep === "broken" ? "ready" : semgrep, fails: semgrep === "fail", broken: semgrep === "broken", error: null };
   db = { semgrep: scanner, docker, flood, deps, map, crash, standins, refused, strict, leftBehind, endpoints, checked: new Map(), settings: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
   if (fastapi) addProject(MOCK_FASTAPI, "mock-fastapi");
@@ -75,6 +76,14 @@ const semgrepStatus = () => ({
   download_mb: 410,
   error: db.semgrep.error,
 });
+
+/** Why Semgrep would not check the files of a run, or null. */
+function semgrepGap() {
+  const { state } = semgrepStatus();
+  if (state === "unavailable") return { outcome: "skipped", why: "Docker is not running" };
+  if (state !== "ready") return { outcome: "skipped", why: "it is not installed" };
+  return db.semgrep.broken ? { outcome: "inconclusive", why: "it failed: mock: the scanner ended without a report" } : null;
+}
 
 function installSemgrep(body) {
   if (body.allow_network !== true) throw new Problem(400, "allow_network must be true.");
@@ -946,7 +955,7 @@ async function simulate(run, project, endpoint) {
     if (suites.includes("static") && !refused) {
       const before = run.findings.length;
       for (const p of problems.filter((x) => x.trace.length && !project.name.includes("fixed"))) {
-        if (python(project) && semgrepStatus().state !== "ready") continue;
+        if (python(project) && semgrepGap()) continue;
         const own = inStack(project, finding(project.id, run.session.id, endpoint, p, "static"));
         const f = python(project) ? { ...own, tool: "semgrep" } : own;
         run.findings.push(f);
@@ -955,9 +964,11 @@ async function simulate(run, project, endpoint) {
       }
       const added = run.findings.length - before;
       const title = "Source analysis of the files this endpoint uses";
-      if (python(project) && semgrepStatus().state !== "ready") {
-        check("static", title, "static", "inconclusive", 0, "Semgrep is not installed, so no file was read. Install it and run again.");
-      } else check("static", title, "static", added ? "failed" : "passed", 0, `4 files read, ${added} findings`);
+      const gap = semgrepGap();
+      if (python(project) && gap) check("static", title, "static", "inconclusive", 0, "0 files read, 0 findings");
+      else check("static", title, "static", added ? "failed" : "passed", 0, `4 files read, ${added} findings`);
+      // As the server's: a check of its own, only where Semgrep did not check the files.
+      if (gap) check("static.semgrep", "Second source analysis, by Semgrep", "static", gap.outcome, 0, `Semgrep did not check these files: ${gap.why}`);
     }
 
     setStatus(run, "cleaning");

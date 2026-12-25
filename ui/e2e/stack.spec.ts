@@ -67,8 +67,21 @@ test("a run without Semgrep never shows the source as tested", async ({ page }) 
   const run = await runOf(page, await fastapiProject(page), "GET /users/search");
   await page.goto(`/runs/${run}/result`);
   await expect(page.getByText("Source not tested.")).toBeVisible();
+  // The reason is Semgrep's own note, not the count of files, and it is said once.
+  const summary = page.getByRole("region", { name: "Summary" });
+  await expect(summary).toContainText("Semgrep did not check these files: it is not installed");
+  await expect(summary).not.toContainText("0 files read");
+  await expect(summary.getByText(/not installed/)).toHaveCount(1);
   await expect(semgrep(page).getByRole("button", { name: "Install Semgrep" })).toBeVisible();
   await expectNoViolations(page);
+});
+
+test("a run in which Semgrep failed says that it did", async ({ page }) => {
+  await reset(page, { fastapi: true, semgrep: "broken" });
+  const run = await runOf(page, await fastapiProject(page), "GET /users/search");
+  await page.goto(`/runs/${run}/result`);
+  await expect(page.getByText("Source not tested.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Summary" })).toContainText("Semgrep did not check these files: it failed");
 });
 
 test("an Express project offers Semgrep without calling its source untested", async ({ page }) => {
