@@ -23,6 +23,8 @@ pub(crate) struct Requirement {
     pub version: Option<String>,
     pub dev: bool,
     pub source: Source,
+    /// The project says in so many words that this one is from pypi.org.
+    pub from_pypi: bool,
 }
 
 #[derive(Default)]
@@ -77,6 +79,7 @@ pub(crate) fn requirement(line: &str, dev: bool) -> Option<Requirement> {
         extras,
         version,
         dev,
+        from_pypi: false,
         source: if by_address {
             Source::Address
         } else {

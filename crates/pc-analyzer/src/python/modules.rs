@@ -80,7 +80,10 @@ impl Modules {
         let mut bases = vec!["", "src"];
         let mut dir = parent(from);
         while !dir.is_empty() {
-            bases.push(dir);
+            // Inside a package, Python finds a plain name on the path, not next door.
+            if !self.by_path.contains_key(&join(dir, "__init__.py")) {
+                bases.push(dir);
+            }
             dir = parent(dir);
         }
         bases.dedup();

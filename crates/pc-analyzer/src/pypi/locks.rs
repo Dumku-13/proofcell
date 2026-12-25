@@ -32,8 +32,32 @@ fn lines(list: Option<&Value>, dev: bool, into: &mut Vec<Requirement>) {
     }
 }
 
+/// The indexes a file defines, by name, and whether each is pypi.org.
+type Indexes = BTreeMap<String, bool>;
+
+fn indexes(list: Option<&Value>) -> Indexes {
+    let tables = list.and_then(Value::as_array).into_iter().flatten();
+    tables
+        .filter_map(Value::as_table)
+        .filter_map(|source| {
+            let name = source.get("name")?.as_str()?.to_ascii_lowercase();
+            let url = source.get("url").and_then(Value::as_str);
+            // Without an address, only the name `pypi` can mean pypi.org.
+            let pypi = url.map_or(name == "pypi", is_pypi);
+            Some((name, pypi))
+        })
+        .collect()
+}
+
+/// Whether the index of this name is pypi.org, which is also what `pypi` means when the
+/// file does not say otherwise.
+fn is_pypi_index(indexes: &Indexes, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    indexes.get(&name).copied().unwrap_or(name == "pypi")
+}
+
 /// `name = "^1"` and `name = { git = .. }`, as Poetry and Pipenv write them.
-fn keyed(list: Option<&Table>, dev: bool, into: &mut Vec<Requirement>) {
+fn keyed(list: Option<&Table>, dev: bool, indexes: &Indexes, into: &mut Vec<Requirement>) {
     for (name, spec) in list.into_iter().flatten() {
         if name == "python" || !valid_name(name) {
             continue;
@@ -50,9 +74,18 @@ fn keyed(list: Option<&Table>, dev: bool, into: &mut Vec<Requirement>) {
         };
         let fields = tables.first().copied();
         let has = |key: &str| tables.iter().any(|t| t.contains_key(key));
+        let named: Vec<&Value> = tables
+            .iter()
+            .flat_map(|t| [t.get("source"), t.get("index")])
+            .flatten()
+            .collect();
+        let from_pypi = !named.is_empty()
+            && named
+                .iter()
+                .all(|n| n.as_str().is_some_and(|n| is_pypi_index(indexes, n)));
         let source = if !readable || ["git", "path", "url", "file"].iter().any(|k| has(k)) {
             Source::Address
-        } else if has("source") || has("index") {
+        } else if !named.is_empty() && !from_pypi {
             Source::OtherIndex
         } else {
             Source::PyPi
@@ -77,6 +110,7 @@ fn keyed(list: Option<&Table>, dev: bool, into: &mut Vec<Requirement>) {
             }),
             dev,
             source,
+            from_pypi: from_pypi && source == Source::PyPi,
         });
     }
 }
@@ -97,13 +131,16 @@ pub(crate) fn pyproject(file: &Table) -> Found {
         lines(Some(list), true, into);
     }
     if let Some(poetry) = table(file, &["tool", "poetry"]) {
-        keyed(table(poetry, &["dependencies"]), false, into);
-        keyed(table(poetry, &["dev-dependencies"]), true, into);
+        let sources = indexes(poetry.get("source"));
+        keyed(table(poetry, &["dependencies"]), false, &sources, into);
+        keyed(table(poetry, &["dev-dependencies"]), true, &sources, into);
         for (_, group) in table(poetry, &["group"]).into_iter().flatten() {
             let dependencies = group.as_table().and_then(|g| table(g, &["dependencies"]));
-            keyed(dependencies, true, into);
+            keyed(dependencies, true, &sources, into);
         }
-        found.other_index |= poetry.contains_key("source");
+        // Naming pypi.org itself adds no other index.
+        found.other_index |= poetry.contains_key("source")
+            && (sources.is_empty() || sources.values().any(|pypi| !pypi));
     }
     found.other_index |= table(file, &["tool", "pdm"]).is_some_and(|p| p.contains_key("source"));
     // Where `uv` is told to take packages from.
@@ -111,10 +148,18 @@ pub(crate) fn pyproject(file: &Table) -> Found {
         found.other_index |= ["index", "index-url", "extra-index-url", "find-links"]
             .iter()
             .any(|k| uv.contains_key(*k));
-        for (name, _) in table(uv, &["sources"]).into_iter().flatten() {
+        let defined = indexes(uv.get("index"));
+        for (name, spec) in table(uv, &["sources"]).into_iter().flatten() {
+            let index = spec.as_table().filter(|t| t.len() == 1);
+            let index = index.and_then(|t| t.get("index")?.as_str());
+            let pypi = index.is_some_and(|i| is_pypi_index(&defined, i));
             for requirement in &mut found.requirements {
                 if normalized(&requirement.name) == normalized(name) {
-                    requirement.source = Source::Address;
+                    if pypi {
+                        requirement.from_pypi = true;
+                    } else {
+                        requirement.source = Source::Address;
+                    }
                 }
             }
         }
@@ -124,12 +169,10 @@ pub(crate) fn pyproject(file: &Table) -> Found {
 
 pub(crate) fn pipfile(file: &Table) -> Found {
     let mut found = Found::default();
-    keyed(table(file, &["packages"]), false, &mut found.requirements);
-    keyed(
-        table(file, &["dev-packages"]),
-        true,
-        &mut found.requirements,
-    );
+    let defined = indexes(file.get("source"));
+    let into = &mut found.requirements;
+    keyed(table(file, &["packages"]), false, &defined, into);
+    keyed(table(file, &["dev-packages"]), true, &defined, into);
     let sources = file.get("source").and_then(Value::as_array);
     found.other_index = sources.into_iter().flatten().any(|s| {
         let url = s.as_table().and_then(|t| t.get("url"));
@@ -288,11 +331,16 @@ fn poetry_lock(text: &str) -> Result<Vec<Locked>, &'static str> {
 
 fn pipfile_lock(text: &str) -> Result<Vec<Locked>, &'static str> {
     let file: serde_json::Value = serde_json::from_str(text).map_err(|_| BAD)?;
-    let other_index = file["_meta"]["sources"]
+    let sources: Vec<(&str, bool)> = file["_meta"]["sources"]
         .as_array()
         .into_iter()
         .flatten()
-        .any(|s| !s["url"].as_str().is_some_and(is_pypi));
+        .map(|s| {
+            let pypi = s["url"].as_str().is_some_and(is_pypi);
+            (s["name"].as_str().unwrap_or_default(), pypi)
+        })
+        .collect();
+    let other_index = sources.iter().any(|(_, pypi)| !pypi);
     let mut found = Vec::new();
     for (section, dev) in [("default", false), ("develop", true)] {
         for (name, entry) in file[section].as_object().into_iter().flatten() {
@@ -312,7 +360,14 @@ fn pipfile_lock(text: &str) -> Result<Vec<Locked>, &'static str> {
             found.push(Locked {
                 name: normalized(name),
                 version: version.unwrap_or("unknown").to_owned(),
-                unknown: match (by_address, other_index) {
+                // An entry may say which of the sources it is from.
+                unknown: match (
+                    by_address,
+                    other_index
+                        && !entry["index"]
+                            .as_str()
+                            .is_some_and(|i| sources.contains(&(i, true))),
+                ) {
                     (true, _) => Some(BY_ADDRESS),
                     (false, true) => Some(PRIVATE),
                     _ => None,

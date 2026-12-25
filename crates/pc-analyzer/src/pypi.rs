@@ -64,6 +64,11 @@ pub(crate) struct Declared {
 }
 
 impl Declared {
+    /// Whether it is written down that this package is from pypi.org.
+    pub fn proven(&self, name: &str) -> bool {
+        self.packages.get(name).is_some_and(|r| r.from_pypi) || self.locked.get(name) == Some(&None)
+    }
+
     fn add(&mut self, requirement: Requirement) {
         let key = normalized(&requirement.name);
         match self.packages.get_mut(&key) {
@@ -73,6 +78,7 @@ impl Declared {
                 if known.version.is_none() {
                     known.version = requirement.version;
                 }
+                known.from_pypi |= requirement.from_pypi;
                 if requirement.source != Source::PyPi {
                     known.source = requirement.source;
                 }
@@ -93,12 +99,55 @@ fn text(root: &Path, name: &str) -> Result<Option<String>, String> {
     }))
 }
 
-/// Every list of packages the project keeps: what it asks for, not what gets installed.
-pub(crate) fn declared(root: &Path) -> Declared {
+/// The folders above `file` in the project, the nearest first, the root last.
+pub(crate) fn folders_above(file: &str) -> Vec<String> {
+    let mut folders = Vec::new();
+    let mut at = file;
+    while let Some((folder, _)) = at.rsplit_once('/') {
+        folders.push(folder.to_owned());
+        at = folder;
+    }
+    folders.push(String::new());
+    folders
+}
+
+fn within(folder: &str, name: &str) -> String {
+    match folder {
+        "" => name.to_owned(),
+        _ => format!("{folder}/{name}"),
+    }
+}
+
+/// Every list of packages kept in these folders of the project: what it asks for, not what
+/// gets installed.
+pub(crate) fn declared(root: &Path, folders: &[String]) -> Declared {
     let mut declared = Declared::default();
+    for folder in folders {
+        add_folder(&root.join(folder), &mut declared);
+    }
+    // After all lists, so that what a lockfile reaches is known.
+    for folder in folders {
+        let root = root.join(folder);
+        for name in LOCKFILES {
+            let Ok(Some(text)) = text(&root, name) else {
+                continue;
+            };
+            if let Ok(packages) = locks::read(name, &text, &declared) {
+                for package in packages {
+                    let known = declared.locked.entry(package.dependency.name).or_default();
+                    *known = known.or(package.unknown_source);
+                }
+                break;
+            }
+        }
+    }
+    declared
+}
+
+fn add_folder(root: &Path, declared: &mut Declared) {
     let listed = requirements::read(root);
-    declared.other_index = listed.other_index;
-    declared.listed = listed.files > 0;
+    declared.other_index |= listed.other_index;
+    declared.listed |= listed.files > 0;
     for requirement in listed.requirements {
         declared.add(requirement);
     }
@@ -124,19 +173,6 @@ pub(crate) fn declared(root: &Path) -> Declared {
         }
     }
     declared.other_index |= index_settings(root);
-    for name in LOCKFILES {
-        let Ok(Some(text)) = text(root, name) else {
-            continue;
-        };
-        if let Ok(packages) = locks::read(name, &text, &declared) {
-            for package in packages {
-                let known = declared.locked.entry(package.dependency.name).or_default();
-                *known = known.or(package.unknown_source);
-            }
-            break;
-        }
-    }
-    declared
 }
 
 /// Whether `uv` or `pip` are told of another place to take packages from.
@@ -183,7 +219,7 @@ fn unknown_source(requirement: &Requirement, other_index: bool) -> Option<&'stat
     match requirement.source {
         Source::Address => Some(BY_ADDRESS),
         Source::OtherIndex => Some(NOT_PYPI),
-        Source::PyPi => other_index.then_some(PRIVATE),
+        Source::PyPi => (other_index && !requirement.from_pypi).then_some(PRIVATE),
     }
 }
 
@@ -202,30 +238,46 @@ fn sorted(mut packages: Vec<Installed>) -> Vec<Installed> {
 
 /// The installed packages, like [`npm::inventory`]: from `uv.lock`, `poetry.lock` or
 /// `Pipfile.lock`, otherwise from the pinned lines of `requirements*.txt`.
+/// Lists are read at the root and in the folders above the app, such as `backend/`.
 pub fn inventory(root: &Path) -> Result<Inventory, String> {
-    let declared = declared(root);
+    let folders = crate::python::app_folders(root);
+    let declared = declared(root, &folders);
     let mut unreadable = None;
-    for name in LOCKFILES {
-        let Some(text) = text(root, name)? else {
-            continue;
-        };
-        match locks::read(name, &text, &declared) {
-            Ok(packages) => {
-                return Ok(Inventory {
-                    lockfile: Some(name.to_owned()),
-                    packages: sorted(packages),
-                    unreadable: None,
-                    unlisted: Vec::new(),
-                });
+    let mut lockfile = None;
+    let mut locked = Vec::new();
+    for folder in &folders {
+        for name in LOCKFILES {
+            let Some(text) = text(&root.join(folder), name)? else {
+                continue;
+            };
+            match locks::read(name, &text, &declared) {
+                Ok(packages) => {
+                    lockfile.get_or_insert_with(|| within(folder, name));
+                    locked.extend(packages);
+                }
+                Err(why) => {
+                    unreadable.get_or_insert((within(folder, name), why.to_owned()));
+                }
             }
-            Err(why) => {
-                unreadable = Some((name.to_owned(), why.to_owned()));
-                break;
-            }
+            break;
         }
     }
+    if lockfile.is_some() {
+        return Ok(Inventory {
+            lockfile,
+            packages: sorted(locked),
+            unreadable,
+            unlisted: Vec::new(),
+        });
+    }
 
-    let listed = requirements::read(root);
+    let mut listed = requirements::Listed::default();
+    for folder in &folders {
+        let found = requirements::read(&root.join(folder));
+        listed.files += found.files;
+        listed.requirements.extend(found.requirements);
+        listed.unlisted.extend(found.unlisted);
+    }
     let mut packages = Vec::new();
     let mut unlisted: Vec<(String, String)> = listed.unlisted.clone();
     let mut pinned = BTreeSet::new();

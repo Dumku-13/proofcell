@@ -77,9 +77,7 @@ pub(crate) fn build(
         &endpoint.id,
         NodeStatus::Real,
         Some(&endpoint.file),
-        usage.unknown.map(|why| {
-            format!("everything the app loads is counted as used by this endpoint: {why}")
-        }),
+        note_of(usage.unknown, &route.gaps, &project.gaps),
     );
     b.mark(&root, true);
 
@@ -303,7 +301,7 @@ pub(crate) fn build(
             if matches!(top, "sqlite3" | "aiosqlite") {
                 sqlite(&mut b, &mut uncertain, &from, mark);
             }
-            let Some(package) = package_of(dotted, &project.declared) else {
+            let Some(package) = package_of(dotted, &selection.declared) else {
                 continue;
             };
             let (status, note) = if let Some(reason) = selection.not_installed.get(&package) {
@@ -403,6 +401,16 @@ pub(crate) fn build(
         node.use_uncertain = node.used_by_endpoint == Some(true) && uncertain.contains(&node.id);
     }
     b.graph
+}
+
+/// What is to be said about the endpoint as a whole.
+fn note_of(unknown: Option<&str>, own: &[String], project: &[String]) -> Option<String> {
+    let unknown = unknown
+        .map(|why| format!("everything the app loads is counted as used by this endpoint: {why}"));
+    let mut said: Vec<String> = unknown.into_iter().collect();
+    said.extend(own.iter().cloned());
+    said.extend(project.iter().cloned());
+    (!said.is_empty()).then(|| said.join("; "))
 }
 
 const INSTALLED: &str =

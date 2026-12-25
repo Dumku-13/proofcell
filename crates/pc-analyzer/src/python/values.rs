@@ -1,7 +1,7 @@
 //! Example values for inputs: from `Literal`, enums, defaults, bounds and `examples=`.
 //! Never a secret, and nothing that opens a door of an endpoint closed to some.
 
-use super::interp::{Def, Interp, Val, Written};
+use super::interp::{Interp, Val, Written};
 use super::syntax::{Args, children, field, last_name, string_value, unwrapped, walk};
 use super::types::{Kind, Scalar};
 use crate::examples::is_plain;
@@ -30,8 +30,6 @@ pub(crate) enum Rank {
 pub(crate) struct Example {
     pub rank: Rank,
     pub text: String,
-    /// The name an enum member has in the code.
-    pub member: Option<String>,
 }
 
 fn shape(kind: Scalar) -> Option<&'static str> {
@@ -56,8 +54,8 @@ pub(crate) fn examples<'a>(
     calls: &[Written<'a>],
 ) -> Vec<Example> {
     let mut found = Vec::new();
-    let mut add = |rank, text: String, member| {
-        found.push(Example { rank, text, member });
+    let mut add = |rank, text: String| {
+        found.push(Example { rank, text });
     };
     let mut bounds: (Option<i64>, Option<i64>) = (None, None);
     let mut defaults: Vec<(Node<'a>, usize)> = default.into_iter().collect();
@@ -83,7 +81,7 @@ pub(crate) fn examples<'a>(
         }
         for value in given {
             if let Some(text) = interp.literal(value, call.file) {
-                add(Rank::Given, text, None);
+                add(Rank::Given, text);
             }
         }
         // `Query("a")`: the first argument is the default.
@@ -91,21 +89,21 @@ pub(crate) fn examples<'a>(
             defaults.push((value, call.file));
         }
     }
-    if let Kind::Choices(values, members) = kind {
-        for (at, value) in values.iter().enumerate() {
-            add(Rank::Listed, value.clone(), members.get(at).cloned());
+    if let Kind::Choices(values) = kind {
+        for value in values {
+            add(Rank::Listed, value.clone());
         }
     }
     for (node, file) in defaults {
         // Not a `Query(...)` call, `None` or `...`.
         if let Some(text) = interp.literal(node, file) {
-            add(Rank::Default, text, None);
-        } else if let Kind::Choices(..) = kind
+            add(Rank::Default, text);
+        } else if let Kind::Choices(_) = kind
             && node.kind() == "attribute"
         {
             let mut ctx = super::interp::Ctx::module(file);
             if let Val::Str(text) = interp.read_value(node, &mut ctx) {
-                add(Rank::Default, text.to_string(), None);
+                add(Rank::Default, text.to_string());
             }
         }
     }
@@ -117,65 +115,29 @@ pub(crate) fn examples<'a>(
             _ => shape(*scalar).map(|s| (Rank::Kind, s.to_owned())),
         };
         if let Some((rank, text)) = value {
-            add(rank, text, None);
+            add(rank, text);
         }
     }
     found
 }
 
-/// The text of the functions that run for an endpoint, to see what they speak of.
-pub(crate) struct Spoken<'a> {
-    texts: Vec<&'a str>,
-}
-
-impl<'a> Spoken<'a> {
-    pub fn new(files: &'a [SourceFile], functions: &[Def<'a>]) -> Self {
-        let texts = functions
-            .iter()
-            .map(|f| files[f.file].text(f.node))
-            .collect();
-        Self { texts }
-    }
-
-    fn mentions(&self, example: &Example) -> bool {
-        let quoted = [
-            format!("\"{}\"", example.text),
-            format!("'{}'", example.text),
-        ];
-        let member = example.member.as_ref().map(|m| format!(".{m}"));
-        self.texts.iter().any(|text| {
-            quoted.iter().any(|q| text.contains(q.as_str()))
-                || member.as_ref().is_some_and(|m| {
-                    text.match_indices(m.as_str()).any(|(at, _)| {
-                        let after = text[at + m.len()..].chars().next();
-                        !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-                    })
-                })
-        })
-    }
-}
-
-/// What of `found` is told. `closed` is given when the endpoint refuses some callers: then
-/// only the shape of a value, and a value that is the only kind accepted and that the code
-/// does not speak of, so that no value which opens a door is ever handed out.
+/// What of `found` is told. An endpoint that refuses some callers is `closed`: the value it
+/// compares with can stand anywhere in the project, or be put together while running, so
+/// only the shape of a value is told, and never of a yes-or-no, where either one may be it.
 pub(crate) fn told(
     name: &str,
     mut found: Vec<Example>,
-    closed: Option<&Spoken<'_>>,
+    closed: bool,
     secrets: &HashSet<String>,
 ) -> Vec<String> {
     if is_secret_name(name) {
         return Vec::new();
     }
     found.retain(|e| {
-        let kind = e.rank == Rank::Kind;
+        let shape = e.rank == Rank::Kind;
         is_plain(&e.text)
-            && (kind || !secrets.contains(&e.text))
-            && closed.is_none_or(|spoken| {
-                kind || (e.rank == Rank::Listed
-                    && !e.text.chars().all(|c| c.is_ascii_digit())
-                    && !spoken.mentions(e))
-            })
+            && (shape || !secrets.contains(&e.text))
+            && (!closed || (shape && e.text != "true"))
     });
     found.sort_by_key(|e| e.rank);
     let mut out: Vec<String> = Vec::new();

@@ -420,12 +420,20 @@ fn source_that_nests_without_end_is_read_without_crashing() {
     blocks.push_str(&format!("{}pass\n", " ".repeat(1_200)));
     blocks.push_str("class Settings(BaseSettings):\n    name: str\n");
     for source in [parens, calls, blocks] {
-        let dir = project(&[("main.py", &source)]);
-        let workspace = Workspace::open(dir.path()).unwrap();
-        for e in workspace.endpoints() {
-            workspace.plan(&e).unwrap();
-            workspace.trace(&e).unwrap();
-        }
+        reads_without_crashing(&source);
+    }
+}
+
+#[test]
+fn source_that_is_very_deep_is_read_in_little_time() {
+    let attributes = format!("x = a{}\n", ".a".repeat(100_000));
+    let calls = format!("x = {}1{}\n", "int(".repeat(100_000), ")".repeat(100_000));
+    for deep in [attributes, calls] {
+        let started = std::time::Instant::now();
+        reads_without_crashing(&format!(
+            "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/a')\ndef a():\n    {deep}"
+        ));
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     }
 }
 
@@ -486,9 +494,11 @@ fn a_name_that_may_be_private_is_not_taken_from_pypi() {
         vec![("requirements.txt", PINS), ("pyproject.toml", "[[[")],
     ] {
         let packages = packages_with(&lists);
-        assert!(!has(&packages, "shop-internal"), "{lists:?}: {packages:?}");
-        // Names everyone knows belong to their authors on pypi.org.
-        assert!(has(&packages, "requests"), "{lists:?}: {packages:?}");
+        // Nothing unproven, well-known names included; only what FastAPI cannot run without.
+        assert!(has(&packages, "fastapi"), "{lists:?}: {packages:?}");
+        for name in ["shop-internal", "requests", "pyyaml"] {
+            assert!(!has(&packages, name), "{lists:?}: {packages:?}");
+        }
     }
 
     // A lockfile says where each one comes from.
@@ -500,4 +510,502 @@ source = { registry = "https://pkgs.shop.test/simple" }
 "#;
     let locked = packages_with(&[("requirements.txt", PINS), ("uv.lock", lock)]);
     assert!(!has(&locked, "shop-internal"), "{locked:?}");
+}
+
+#[test]
+fn a_project_module_in_a_package_does_not_hide_the_library_of_its_name() {
+    let dir = project(&[
+        ("requirements.txt", "fastapi\nredis==5.0.0\n"),
+        ("app/__init__.py", ""),
+        ("app/core/__init__.py", ""),
+        (
+            "app/core/redis.py",
+            "import redis\nclient = redis.Redis()\n",
+        ),
+        (
+            "app/main.py",
+            "from fastapi import FastAPI\nfrom app.core.redis import client\napp = FastAPI()\n\n\
+             @app.get('/a')\ndef a():\n    client.get('a')\n",
+        ),
+    ]);
+    let workspace = Workspace::open(dir.path()).unwrap();
+    let list = workspace.endpoints();
+    let plan = workspace.plan(endpoint(&list, "GET /a")).unwrap();
+    assert!(
+        plan.packages.contains(&"redis".to_owned()),
+        "{:?}",
+        plan.packages
+    );
+}
+
+#[test]
+fn a_closed_endpoint_tells_only_the_shape_of_a_value() {
+    let dir = project(&[
+        (
+            "roles.py",
+            r#"
+from enum import Enum
+
+class Role(str, Enum):
+    admin = "admin"
+    user = "user"
+
+PRIVILEGED = Role.admin
+KEY = "letmein"
+
+def is_admin(role):
+    return role == PRIVILEGED
+"#,
+        ),
+        (
+            "main.py",
+            r#"
+from typing import Literal
+from fastapi import FastAPI, HTTPException
+from roles import Role, KEY, is_admin
+
+app = FastAPI()
+
+@app.get("/a")
+def a(role: Role, mode: Literal["letmein", "other"], debug: bool, page: int):
+    if not is_admin(role) or mode != KEY:
+        raise HTTPException(403)
+"#,
+        ),
+    ]);
+    let list = Workspace::open(dir.path()).unwrap().endpoints();
+    let a = endpoint(&list, "GET /a");
+    for p in &a.params {
+        let expected: &[&str] = if p.name == "page" { &["1"] } else { &[] };
+        assert_eq!(p.examples, expected, "{}", p.name);
+    }
+}
+
+fn reads_without_crashing(source: &str) {
+    let dir = project(&[("main.py", source)]);
+    let workspace = Workspace::open(dir.path()).unwrap();
+    for e in workspace.endpoints() {
+        workspace.plan(&e).unwrap();
+        workspace.trace(&e).unwrap();
+    }
+}
+
+const START: &str = "from fastapi import FastAPI\nrouter = 1\n";
+const ROUTE: &str = "\n@app.get('/a')\ndef a():\n    pass\n";
+
+#[test]
+fn a_chain_of_assignments_does_not_exhaust_the_stack() {
+    let chain = "a = ".repeat(100_000);
+    reads_without_crashing(&format!("{START}app = FastAPI()\n{chain}1\n{ROUTE}"));
+}
+
+#[test]
+fn a_list_of_itself_is_not_walked_without_end() {
+    let doubled = "x = [x, x]\n".repeat(40);
+    let nested = "y = [y]\n".repeat(30_000);
+    reads_without_crashing(&format!(
+        "{START}x = 1\ny = 1\n{doubled}{nested}app = FastAPI(on_startup=x, lifespan=y)\n{ROUTE}"
+    ));
+}
+
+#[test]
+fn values_that_keep_each_other_do_not_exhaust_the_stack() {
+    let kept = "    a = f(a)\n".repeat(60_000);
+    let nested = "    def f():\n        pass\n".repeat(5_000);
+    let many: String = (0..20_000)
+        .map(|n| format!("    v{n} = dict()\n"))
+        .collect();
+    reads_without_crashing(&format!(
+        "{START}def make():\n    a = 1\n{kept}{nested}{many}    return FastAPI()\n\napp = make()\n{ROUTE}"
+    ));
+}
+
+/// The endpoint, the note of its map and whether anything but shapes is told of it.
+fn looked_at(source: &str, id: &str) -> (Endpoint, String, bool) {
+    let dir = project(&[("main.py", source)]);
+    let workspace = Workspace::open(dir.path()).unwrap();
+    let found = endpoint(&workspace.endpoints(), id).clone();
+    let map = workspace.trace(&found).unwrap();
+    let root = map.nodes.iter().find(|n| n.label == found.id).unwrap();
+    let open = found.params.iter().any(|p| p.examples == ["red"]);
+    (found, root.note.clone().unwrap_or_default(), open)
+}
+
+const COLOR: &str = r#"
+from typing import Literal
+from fastapi import FastAPI, APIRouter, Depends
+from starlette.middleware import Middleware
+from fastapi.middleware.cors import CORSMiddleware
+import guards
+
+def nothing():
+    pass
+"#;
+
+#[test]
+fn what_stands_in_front_and_cannot_be_read_closes_an_endpoint() {
+    let route = "@app.get('/a')\ndef a(color: Literal['red']):\n    pass\n";
+    let open = format!(
+        "{COLOR}app = FastAPI(middleware=[Middleware(CORSMiddleware)], dependencies=[Depends(nothing)])\n{route}"
+    );
+    let (_, note, is_open) = looked_at(&open, "GET /a");
+    assert!(is_open && note.is_empty(), "{note}");
+    for (app, said) in [
+        ("app = FastAPI(middleware=[Middleware(guards.Auth)])\n", ""),
+        ("app = FastAPI(middleware=guards.stack())\n", "middleware"),
+        ("app = FastAPI(dependencies=guards.all)\n", "dependencies"),
+        (
+            "app = FastAPI(dependencies=[*guards.all])\n",
+            "dependencies",
+        ),
+        ("app = FastAPI(**guards.options)\n", "arguments"),
+        ("app = FastAPI()\napp.add_middleware(guards.Auth)\n", ""),
+    ] {
+        let (_, note, is_open) = looked_at(&format!("{COLOR}{app}{route}"), "GET /a");
+        assert!(!is_open, "{app}");
+        assert!(note.contains(said), "{app}: {note}");
+    }
+    let decorated = format!(
+        "{COLOR}app = FastAPI()\n@app.get('/a')\n@guards.require_admin\ndef a(color: Literal['red']):\n    pass\n"
+    );
+    let (found, note, is_open) = looked_at(&decorated, "GET /a");
+    assert!(!is_open && note.contains("require_admin"), "{note}");
+    assert_eq!(found.middlewares, ["require_admin"]);
+    let included = format!(
+        "{COLOR}app = FastAPI()\nrouter = APIRouter()\n@router.get('/a')\ndef a(color: Literal['red']):\n    pass\n\
+         app.include_router(router, dependencies=guards.all)\n"
+    );
+    let (_, note, is_open) = looked_at(&included, "GET /a");
+    assert!(!is_open && note.contains("dependencies"), "{note}");
+}
+
+#[test]
+fn a_route_that_cannot_be_placed_or_followed_is_said_not_dropped() {
+    let start = "import os\nfrom fastapi import FastAPI, APIRouter\napp = FastAPI()\n\n\
+                 @app.get('/ok')\ndef ok():\n    pass\n\n";
+    for (rest, said) in [
+        (
+            "r = APIRouter(prefix=os.environ['P'])\n@r.get('/x')\ndef x():\n    pass\napp.include_router(r)\n",
+            "prefix",
+        ),
+        (
+            "r = APIRouter()\n@r.get('/x')\ndef x():\n    pass\napp.include_router(r, prefix=os.environ['P'])\n",
+            "put under",
+        ),
+        (
+            "sub = FastAPI()\n@sub.get('/x')\ndef x():\n    pass\napp.mount(os.environ['P'], sub)\n",
+            "put under",
+        ),
+        (
+            "class Views:\n    router = APIRouter()\n\n    @router.get('/x')\n    def x(self):\n        pass\n",
+            "not followed",
+        ),
+        (
+            "class Views:\n    def __init__(self):\n        self.router = APIRouter()\n        \
+             self.router.add_api_route('/x', self.x)\n",
+            "not followed",
+        ),
+    ] {
+        let dir = project(&[("main.py", &format!("{start}{rest}"))]);
+        let workspace = Workspace::open(dir.path()).unwrap();
+        let list = workspace.endpoints();
+        let ids: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["GET /ok"], "{rest}");
+        let map = workspace.trace(&list[0]).unwrap();
+        let root = map.nodes.iter().find(|n| n.label == "GET /ok").unwrap();
+        let note = root.note.clone().unwrap_or_default();
+        assert!(note.contains(said), "{rest}: {note}");
+    }
+}
+
+#[test]
+fn a_project_too_large_to_run_through_closes_its_endpoints() {
+    let busy = "x = 1\n".repeat(150_000);
+    let source = format!(
+        "{COLOR}app = FastAPI()\n@app.get('/a')\ndef a(color: Literal['red']):\n    pass\n"
+    );
+    let dir = project(&[
+        ("main.py", &source),
+        ("z1.py", &busy),
+        ("z2.py", &busy),
+        ("z3.py", &busy),
+    ]);
+    let workspace = Workspace::open(dir.path()).unwrap();
+    let found = endpoint(&workspace.endpoints(), "GET /a").clone();
+    assert!(found.params[0].examples.is_empty(), "{:?}", found.params);
+    let map = workspace.trace(&found).unwrap();
+    let note = map
+        .nodes
+        .iter()
+        .find(|n| n.label == "GET /a")
+        .unwrap()
+        .note
+        .clone();
+    assert!(note.unwrap_or_default().contains("too large"));
+}
+
+#[test]
+fn a_folder_of_the_projects_own_does_not_hide_the_installed_package() {
+    let dir = project(&[
+        (
+            "requirements.txt",
+            "fastapi\nalembic\nsqlmodel\ngoogle-generativeai\n",
+        ),
+        ("alembic/env.py", "x = 1\n"),
+        (
+            "main.py",
+            "from alembic import command\nimport alembic.config\nimport sqlalchemy\n\
+             from google import generativeai\nfrom fastapi import FastAPI\napp = FastAPI()\n\n\
+             @app.get('/a')\ndef a():\n    command, alembic, sqlalchemy, generativeai\n",
+        ),
+    ]);
+    let workspace = Workspace::open(dir.path()).unwrap();
+    let list = workspace.endpoints();
+    let packages = workspace.plan(endpoint(&list, "GET /a")).unwrap().packages;
+    assert_eq!(
+        packages,
+        ["alembic", "fastapi", "google-generativeai", "sqlalchemy"]
+    );
+}
+
+#[test]
+fn a_name_imported_as_another_counts_as_used() {
+    let dir = project(&[
+        (
+            "main.py",
+            "from fastapi import FastAPI\nfrom lib import real as other\napp = FastAPI()\n\n\
+                     @app.get('/a')\ndef a():\n    other()\n",
+        ),
+        (
+            "lib.py",
+            "from deep import thing\n\ndef real():\n    thing()\n",
+        ),
+        ("deep.py", "def thing():\n    pass\n"),
+    ]);
+    let workspace = Workspace::open(dir.path()).unwrap();
+    let list = workspace.endpoints();
+    let map = workspace.trace(endpoint(&list, "GET /a")).unwrap();
+    let deep = map.nodes.iter().find(|n| n.label == "deep.py").unwrap();
+    assert_eq!(deep.used_by_endpoint, Some(true));
+    assert!(!deep.use_uncertain, "{deep:?}");
+}
+
+#[test]
+fn lists_beside_the_app_are_read_and_pypi_named_as_an_index_is_pypi() {
+    const MAIN: &str = "import requests\nimport yaml\nfrom fastapi import FastAPI\napp = FastAPI()\n\n\
+                        @app.get('/a')\ndef a():\n    pass\n";
+    let plan = |files: &[(&str, &str)]| {
+        let dir = project(files);
+        let workspace = Workspace::open(dir.path()).unwrap();
+        let list = workspace.endpoints();
+        let packages = workspace.plan(endpoint(&list, "GET /a")).unwrap().packages;
+        let inventory = crate::pypi::inventory(dir.path()).unwrap();
+        (packages, inventory)
+    };
+    let (packages, inventory) = plan(&[
+        ("backend/main.py", MAIN),
+        (
+            "backend/requirements.txt",
+            "fastapi==0.115.0\nrequests==2.32.0\npyyaml==6.0.2\n",
+        ),
+    ]);
+    assert_eq!(packages, ["fastapi", "pyyaml", "requests"]);
+    assert_eq!(inventory.packages.len(), 3);
+
+    let private = "[[source]]\nname = \"pypi\"\nurl = \"https://pypi.org/simple\"\n\
+                   [[source]]\nname = \"shop\"\nurl = \"https://pkgs.shop.test/simple\"\n\
+                   [packages]\nrequests = { version = \"==2.32.0\", index = \"pypi\" }\n\
+                   pyyaml = { version = \"==6.0.2\", index = \"shop\" }\n";
+    let (packages, _) = plan(&[("main.py", MAIN), ("Pipfile", private)]);
+    assert_eq!(packages, ["fastapi", "requests"]);
+
+    let poetry = "[[tool.poetry.source]]\nname = \"shop\"\nurl = \"https://pkgs.shop.test/simple\"\n\
+                  [tool.poetry.dependencies]\nrequests = { version = \"2.32.0\", source = \"pypi\" }\n\
+                  pyyaml = \"6.0.2\"\n";
+    let (packages, _) = plan(&[("main.py", MAIN), ("pyproject.toml", poetry)]);
+    assert_eq!(packages, ["fastapi", "requests"]);
+}
+
+/// The two FastAPI fixtures, read as they are.
+#[test]
+fn the_fastapi_fixtures_are_read_whole() {
+    let ids = [
+        "GET /admin/stats",
+        "GET /debug",
+        "GET /orders/:id",
+        "GET /tools/fetch",
+        "GET /tools/files",
+        "GET /tools/go",
+        "GET /tools/render",
+        "GET /users/greet",
+        "GET /users/profile",
+        "GET /users/search",
+        "POST /tools/ping",
+        "POST /users/login",
+    ];
+    for (name, admin) in [
+        ("vuln-fastapi", "require_auth"),
+        ("fixed-fastapi", "require_admin"),
+    ] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(name);
+        let workspace = Workspace::open(&root).unwrap();
+        let list = workspace.endpoints();
+        let mut found: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
+        found.sort_unstable();
+        assert_eq!(found, ids, "{name}");
+        assert_eq!(
+            endpoint(&list, "GET /admin/stats")
+                .middlewares
+                .first()
+                .unwrap(),
+            admin
+        );
+        let order = &endpoint(&list, "GET /orders/:id").middlewares;
+        assert!(order.contains(&"require_auth".to_owned()), "{order:?}");
+        for e in &list {
+            let plan = workspace.plan(e).unwrap();
+            assert_eq!(
+                plan.asgi.as_deref(),
+                Some("app.main:app"),
+                "{name} {}",
+                e.id
+            );
+            for file in ["app/main.py", "app/__init__.py", e.file.as_str()] {
+                assert!(
+                    plan.files.iter().any(|f| f == file),
+                    "{name} {}: {file}",
+                    e.id
+                );
+            }
+            assert!(
+                plan.packages.contains(&"fastapi".to_owned()),
+                "{:?}",
+                plan.packages
+            );
+            let map = workspace.trace(e).unwrap();
+            let note = &map.nodes.iter().find(|n| n.label == e.id).unwrap().note;
+            assert!(
+                note.as_ref().is_none_or(|n| !n.contains("not followed")),
+                "{note:?}"
+            );
+        }
+        let of = |id: &str| {
+            let plan = workspace.plan(endpoint(&list, id)).unwrap();
+            (plan.files, plan.packages)
+        };
+        let (files, packages) = of("GET /tools/fetch");
+        assert!(
+            files.contains(&"app/routers/tools.py".to_owned()),
+            "{files:?}"
+        );
+        assert!(packages.contains(&"httpx".to_owned()), "{packages:?}");
+        assert!(packages.contains(&"jinja2".to_owned()), "{packages:?}");
+        let (files, _) = of("GET /orders/:id");
+        for file in [
+            "app/auth.py",
+            "app/db.py",
+            "app/routers/orders.py",
+            "app/schemas.py",
+        ] {
+            assert!(
+                files.contains(&file.to_owned()),
+                "{name}: {file} in {files:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_projects_own_env_folder_is_read_and_a_virtual_environment_is_not() {
+    let dir = project(&[
+        (
+            "env/routes.py",
+            "from fastapi import APIRouter\nrouter = APIRouter()\n\n@router.get('/own')\ndef own():\n    pass\n",
+        ),
+        (
+            "main.py",
+            "from fastapi import FastAPI\nfrom env.routes import router\napp = FastAPI()\napp.include_router(router)\n",
+        ),
+        ("tools/pyvenv.cfg", "home = /usr/bin\n"),
+        (
+            "tools/installed.py",
+            "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/installed')\ndef i():\n    pass\n",
+        ),
+    ]);
+    let workspace = Workspace::open(dir.path()).unwrap();
+    let list = workspace.endpoints();
+    let ids: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["GET /own"]);
+    let plan = workspace.plan(&list[0]).unwrap();
+    assert_eq!(plan.files, ["env/routes.py", "main.py"]);
+
+    let only_env = project(&[(
+        "env/app.py",
+        "from fastapi import FastAPI\napp = FastAPI()\n",
+    )]);
+    assert_eq!(crate::stack(only_env.path()), Some(Stack::Fastapi));
+    let only_venv = project(&[
+        ("tools/pyvenv.cfg", "home = /usr/bin\n"),
+        ("tools/app.py", "from fastapi import FastAPI\n"),
+    ]);
+    assert_eq!(crate::stack(only_venv.path()), None);
+}
+
+/// What would take far longer than anyone waits if each step looked at everything again.
+#[test]
+fn a_project_cannot_make_the_walks_multiply() {
+    let named = format!(
+        "from fastapi import FastAPI\napp = FastAPI()\n{}\n@app.get('/a')\ndef a():\n{}",
+        "y = 1\n".repeat(40_000),
+        "    y\n".repeat(60_000)
+    );
+    let fields = |of: &str| {
+        (0..150)
+            .map(|n| format!("    f{n}: {of}\n"))
+            .collect::<String>()
+    };
+    let models = format!(
+        "from fastapi import FastAPI\nfrom pydantic import BaseModel\napp = FastAPI()\n\
+         class E(BaseModel):\n    pass\nclass D(BaseModel):\n{}class C(BaseModel):\n{}\
+         class B(BaseModel):\n{}class A(BaseModel):\n{}\n\
+         @app.post('/a')\ndef a(body: A):\n    pass\n",
+        fields("E"),
+        fields("D"),
+        fields("C"),
+        fields("B")
+    );
+    for source in [named, models] {
+        let started = std::time::Instant::now();
+        reads_without_crashing(&source);
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    }
+}
+
+/// The engine's own small projects: every endpoint can be planned, and nothing is left out.
+#[test]
+fn the_engine_fixtures_are_read_whole() {
+    for name in [
+        "engine-fastapi-db",
+        "engine-fastapi-routers",
+        "engine-fastapi-src",
+    ] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(name);
+        let workspace = Workspace::open(&root).unwrap();
+        let list = workspace.endpoints();
+        assert!(!list.is_empty(), "{name}");
+        for e in &list {
+            workspace.plan(e).unwrap();
+            let map = workspace.trace(e).unwrap();
+            let note = &map.nodes.iter().find(|n| n.label == e.id).unwrap().note;
+            assert!(
+                note.as_ref().is_none_or(|n| !n.contains("not ")),
+                "{name} {}: {note:?}",
+                e.id
+            );
+        }
+    }
 }

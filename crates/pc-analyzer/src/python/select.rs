@@ -8,7 +8,7 @@ use super::modules::{dotted_name, parent};
 use super::packages::{Needs, packages};
 use super::routes::Route;
 use crate::select::{KeyCheck, asset_names, is_secret, names_file, seed_for};
-use crate::stack::PYTHON_SKIP_DIRS;
+use crate::stack::is_python_leftover;
 use anyhow::{Context, Result, bail};
 use pc_core::ServiceSpec;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +32,7 @@ pub(crate) struct Selection {
     pub not_installed: BTreeMap<String, &'static str>,
     pub services: Vec<ServiceSpec>,
     pub env: BTreeMap<String, String>,
+    pub declared: crate::pypi::Declared,
 }
 
 /// Every file of the project that could matter, with its size.
@@ -44,9 +45,8 @@ fn all_files(root: &Path) -> Vec<(String, u64)> {
                 return true;
             }
             let name = e.file_name().to_string_lossy();
-            !(PYTHON_SKIP_DIRS.contains(&name.as_ref())
-                || matches!(name.as_ref(), "node_modules" | ".git" | "coverage")
-                || e.path().join("pyvenv.cfg").is_file())
+            !(is_python_leftover(e.path(), &name)
+                || matches!(name.as_ref(), "node_modules" | ".git" | "coverage"))
         })
         .build()
         .flatten()
@@ -331,10 +331,11 @@ impl Selection {
             email: route.email || text_has("EmailStr"),
             templates: text_has("Jinja2Templates"),
         };
-        let found = packages(imports.iter().copied(), &project.declared, &needs);
+        let declared = crate::pypi::declared(root, &crate::pypi::folders_above(&entry));
+        let found = packages(imports.iter().copied(), &declared, &needs);
         let imported: BTreeSet<String> = imports
             .iter()
-            .filter_map(|i| super::packages::package_of(i, &project.declared))
+            .filter_map(|i| super::packages::package_of(i, &declared))
             .collect();
 
         let mut reads: BTreeMap<String, EnvRead> = BTreeMap::new();
@@ -381,6 +382,7 @@ impl Selection {
             not_installed: found.missing,
             services,
             env,
+            declared,
         })
     }
 

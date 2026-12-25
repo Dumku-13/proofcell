@@ -227,7 +227,7 @@ c = [{ version = "1.0", python = "<3.12" }, { version = "2.0", python = ">=3.12"
 d = 3
 "#;
     let dir = project(&[("pyproject.toml", pyproject)]);
-    let declared = super::declared(dir.path());
+    let declared = super::declared(dir.path(), &[String::new()]);
     let source = |name: &str| declared.packages.get(name).map(|r| r.source);
     assert_eq!(source("a"), Some(Source::Address));
     assert_eq!(source("b"), Some(Source::OtherIndex));

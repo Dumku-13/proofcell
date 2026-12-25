@@ -27,7 +27,7 @@ pub(crate) enum Scalar {
 pub(crate) enum Kind<'a> {
     Scalar(Scalar),
     /// `Literal` or `Enum`: the values, and for an enum the names they have in the code.
-    Choices(Vec<String>, Vec<String>),
+    Choices(Vec<String>),
     /// A Pydantic model, dataclass or the like.
     Model(Def<'a>),
     List(Box<Kind<'a>>),
@@ -223,7 +223,7 @@ impl<'a> Interp<'a> {
                     .filter_map(|a| self.literal(*a, ctx.file))
                     .take(MAX_CHOICES)
                     .collect();
-                Annotation::of(Kind::Choices(values, Vec::new()))
+                Annotation::of(Kind::Choices(values))
             }
             "list" | "List" | "set" | "Set" | "Sequence" | "tuple" | "Tuple" | "frozenset" => {
                 let inner = first.map_or(Kind::Unknown, |t| {
@@ -320,8 +320,7 @@ impl<'a> Interp<'a> {
             "NamedTuple",
         ];
         if self.descends_from(class, &ENUMS, depth) {
-            let (values, names) = self.enum_members(class);
-            return Kind::Choices(values, names);
+            return Kind::Choices(self.enum_members(class));
         }
         if self.is_dataclass(class) || self.descends_from(class, &MODELS, depth) {
             return Kind::Model(class);
@@ -332,9 +331,8 @@ impl<'a> Interp<'a> {
         scalar.map_or(Kind::Unknown, Kind::Scalar)
     }
 
-    fn enum_members(&mut self, class: Def<'a>) -> (Vec<String>, Vec<String>) {
+    fn enum_members(&mut self, class: Def<'a>) -> Vec<String> {
         let mut values = Vec::new();
-        let mut names = Vec::new();
         for (left, right, _) in assignments(class.node) {
             let name = self.text(class.file, left);
             if name.starts_with('_') || values.len() >= MAX_CHOICES {
@@ -342,10 +340,9 @@ impl<'a> Interp<'a> {
             }
             if let Some(value) = right.and_then(|r| self.literal(r, class.file)) {
                 values.push(value);
-                names.push(name.to_owned());
             }
         }
-        (values, names)
+        values
     }
 
     /// The fields of a model, those of its bases first; a field written again replaces.

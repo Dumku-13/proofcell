@@ -122,7 +122,7 @@ fn read<'a>(
         }
     }
     // A choice with no default still has to be one of them.
-    if required && let Kind::Choices(values, _) = &annotation.kind {
+    if required && let Kind::Choices(values) = &annotation.kind {
         default = values.first().cloned();
     }
     let name = alias.unwrap_or_else(|| {

@@ -3,7 +3,7 @@
 use super::modules::{Modules, Target};
 use super::syntax::{Args, children, field, string_value, unwrapped, walk};
 use pc_js::SourceFile;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tree_sitter::Node;
 
 /// What a variable has to look like for the app to accept it.
@@ -33,6 +33,8 @@ pub(crate) struct Import {
     pub file: usize,
     /// The names taken from it; `None` for the module itself under `local`.
     pub names: Option<Vec<String>>,
+    /// Those of them that go by another name here: that name, and theirs.
+    pub renamed: Vec<(String, String)>,
     pub local: String,
 }
 
@@ -62,8 +64,13 @@ pub(crate) fn facts(modules: &Modules, id: usize, source: &SourceFile) -> Facts 
     let mut facts = Facts::default();
     let from = modules.paths[id].as_str();
     // What `open(...)` and `Path(...)` are given.
+    // Kept on the way down: asking a node for its parent starts from the root every time,
+    // which in very deep source takes longer than anyone waits.
+    let mut casts: HashMap<usize, EnvKind> = HashMap::new();
+    let mut assigned: HashSet<usize> = HashSet::new();
     walk(source.root(), &mut |node| {
         match node.kind() {
+            "assignment" => assigned.extend(field(node, "left").map(|l| l.id())),
             "import_statement" => import(modules, from, source, node, &mut facts),
             "import_from_statement" => import_from(modules, from, source, node, &mut facts),
             "string" => {
@@ -75,15 +82,25 @@ pub(crate) fn facts(modules: &Modules, id: usize, source: &SourceFile) -> Facts 
                     facts.strings.insert(text);
                 }
             }
-            "call" => call(source, node, &mut facts),
+            "call" => {
+                // `int(os.getenv("WORKERS"))`
+                let kind = match field(node, "function").map(|f| source.text(f)) {
+                    Some("int" | "float") => Some(EnvKind::Number),
+                    Some("bool") => Some(EnvKind::Flag),
+                    _ => None,
+                };
+                if let (Some(kind), Some(list)) = (kind, field(node, "arguments")) {
+                    casts.extend(children(list).into_iter().map(|a| (a.id(), kind)));
+                }
+                let cast = casts.get(&node.id()).copied();
+                call(source, node, cast, &mut facts);
+            }
             "subscript" => {
                 if field(node, "value").is_some_and(|v| is_environ(source, v))
                     && let Some(name) = field(node, "subscript")
                     && let Some(name) = string_value(source, name)
                     // `os.environ["X"] = ..` sets it, and `del` removes it.
-                    && !node.parent().is_some_and(|p| {
-                        p.kind() == "assignment" && field(p, "left") == Some(node)
-                    })
+                    && !assigned.contains(&node.id())
                 {
                     read_env(&mut facts, name, EnvKind::Text, None, true);
                 }
@@ -124,7 +141,7 @@ fn is_environ(source: &SourceFile, node: Node<'_>) -> bool {
     matches!(source.text(node), "os.environ" | "environ")
 }
 
-fn call(source: &SourceFile, node: Node<'_>, facts: &mut Facts) {
+fn call(source: &SourceFile, node: Node<'_>, cast: Option<EnvKind>, facts: &mut Facts) {
     let Some(function) = field(node, "function") else {
         return;
     };
@@ -140,18 +157,7 @@ fn call(source: &SourceFile, node: Node<'_>, facts: &mut Facts) {
             _ => None,
         })
     };
-    // `int(os.getenv("WORKERS"))`
-    let cast = node
-        .parent()
-        .and_then(|list| list.parent())
-        .filter(|p| p.kind() == "call")
-        .and_then(|p| field(p, "function"))
-        .map(|f| source.text(f));
-    let kind = match cast {
-        Some("int" | "float") => EnvKind::Number,
-        Some("bool") => EnvKind::Flag,
-        _ => EnvKind::Text,
-    };
+    let kind = cast.unwrap_or(EnvKind::Text);
     match written {
         "os.getenv" | "getenv" | "os.environ.get" | "environ.get" => {
             if let Some(name) = text(args.get(0, "key")) {
@@ -257,6 +263,7 @@ fn import(modules: &Modules, from: &str, source: &SourceFile, node: Node<'_>, fa
                 facts.imports.push(Import {
                     file: target,
                     names: None,
+                    renamed: Vec::new(),
                     // `import a.b.c` is used as `a.b.c.name`.
                     local: alias.unwrap_or(dotted).to_owned(),
                 });
@@ -264,7 +271,8 @@ fn import(modules: &Modules, from: &str, source: &SourceFile, node: Node<'_>, fa
             Target::Folder(_) => {}
             _ => {
                 let first = dotted.split('.').next().unwrap_or(dotted);
-                if modules.absolute(from, first).1.is_none() {
+                // A folder without `__init__.py` does not hide an installed package.
+                if !matches!(modules.absolute(from, first).0, Target::File(_)) {
                     facts.packages.insert(dotted.to_owned());
                 }
             }
@@ -321,7 +329,13 @@ fn import_from(
         Target::Folder(folder) => Some(folder.clone()),
         Target::External(dotted) => {
             let first = dotted.split('.').next().unwrap_or(dotted);
-            if modules.absolute(from, first).1.is_none() {
+            if !matches!(modules.absolute(from, first).0, Target::File(_)) {
+                // `google` is a namespace of many packages: the name taken says which.
+                if matches!(dotted.as_str(), "google" | "google.cloud") {
+                    for name in names.keys() {
+                        facts.packages.insert(format!("{dotted}.{name}"));
+                    }
+                }
                 facts.packages.insert(dotted.clone());
             }
             return;
@@ -334,6 +348,18 @@ fn import_from(
     let mut names: Vec<(&str, &str)> = names.into_iter().collect();
     names.sort_unstable();
     let mut taken = Vec::new();
+    let mut renamed = Vec::new();
+    // `from alembic import context` next to a folder `alembic/` of migrations: nothing
+    // taken is in the folder, so it is the installed package.
+    if let Target::Folder(folder) = &target
+        && module.kind() != "relative_import"
+        && !names.is_empty()
+        && names
+            .iter()
+            .all(|(n, _)| modules.member(folder, n).is_none())
+    {
+        facts.packages.insert(folder.replace('/', "."));
+    }
     for (name, local) in names {
         // A name of a package may be one of its modules.
         match folder.as_deref().and_then(|f| modules.member(f, name)) {
@@ -342,10 +368,16 @@ fn import_from(
                 facts.imports.push(Import {
                     file: module,
                     names: None,
+                    renamed: Vec::new(),
                     local: local.to_owned(),
                 });
             }
-            _ => taken.push(name.to_owned()),
+            _ => {
+                taken.push(name.to_owned());
+                if name != local {
+                    renamed.push((local.to_owned(), name.to_owned()));
+                }
+            }
         }
     }
     if let Target::File(id) = target
@@ -357,6 +389,7 @@ fn import_from(
         facts.imports.push(Import {
             file: id,
             names: Some(taken),
+            renamed,
             local: String::new(),
         });
     }
@@ -367,21 +400,26 @@ fn import_from(
 pub(crate) fn attributes_of(source: &SourceFile, local: &str) -> Option<BTreeSet<String>> {
     let mut found = BTreeSet::new();
     let mut whole = false;
+    // The `name` of `a.name` is another thing, also when it reads like `local`.
+    let mut attribute_names = HashSet::new();
     walk(source.root(), &mut |node| {
         if matches!(node.kind(), "import_statement" | "import_from_statement") {
             return false;
         }
-        if matches!(node.kind(), "identifier" | "attribute") && source.text(node) == local {
-            match node.parent().filter(|p| p.kind() == "attribute") {
-                Some(parent) if field(parent, "object") == Some(node) => {
-                    if let Some(name) = field(parent, "attribute") {
-                        found.insert(source.text(name).to_owned());
-                    }
-                }
-                // `a.local` is another thing of the same name.
-                Some(_) => {}
-                None => whole = true,
+        if node.kind() == "attribute"
+            && let (Some(object), Some(name)) = (field(node, "object"), field(node, "attribute"))
+        {
+            attribute_names.insert(name.id());
+            if matches!(object.kind(), "identifier" | "attribute") && source.text(object) == local {
+                found.insert(source.text(name).to_owned());
+                return false;
             }
+        }
+        if matches!(node.kind(), "identifier" | "attribute")
+            && source.text(node) == local
+            && !attribute_names.contains(&node.id())
+        {
+            whole = true;
             return false;
         }
         true

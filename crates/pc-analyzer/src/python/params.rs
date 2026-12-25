@@ -3,17 +3,18 @@
 
 use super::calls::parameter_name;
 use super::depends::Depended;
-use super::interp::{Ctx, Def, Interp, Locals, Val, Written};
+use super::interp::{Ctx, Def, Interp, Val, Written};
 use super::syntax::{Args, children, field, last_name, string_value, unwrapped, walk};
 use super::types::{Field, Kind};
 use super::values::{Example, examples};
 use pc_core::ParamLocation;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use tree_sitter::Node;
 
 const MAX_INPUTS: usize = 200;
 const MAX_MODEL_DEPTH: usize = 4;
+/// Models read into for one endpoint: models that hold each other many times over multiply.
+const MAX_MODELS: usize = 500;
 const MARKERS: [&str; 7] = ["Query", "Path", "Body", "Form", "File", "Header", "Cookie"];
 
 pub(crate) struct Input {
@@ -40,6 +41,9 @@ pub(crate) struct Read<'a> {
     pub handler: Option<(usize, usize)>,
     pub asked_for: Vec<String>,
     seen: HashSet<(usize, usize)>,
+    /// How many models have been read into, and whether some were left unread.
+    models: usize,
+    pub cut: bool,
 }
 
 struct Body<'a> {
@@ -108,7 +112,7 @@ impl<'a> Interp<'a> {
     pub fn read_function(
         &mut self,
         def: Def<'a>,
-        locals: &Rc<Locals<'a>>,
+        locals: super::interp::Captured,
         path_names: &[String],
         read: &mut Read<'a>,
     ) {
@@ -123,7 +127,7 @@ impl<'a> Interp<'a> {
             }
             let mut ctx = Ctx {
                 file: def.file,
-                locals: (!locals.is_empty()).then(|| (**locals).clone()),
+                locals: self.locals_of(locals),
                 returned: None,
             };
             self.parameter(&parameter, def, &mut ctx, path_names, &mut requests, read);
@@ -306,6 +310,11 @@ impl<'a> Interp<'a> {
         read: &mut Read<'a>,
         depth: usize,
     ) {
+        read.models += 1;
+        if read.models > MAX_MODELS {
+            read.cut = true;
+            return;
+        }
         for field in self.fields(class) {
             if read.inputs.len() >= MAX_INPUTS {
                 return;

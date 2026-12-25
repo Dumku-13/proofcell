@@ -11,6 +11,7 @@ pub(crate) const METHODS: [&str; 8] = [
 const MAX_OBJECTS: usize = 1_000;
 const MAX_ROUTES_PER_OBJECT: usize = 2_000;
 const MAX_PATH: usize = 500;
+const TOO_MANY: &str = "there are too many routes and routers: not all of them are listed";
 
 /// Whether an outside name is FastAPI's (or Starlette's) class of this name.
 pub(crate) fn is_framework(dotted: &str, name: &str) -> bool {
@@ -71,7 +72,7 @@ impl<'a> Interp<'a> {
             }
             Val::Func(def, captured) => {
                 let values = self.arguments(args, ctx);
-                self.run_function(def, &captured, &values.0, &values.1)
+                self.run_function(def, captured, &values.0, &values.1)
             }
             // An app or router of the project's own subclass.
             Val::Class(class) => match self.framework_base(class, 0) {
@@ -121,7 +122,7 @@ impl<'a> Interp<'a> {
     pub fn run_function(
         &mut self,
         def: Def<'a>,
-        captured: &Rc<super::interp::Locals<'a>>,
+        captured: super::interp::Captured,
         positional: &[Val<'a>],
         named: &[(&'a str, Val<'a>)],
     ) -> Val<'a> {
@@ -136,7 +137,7 @@ impl<'a> Interp<'a> {
         let Some(body) = field(def.node, "body") else {
             return Val::Unknown;
         };
-        let mut locals = (**captured).clone();
+        let mut locals = self.locals_of(captured).unwrap_or_default();
         if let Some(parameters) = field(def.node, "parameters") {
             let mut position = 0;
             for parameter in children(parameters) {
@@ -176,11 +177,38 @@ impl<'a> Interp<'a> {
         if self.objects.len() >= MAX_OBJECTS {
             return Val::Unknown;
         }
-        let deps = self.dependencies(args, ctx);
-        let prefix = match args.named("prefix").map(|p| self.read_value(p, ctx)) {
-            Some(Val::Str(p)) if !is_app => p.to_string(),
-            _ => String::new(),
+        let (deps, readable) = self.dependencies(args, ctx);
+        let mut unread = Vec::new();
+        if !readable {
+            unread.push("dependencies");
+        }
+        let prefix = match args
+            .named("prefix")
+            .filter(|p| !is_app && p.kind() != "none")
+        {
+            Some(written) => match self.read_value(written, ctx) {
+                Val::Str(p) => Some(p.to_string()),
+                _ => None,
+            },
+            None => Some(String::new()),
         };
+        // `FastAPI(**options)` may hold dependencies or middleware.
+        if args.splat {
+            unread.push("**arguments");
+        }
+        // A route class of its own may check every request.
+        if args.named("route_class").is_some() {
+            unread.push("route_class");
+        }
+        let mut middleware = Vec::new();
+        if let Some(written) = args.named("middleware").filter(|m| m.kind() != "none") {
+            match self.read_value(written, ctx) {
+                Val::List(items) => {
+                    middleware.extend(items.iter().map(|item| self.middleware_class(item)));
+                }
+                _ => unread.push("middleware"),
+            }
+        }
         let mut hooks = Vec::new();
         for name in ["lifespan", "on_startup", "on_shutdown"] {
             if let Some(value) = args.named(name).map(|v| self.read_value(v, ctx)) {
@@ -204,35 +232,55 @@ impl<'a> Interp<'a> {
         self.objects.push(Object {
             is_app,
             file: ctx.file,
-            prefix,
+            lost_prefix: prefix.is_none(),
+            prefix: prefix.unwrap_or_default(),
+            unread,
             deps,
             items: Vec::new(),
             included: false,
             holders: Vec::new(),
             factory: None,
             hooks,
-            middleware: Vec::new(),
+            middleware,
         });
         Val::Object(self.objects.len() - 1)
     }
 
-    /// `dependencies=[Depends(a), ...]`.
-    fn dependencies(&mut self, args: &Args<'a>, ctx: &mut Ctx<'a>) -> Vec<DepRef<'a>> {
-        let Some(list) = args.named("dependencies") else {
-            return Vec::new();
+    /// `Middleware(Class, ...)`: the class, or unknown.
+    fn middleware_class(&mut self, item: &Val<'a>) -> Val<'a> {
+        let Val::Written(written) = item else {
+            return Val::Unknown;
         };
-        match self.read_value(list, ctx) {
-            Val::List(items) => items
-                .iter()
-                .filter_map(|item| match item {
-                    Val::Written(written) => Some(DepRef {
-                        written: written.clone(),
-                    }),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
+        let args = Args::of(&self.files[written.file], written.node);
+        match args.get(0, "cls") {
+            Some(class) => {
+                let mut ctx = self.context_of(written);
+                self.read_value(class, &mut ctx)
+            }
+            None => Val::Unknown,
         }
+    }
+
+    /// `dependencies=[Depends(a), ...]`, and whether all of it could be read.
+    fn dependencies(&mut self, args: &Args<'a>, ctx: &mut Ctx<'a>) -> (Vec<DepRef<'a>>, bool) {
+        let Some(list) = args.named("dependencies").filter(|l| l.kind() != "none") else {
+            return (Vec::new(), true);
+        };
+        let Val::List(items) = self.read_value(list, ctx) else {
+            return (Vec::new(), false);
+        };
+        let found: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                Val::Written(written) => Some(DepRef {
+                    written: written.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        // A list as long as the limit may have been cut.
+        let readable = found.len() == items.len() && items.len() < super::interp::MAX_ITEMS;
+        (found, readable)
     }
 
     fn method(
@@ -244,24 +292,47 @@ impl<'a> Interp<'a> {
         ctx: &mut Ctx<'a>,
     ) -> Val<'a> {
         let line = node.start_position().row as u32 + 1;
+        let here = (ctx.file, node.id());
         match method {
             "include_router" => {
                 let child = args.get(0, "router").map(|r| self.read_value(r, ctx));
                 if let Some(Val::Object(child)) = child {
-                    let prefix = match args.named("prefix").map(|p| self.read_value(p, ctx)) {
-                        Some(Val::Str(p)) => p.to_string(),
-                        _ => String::new(),
+                    self.registered.insert(here);
+                    let prefix = match args.named("prefix").filter(|p| p.kind() != "none") {
+                        Some(written) => match self.read_value(written, ctx) {
+                            Val::Str(p) => Some(p.to_string()),
+                            _ => None,
+                        },
+                        None => Some(String::new()),
                     };
-                    let deps = self.dependencies(args, ctx);
-                    self.include(id, child, prefix, deps, ctx.file, false);
+                    let (deps, readable) = self.dependencies(args, ctx);
+                    let mut unread = Vec::new();
+                    if !readable {
+                        unread.push("dependencies");
+                    }
+                    if args.splat {
+                        unread.push("**arguments");
+                    }
+                    match prefix {
+                        Some(prefix) => {
+                            self.include(id, child, prefix, deps, unread, ctx.file, false)
+                        }
+                        None => self.lose(child, ctx.file, node),
+                    }
                 }
             }
             "mount" => {
                 let path = args.get(0, "path").map(|p| self.read_value(p, ctx));
                 let app = args.get(1, "app").map(|a| self.read_value(a, ctx));
-                if let (Some(Val::Str(path)), Some(Val::Object(child))) = (path, app) {
-                    let path = path.trim_end_matches('/').to_owned();
-                    self.include(id, child, path, Vec::new(), ctx.file, true);
+                if let Some(Val::Object(child)) = app {
+                    self.registered.insert(here);
+                    match path {
+                        Some(Val::Str(path)) => {
+                            let path = path.trim_end_matches('/').to_owned();
+                            self.include(id, child, path, Vec::new(), Vec::new(), ctx.file, true);
+                        }
+                        _ => self.lose(child, ctx.file, node),
+                    }
                 }
             }
             "add_api_route" | "add_route" => {
@@ -269,6 +340,7 @@ impl<'a> Interp<'a> {
                 let endpoint = args.get(1, "endpoint").or_else(|| args.named("route"));
                 let endpoint = endpoint.map(|e| (e, self.read_value(e, ctx)));
                 if let Some(Val::Str(path)) = path {
+                    self.registered.insert(here);
                     let methods = self.methods(args, ctx);
                     let (handler, name) = match endpoint {
                         Some((written, value)) => {
@@ -281,15 +353,16 @@ impl<'a> Interp<'a> {
                         }
                         None => (None, None),
                     };
-                    let deps = self.dependencies(args, ctx);
-                    self.route(id, methods, &path, handler, name, ctx, line, deps);
+                    let (deps, readable) = self.dependencies(args, ctx);
+                    let unread = unread_of(args, readable);
+                    self.route(id, methods, &path, handler, name, ctx, line, deps, unread);
                 }
             }
             "add_middleware" => {
+                self.registered.insert(here);
                 let class = args.get(0, "middleware_class");
-                if let Some(class) = class.map(|c| self.read_value(c, ctx)) {
-                    self.objects[id].middleware.push(class);
-                }
+                let class = class.map_or(Val::Unknown, |c| self.read_value(c, ctx));
+                self.objects[id].middleware.push(class);
             }
             "add_event_handler" | "add_exception_handler" => {
                 if let Some(Val::Func(def, _)) =
@@ -306,16 +379,32 @@ impl<'a> Interp<'a> {
         Val::Unknown
     }
 
+    /// A router or app put under a path that cannot be read: its routes are not listed,
+    /// and they are not listed without the prefix either.
+    fn lose(&mut self, child: usize, file: usize, node: Node<'_>) {
+        self.objects[child].included = true;
+        let place = self.place(file, node);
+        self.gaps.insert(format!(
+            "{place}: the path this is put under cannot be read, so its routes are not listed"
+        ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn include(
         &mut self,
         parent: usize,
         child: usize,
         prefix: String,
         deps: Vec<DepRef<'a>>,
+        unread: Vec<&'static str>,
         file: usize,
         mounted: bool,
     ) {
-        if parent == child || self.objects[parent].items.len() >= MAX_ROUTES_PER_OBJECT {
+        if parent == child {
+            return;
+        }
+        if self.objects[parent].items.len() >= MAX_ROUTES_PER_OBJECT {
+            self.gaps.insert(TOO_MANY.to_owned());
             return;
         }
         self.objects[child].included = true;
@@ -323,6 +412,7 @@ impl<'a> Interp<'a> {
             child,
             prefix,
             deps,
+            unread,
             file,
             mounted,
         });
@@ -359,13 +449,27 @@ impl<'a> Interp<'a> {
         ctx: &Ctx<'a>,
         line: u32,
         deps: Vec<DepRef<'a>>,
+        unread: Vec<&'static str>,
     ) {
+        let locals = self.capture(ctx);
         let object = &self.objects[id];
+        let place = format!("{}:{line}", self.modules.paths[ctx.file]);
+        if object.lost_prefix {
+            self.gaps.insert(format!(
+                "{place}: the prefix of the router of this route cannot be read, so it is \
+                 not listed"
+            ));
+            return;
+        }
         let path = format!("{}{path}", object.prefix);
-        if !path.starts_with('/')
-            || path.len() > MAX_PATH
-            || object.items.len() >= MAX_ROUTES_PER_OBJECT
-        {
+        if !path.starts_with('/') || path.len() > MAX_PATH {
+            self.gaps.insert(format!(
+                "{place}: this route is not listed, its path is not one a request can have"
+            ));
+            return;
+        }
+        if object.items.len() >= MAX_ROUTES_PER_OBJECT {
+            self.gaps.insert(TOO_MANY.to_owned());
             return;
         }
         // A router's own dependencies are fixed to a route when it is registered.
@@ -380,10 +484,11 @@ impl<'a> Interp<'a> {
             path,
             handler,
             handler_name,
-            locals: ctx.captured(),
+            locals,
             file: ctx.file,
             line,
             deps: all,
+            unread,
         };
         self.objects[id].items.push(Item::Route(Rc::new(route)));
     }
@@ -403,7 +508,7 @@ impl<'a> Interp<'a> {
         };
         let value = match definition.kind() {
             "class_definition" => Val::Class(def),
-            _ => Val::Func(def, ctx.captured()),
+            _ => Val::Func(def, self.capture(ctx)),
         };
         for decorator in decorators {
             let Some(expression) = children(decorator).first().copied() else {
@@ -438,10 +543,18 @@ impl<'a> Interp<'a> {
         let method = self.text(ctx.file, method);
         let args = call.map_or_else(Default::default, |c| Args::of(&self.files[ctx.file], c));
         let line = expression.start_position().row as u32 + 1;
+        let here = (ctx.file, expression.id());
         match method {
-            "middleware" | "exception_handler" | "on_event" => self.objects[id].hooks.push(def),
-            "api_route" | "route" => self.decorated_route(id, None, &args, def, name, ctx, line),
+            "middleware" | "exception_handler" | "on_event" => {
+                self.registered.insert(here);
+                self.objects[id].hooks.push(def);
+            }
+            "api_route" | "route" => {
+                self.registered.insert(here);
+                self.decorated_route(id, None, &args, def, name, ctx, line);
+            }
             method if METHODS.contains(&method) => {
+                self.registered.insert(here);
                 let method = method.to_ascii_uppercase();
                 self.decorated_route(id, Some(method), &args, def, name, ctx, line);
             }
@@ -461,17 +574,18 @@ impl<'a> Interp<'a> {
         line: u32,
     ) {
         let Some(Val::Str(path)) = args.get(0, "path").map(|p| self.read_value(p, ctx)) else {
-            tracing::warn!(
-                "{}:{line}: the path of this route cannot be read from the source",
+            self.gaps.insert(format!(
+                "{}:{line}: the path of this route cannot be read, so it is not listed",
                 self.modules.paths[ctx.file]
-            );
+            ));
             return;
         };
         let methods = method.map_or_else(|| self.methods(args, ctx), |m| vec![m]);
-        let deps = self.dependencies(args, ctx);
+        let (deps, readable) = self.dependencies(args, ctx);
+        let unread = unread_of(args, readable);
         let handler = (def.node.kind() == "function_definition").then_some(def);
         let name = name.map(str::to_owned);
-        self.route(id, methods, &path, handler, name, ctx, line, deps);
+        self.route(id, methods, &path, handler, name, ctx, line, deps, unread);
     }
 
     /// Apps that only a function makes which nothing calls, as with `uvicorn --factory`.
@@ -484,9 +598,7 @@ impl<'a> Interp<'a> {
             let mut names: Vec<_> = self.globals[file]
                 .iter()
                 .filter_map(|(name, value)| match value {
-                    Val::Func(def, captured) if def.file == file => {
-                        Some((*name, *def, captured.clone()))
-                    }
+                    Val::Func(def, captured) if def.file == file => Some((*name, *def, *captured)),
                     _ => None,
                 })
                 .collect();
@@ -496,7 +608,7 @@ impl<'a> Interp<'a> {
                 if !makes || self.called.contains(&(def.file, def.node.id())) {
                     continue;
                 }
-                if let Val::Object(id) = self.run_function(def, &captured, &[], &[])
+                if let Val::Object(id) = self.run_function(def, captured, &[], &[])
                     && self.objects[id].is_app
                     && self.objects[id].holders.is_empty()
                 {
@@ -513,6 +625,18 @@ fn collect_functions<'a>(value: &Val<'a>, into: &mut Vec<Def<'a>>) {
         Val::List(items) => items.iter().for_each(|v| collect_functions(v, into)),
         _ => {}
     }
+}
+
+/// What a route is registered with that may turn callers away and cannot be read.
+fn unread_of(args: &Args<'_>, dependencies_readable: bool) -> Vec<&'static str> {
+    let mut unread = Vec::new();
+    if !dependencies_readable {
+        unread.push("dependencies");
+    }
+    if args.splat {
+        unread.push("**arguments");
+    }
+    unread
 }
 
 /// The name of one parameter of a function, whatever else is written with it.

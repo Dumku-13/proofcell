@@ -5,18 +5,27 @@
 use super::modules::{Modules, Target, parent};
 use super::syntax::{children, field, string_value, unwrapped};
 use pc_js::SourceFile;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use tree_sitter::Node;
 
 /// Statements run for one project, however they are reached.
 const MAX_STEPS: usize = 300_000;
 const MAX_DEPTH: usize = 8;
-const MAX_ITEMS: usize = 100;
+pub(crate) const MAX_ITEMS: usize = 100;
+/// Names one function call keeps.
+const MAX_LOCALS: usize = 500;
+/// Values kept for functions and expressions to be read later, all together.
+const MAX_CAPTURED: usize = 500_000;
 /// Blocks inside blocks. Code that people write stays far below it.
 const MAX_NESTING: usize = 64;
 
 pub(crate) type Locals<'a> = HashMap<&'a str, Val<'a>>;
+
+/// The locals a value was made with, by their place in [`Interp::captures`]; 0 is none.
+/// By number and not by reference: values that owned each other in a long chain would
+/// be dropped by recursion as deep as the chain.
+pub(crate) type Captured = usize;
 
 /// A function or class as written.
 #[derive(Clone, Copy)]
@@ -30,7 +39,7 @@ pub(crate) struct Def<'a> {
 pub(crate) struct Written<'a> {
     pub file: usize,
     pub node: Node<'a>,
-    pub locals: Rc<Locals<'a>>,
+    pub locals: Captured,
 }
 
 #[derive(Clone)]
@@ -40,7 +49,7 @@ pub(crate) enum Val<'a> {
     Folder(Rc<str>),
     /// Something from outside the project, by dotted name.
     External(Rc<str>),
-    Func(Def<'a>, Rc<Locals<'a>>),
+    Func(Def<'a>, Captured),
     Class(Def<'a>),
     /// A FastAPI app or an `APIRouter`.
     Object(usize),
@@ -62,10 +71,12 @@ pub(crate) struct RouteDef<'a> {
     pub path: String,
     pub handler: Option<Def<'a>>,
     pub handler_name: Option<String>,
-    pub locals: Rc<Locals<'a>>,
+    pub locals: Captured,
     pub file: usize,
     pub line: u32,
     pub deps: Vec<DepRef<'a>>,
+    /// Arguments that may turn callers away and cannot be read.
+    pub unread: Vec<&'static str>,
 }
 
 pub(crate) enum Item<'a> {
@@ -75,6 +86,8 @@ pub(crate) enum Item<'a> {
         prefix: String,
         deps: Vec<DepRef<'a>>,
         file: usize,
+        /// Arguments of the include that may turn callers away and cannot be read.
+        unread: Vec<&'static str>,
         /// A mounted app of its own does not get the parent's dependencies.
         mounted: bool,
     },
@@ -87,6 +100,10 @@ pub(crate) struct Object<'a> {
     pub deps: Vec<DepRef<'a>>,
     pub items: Vec<Item<'a>>,
     pub included: bool,
+    /// What it was made with that may turn callers away and cannot be read.
+    pub unread: Vec<&'static str>,
+    /// Its own prefix is not known, so neither is the path of any route on it.
+    pub lost_prefix: bool,
     /// Module-level names that hold this app: file and variable.
     pub holders: Vec<(usize, String)>,
     /// Set for an app that only a function nobody calls makes: file and function name.
@@ -115,6 +132,29 @@ pub(crate) struct Interp<'a> {
     pub steps: usize,
     pub depth: usize,
     nesting: usize,
+    captures: Vec<Locals<'a>>,
+    captured_values: usize,
+    /// The calls and decorators that registered something: file and node.
+    pub registered: HashSet<(usize, usize)>,
+    /// What could not be read and may hide a route or a guard, to be said.
+    pub gaps: BTreeSet<String>,
+    /// Something was left unread that may guard any endpoint.
+    pub incomplete: bool,
+}
+
+/// An item of a list, without the lists inside its own: `x = [x, x]` over and over would
+/// otherwise be walked without end, and dropped by recursion.
+fn shallow(value: Val<'_>) -> Val<'_> {
+    match value {
+        Val::List(items) if items.iter().any(|i| matches!(i, Val::List(_))) => {
+            let flat = items.iter().map(|i| match i {
+                Val::List(_) => Val::Unknown,
+                i => i.clone(),
+            });
+            Val::List(Rc::new(flat.collect()))
+        }
+        value => value,
+    }
 }
 
 /// Where code is being run.
@@ -133,10 +173,6 @@ impl<'a> Ctx<'a> {
             returned: None,
         }
     }
-
-    pub fn captured(&self) -> Rc<Locals<'a>> {
-        Rc::new(self.locals.clone().unwrap_or_default())
-    }
 }
 
 impl<'a> Interp<'a> {
@@ -151,6 +187,11 @@ impl<'a> Interp<'a> {
             steps: 0,
             depth: 0,
             nesting: 0,
+            captures: vec![Locals::new()],
+            captured_values: 0,
+            registered: HashSet::new(),
+            gaps: BTreeSet::new(),
+            incomplete: false,
         }
     }
 
@@ -281,7 +322,9 @@ impl<'a> Interp<'a> {
     pub fn bind(&mut self, ctx: &mut Ctx<'a>, name: &'a str, value: Val<'a>) {
         match &mut ctx.locals {
             Some(locals) => {
-                locals.insert(name, value);
+                if locals.len() < MAX_LOCALS || locals.contains_key(name) {
+                    locals.insert(name, value);
+                }
             }
             None => {
                 self.globals[ctx.file].insert(name, value);
@@ -294,22 +337,29 @@ impl<'a> Interp<'a> {
         local.or_else(|| self.globals[ctx.file].get(name)).cloned()
     }
 
-    fn assign(&mut self, node: Node<'a>, ctx: &mut Ctx<'a>) -> Val<'a> {
-        let value = match field(node, "right") {
-            Some(right) if right.kind() == "assignment" => self.assign(right, ctx),
-            Some(right) => {
-                let value = self.read_value(right, ctx);
-                match value {
-                    Val::Unknown => Val::Written(self.written(right, ctx)),
-                    value => value,
-                }
-            }
+    /// `a = b = value`: every name gets it. In a loop, however long the chain is.
+    fn assign(&mut self, node: Node<'a>, ctx: &mut Ctx<'a>) {
+        let mut targets = Vec::new();
+        let mut node = node;
+        let right = loop {
             // `name: str` alone declares, but gives nothing.
-            None => return Val::Unknown,
+            let Some(right) = field(node, "right") else {
+                return;
+            };
+            targets.extend(field(node, "left"));
+            if right.kind() != "assignment" {
+                break right;
+            }
+            node = right;
         };
-        if let Some(left) = field(node, "left")
-            && left.kind() == "identifier"
-        {
+        let value = match self.read_value(right, ctx) {
+            Val::Unknown => Val::Written(self.written(right, ctx)),
+            value => value,
+        };
+        for left in targets.into_iter().rev().take(MAX_ITEMS) {
+            if left.kind() != "identifier" {
+                continue;
+            }
             let name = self.text(ctx.file, left);
             if ctx.locals.is_none()
                 && let Val::Object(id) = value
@@ -319,15 +369,32 @@ impl<'a> Interp<'a> {
             }
             self.bind(ctx, name, value.clone());
         }
-        value
     }
 
-    pub fn written(&self, node: Node<'a>, ctx: &Ctx<'a>) -> Written<'a> {
+    pub fn written(&mut self, node: Node<'a>, ctx: &Ctx<'a>) -> Written<'a> {
         Written {
             file: ctx.file,
             node,
-            locals: ctx.captured(),
+            locals: self.capture(ctx),
         }
+    }
+
+    /// Keeps the locals of where code is being run. A module's names are kept anyway.
+    pub fn capture(&mut self, ctx: &Ctx<'a>) -> Captured {
+        match &ctx.locals {
+            Some(locals)
+                if !locals.is_empty() && self.captured_values + locals.len() <= MAX_CAPTURED =>
+            {
+                self.captured_values += locals.len();
+                self.captures.push(locals.clone());
+                self.captures.len() - 1
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn locals_of(&self, captured: Captured) -> Option<Locals<'a>> {
+        (captured != 0).then(|| self.captures[captured].clone())
     }
 
     fn define(&mut self, node: Node<'a>, ctx: &mut Ctx<'a>) {
@@ -340,7 +407,7 @@ impl<'a> Interp<'a> {
         };
         let value = match node.kind() {
             "class_definition" => Val::Class(def),
-            _ => Val::Func(def, ctx.captured()),
+            _ => Val::Func(def, self.capture(ctx)),
         };
         self.bind(ctx, self.text(ctx.file, name), value);
     }
@@ -415,6 +482,7 @@ impl<'a> Interp<'a> {
                         let all: Vec<_> = self.globals[id]
                             .iter()
                             .filter(|(name, _)| !name.starts_with('_'))
+                            .take(MAX_LOCALS * 4)
                             .map(|(name, value)| (*name, value.clone()))
                             .collect();
                         for (name, value) in all {
@@ -495,7 +563,8 @@ impl<'a> Interp<'a> {
             "string" | "concatenated_string" => self.string(node, ctx),
             "list" | "tuple" | "set" => {
                 let items = children(node).into_iter().take(MAX_ITEMS);
-                Val::List(Rc::new(items.map(|c| self.read_value(c, ctx)).collect()))
+                let items = items.map(|c| shallow(self.read_value(c, ctx)));
+                Val::List(Rc::new(items.collect()))
             }
             "binary_operator" => {
                 let (Some(left), Some(right)) = (field(node, "left"), field(node, "right")) else {
@@ -553,7 +622,7 @@ impl<'a> Interp<'a> {
     pub fn context_of(&self, written: &Written<'a>) -> Ctx<'a> {
         Ctx {
             file: written.file,
-            locals: (!written.locals.is_empty()).then(|| (*written.locals).clone()),
+            locals: self.locals_of(written.locals),
             returned: None,
         }
     }
@@ -623,6 +692,17 @@ impl<'a> Interp<'a> {
         } else {
             Val::Unknown
         }
+    }
+
+    /// `file:line`, for what is said to the user.
+    pub fn place(&self, file: usize, node: Node<'_>) -> String {
+        let line = node.start_position().row + 1;
+        format!("{}:{line}", self.modules.paths[file])
+    }
+
+    /// Whether the project was too large to be run through to its end.
+    pub fn cut_short(&self) -> bool {
+        self.steps >= MAX_STEPS
     }
 
     pub fn too_deep(&self) -> bool {

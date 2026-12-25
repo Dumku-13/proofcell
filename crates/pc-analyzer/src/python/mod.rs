@@ -5,6 +5,7 @@ mod depends;
 mod env;
 mod facts;
 mod files;
+mod gaps;
 mod graph;
 mod interp;
 mod modules;
@@ -40,9 +41,30 @@ pub(crate) struct Project {
     pub facts: Vec<Facts>,
     pub routes: Vec<Route>,
     pub apps: Vec<App>,
-    pub declared: crate::pypi::Declared,
     /// For each file, the module-level names of the routers it makes.
     pub routers: Vec<BTreeSet<String>>,
+    /// What could not be read and may hide a route or a guard.
+    pub gaps: Vec<String>,
+}
+
+/// The folders whose lists of packages hold for the project: above each app's file and
+/// the configured entry, and the root.
+pub(crate) fn app_folders(root: &Path) -> Vec<String> {
+    let mut folders = BTreeSet::new();
+    if let Ok(project) = Project::load(root) {
+        let apps = project.apps.iter();
+        let held = apps.flat_map(|a| a.holders.iter().map(|(f, _)| *f).chain([a.file]));
+        let configured = project.configured_entry().map(|(f, _)| f);
+        for file in held.chain(configured) {
+            let path = &project.modules.paths[file];
+            if !files::is_test_file(path) {
+                folders.extend(crate::pypi::folders_above(path));
+            }
+        }
+    }
+    folders.insert(String::new());
+    // The nearest first: a longer path sorts after its parent.
+    folders.into_iter().rev().collect()
 }
 
 /// The file of `package.module`, wherever in the project it is imported from.
@@ -93,7 +115,7 @@ pub(crate) fn check_entry(root: &Path, entry: &str) -> Option<String> {
 impl Project {
     pub fn load(root: &Path) -> Result<Self> {
         let config = crate::config::read_config(root)?;
-        let files = files::parse_files(root);
+        let (files, left_out) = files::parse_files(root);
         let modules = Modules::new(files.iter().map(|f| f.path.clone()).collect());
         let mut facts: Vec<Facts> =
             pc_js::on_threads(&(0..files.len()).collect::<Vec<_>>(), |id| {
@@ -114,6 +136,21 @@ impl Project {
             }
         }
         interp.run_factories();
+        gaps::unrun(&mut interp);
+        if interp.cut_short() {
+            interp.incomplete = true;
+            interp.gaps.insert(
+                "the project is too large to be read to its end: routes and checks may be \
+                 missing"
+                    .to_owned(),
+            );
+        }
+        if left_out > 0 {
+            interp.incomplete = true;
+            interp.gaps.insert(format!(
+                "{left_out} Python files are too large or too many and were not read"
+            ));
+        }
         settings::add(&mut interp, &mut facts);
         let (routes, apps) = routes::flatten(&mut interp);
         let routers = (0..files.len())
@@ -130,17 +167,21 @@ impl Project {
                     .collect()
             })
             .collect();
+        let gaps: Vec<String> = std::mem::take(&mut interp.gaps).into_iter().collect();
+        for gap in &gaps {
+            tracing::warn!("{gap}");
+        }
         drop(interp);
 
         Ok(Self {
             config,
-            declared: crate::pypi::declared(root),
             files,
             modules,
             facts,
             routes,
             apps,
             routers,
+            gaps,
         })
     }
 
@@ -197,6 +238,10 @@ impl Workspace {
         let project = Project::load(root)?;
         if project.routes.is_empty() && !project.files.is_empty() && project.apps.is_empty() {
             bail!("no FastAPI app was found in the Python files of this project");
+        }
+        // An empty list would read as a project without endpoints.
+        if project.routes.is_empty() && !project.gaps.is_empty() {
+            bail!("no endpoint could be listed: {}", project.gaps.join("; "));
         }
         Ok(Self {
             root: root.to_owned(),

@@ -86,6 +86,8 @@ pub(crate) fn last_name<'a>(file: &'a SourceFile, node: Node<'_>) -> &'a str {
 pub(crate) struct Args<'a> {
     pub positional: Vec<Node<'a>>,
     pub named: Vec<(&'a str, Node<'a>)>,
+    /// Whether `**something` is among them, which may hold any argument.
+    pub splat: bool,
 }
 
 impl<'a> Args<'a> {
@@ -106,7 +108,8 @@ impl<'a> Args<'a> {
                         args.named.push((file.text(name), value));
                     }
                 }
-                "list_splat" | "dictionary_splat" => {}
+                "list_splat" => {}
+                "dictionary_splat" => args.splat = true,
                 _ => args.positional.push(arg),
             }
         }

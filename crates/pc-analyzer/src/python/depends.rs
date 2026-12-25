@@ -1,12 +1,11 @@
 //! What a `Depends(...)` stands for: a function or class of the project, a security scheme,
 //! or something that cannot be read.
 
-use super::interp::{Ctx, Def, Interp, Locals, Val, Written};
+use super::interp::{Captured, Ctx, Def, Interp, Val, Written};
 use super::params::Read;
 use super::syntax::{Args, children, field, last_name, walk};
 use super::types::Kind;
 use pc_core::ParamLocation;
-use std::rc::Rc;
 
 /// The classes of `fastapi.security`, and what each reads.
 const SECURITY: [(&str, ParamLocation, &str); 7] = [
@@ -33,7 +32,7 @@ const API_KEYS: [(&str, ParamLocation); 3] = [
 ];
 
 pub(crate) enum Depended<'a> {
-    Function(Def<'a>, Rc<Locals<'a>>),
+    Function(Def<'a>, Captured),
     /// Its `__init__` takes the inputs.
     Class(Def<'a>),
     /// An instance of a class of the project that is called: `RoleChecker(["admin"])`.
@@ -106,11 +105,11 @@ impl<'a> Interp<'a> {
     ) {
         match depended {
             Depended::Function(def, locals) => {
-                self.read_function(def, &locals, path_names, read);
+                self.read_function(def, locals, path_names, read);
             }
             Depended::Class(class) => match self.method_of(class, "__init__") {
                 Some(init) => {
-                    self.read_function(init, &Rc::default(), path_names, read);
+                    self.read_function(init, 0, path_names, read);
                 }
                 None => {
                     if let Kind::Model(model) = self.class_kind(class, 0) {
@@ -119,7 +118,7 @@ impl<'a> Interp<'a> {
                 }
             },
             Depended::Callable(class) => match self.method_of(class, "__call__") {
-                Some(call) => self.read_function(call, &Rc::default(), path_names, read),
+                Some(call) => self.read_function(call, 0, path_names, read),
                 None => read.closed = true,
             },
             Depended::Scheme(location, name, file, line) => {
