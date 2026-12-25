@@ -9,7 +9,10 @@ mod docker;
 mod gateway;
 mod image;
 mod services;
+mod tool;
 mod watch;
+
+pub use tool::{ToolOutput, ToolSpec, has_image, pull_image, run_tool};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use app::App;
@@ -803,6 +806,8 @@ pub async fn destroy(id: &str) -> Result<()> {
     if !valid_id(id) {
         return Ok(());
     }
+    // Before the removal: a tool run of this id must not take it for its own end.
+    tool::destroyed(id);
     let docker = docker::connect()?;
     docker::remove_labelled(&docker, docker::SANDBOX_LABEL, id).await?;
     let live = lock(&LIVE).remove(id);
