@@ -8,17 +8,22 @@ export function VerdictNote({
   projectId,
   action,
   className,
+  sourceUnread,
 }: {
   verdict: Verdict;
+  /** Source analysis was part of the run and read nothing. */
+  sourceUnread?: boolean;
   projectId: string;
   /** What can be done about checks that could not tell, from here. */
   action?: ReactNode;
   className?: string;
 }) {
   return (
-    <div className={cx("hatch rounded-md border border-dashed border-medium px-3 py-2 text-sm", className)}>
+    <div className={cx("untested rounded-md border border-dashed border-medium py-2 pr-3 text-sm", className)}>
       {verdict.kind === "untested" ? (
-        <p className="font-semibold text-medium">Not tested: no request was sent. What is listed here comes from reading the source.</p>
+        <p className="font-semibold text-medium">
+          Not tested: no request was sent{sourceUnread ? "." : ". What is listed here comes from reading the source."}
+        </p>
       ) : (
         <>
           <p className="font-semibold text-medium">

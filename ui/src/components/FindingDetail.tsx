@@ -3,6 +3,7 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react";
 import { useReplay } from "../api/queries";
 import type { Finding, Replay } from "../api/types";
 import { proofNeedles } from "../lib/proof";
+import { toolName } from "../lib/stack";
 import { reveal } from "../lib/text";
 import { requestMessage, responseMessage } from "../lib/wire";
 import { HttpMessage } from "./HttpMessage";
@@ -17,7 +18,10 @@ export function FindingDetail({ finding }: { finding: Finding }) {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <SeverityTag severity={finding.severity} />
           <span className="text-sm text-ink-3">{finding.confidence} confidence</span>
-          <span className="text-sm text-ink-3">{finding.source === "static" ? "found in source" : "proven by request"}</span>
+          <span className="text-sm text-ink-3">
+            {finding.source === "static" ? "found in source" : "proven by request"}
+            {finding.tool && ` by ${toolName(finding.tool)}`}
+          </span>
         </div>
         <h2 className="mt-1 text-xl [overflow-wrap:anywhere]"><Prose text={finding.title} /></h2>
         <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">

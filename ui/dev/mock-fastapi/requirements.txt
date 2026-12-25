@@ -1,0 +1,5 @@
+# DEVELOPMENT ONLY: a made-up FastAPI project for the mock server. Nothing runs it.
+fastapi==0.139.0
+uvicorn==0.51.0
+pydantic==2.13.4
+starlette==1.3.1

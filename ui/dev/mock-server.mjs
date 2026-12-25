@@ -4,7 +4,8 @@
  * up, and `GET /api/health` says so (`mock: true`), which makes the UI show a
  * banner. Nothing here is imported by the application or shipped in `dist`.
  *
- * Run with `pnpm dev:mock`. It browses the repository's `fixtures/` folder.
+ * Run with `pnpm dev:mock`. It browses the repository's `fixtures/` folder. The made-up FastAPI project
+ * in `dev/mock-fastapi` is there after a reset with `fastapi: true`, or with `MOCK_FASTAPI=1`.
  */
 import { randomUUID } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
@@ -18,6 +19,8 @@ const SPEED = Number(process.env.MOCK_SPEED ?? 1);
 /** Extra injection requests per run, to exercise long streams. */
 const FLOOD = Number(process.env.MOCK_FLOOD ?? 0);
 const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), "../../fixtures");
+const MOCK_FASTAPI = resolve(dirname(fileURLToPath(import.meta.url)), "mock-fastapi");
+const SEMGREP_IMAGE = "semgrep/semgrep:1.140.0@sha256:mock";
 
 const now = () => new Date().toISOString();
 const zero = () => ({ critical: 0, high: 0, medium: 0, low: 0, info: 0 });
@@ -25,10 +28,89 @@ const count = (findings) =>
   findings.reduce((c, f) => ((c[f.severity] += 1), c), zero());
 
 let db;
-function reset({ empty = false, docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, refused = false, strict = false, leftBehind = false, endpoints = 0 } = {}) {
+function reset({ empty = false, fastapi = process.env.MOCK_FASTAPI === "1", semgrep = process.env.MOCK_SEMGREP ?? "ready", docker = true, flood = FLOOD, deps = "advisories", map = "small", crash = false, standins = false, refused = false, strict = false, leftBehind = false, endpoints = 0 } = {}) {
   db?.sessions.forEach((s) => (s.cancelled = true));
-  db = { docker, flood, deps, map, crash, standins, refused, strict, leftBehind, endpoints, checked: new Map(), settings: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
+  // "fail" is a missing Semgrep whose installation will not work.
+  const scanner = { state: semgrep === "fail" ? "missing" : semgrep, fails: semgrep === "fail", error: null };
+  db = { semgrep: scanner, docker, flood, deps, map, crash, standins, refused, strict, leftBehind, endpoints, checked: new Map(), settings: new Map(), kill: false, projects: new Map(), sessions: new Map(), scans: new Map(), audit: [] };
   if (!empty && process.env.MOCK_EMPTY !== "1") addProject(join(FIXTURES, "vuln-express"));
+  if (fastapi) addProject(MOCK_FASTAPI, "mock-fastapi");
+}
+
+// ---------------------------------------------------------------- second stack and Semgrep
+
+const python = (project) => project.stack === "fastapi";
+
+const PYTHON_NAMES = [
+  ["Middleware on this route.", "A dependency of this route."],
+  ["routes/users.js", "app/routers/users.py"],
+  ["routes/tools.js", "app/routers/tools.py"],
+  ["server.js", "app/main.py"],
+  ["db.js", "app/db.py"],
+  ["auth.js", "app/auth.py"],
+  ["requireAuth", "current_user"],
+  ["express", "fastapi"],
+  ["x-powered-by", "server"],
+  ["Express", "uvicorn"],
+];
+
+/** The mock describes one app; a FastAPI project gets the same answers with Python's names. */
+function inStack(project, value) {
+  if (!python(project) || value === undefined) return value;
+  let text = JSON.stringify(value);
+  for (const [from, to] of PYTHON_NAMES) text = text.replaceAll(from, to);
+  return JSON.parse(text);
+}
+
+const stackOf = async (path) => {
+  const has = (name) => stat(join(path, name)).then((s) => s.isFile(), () => false);
+  if (await has("package.json")) return "express";
+  for (const name of ["requirements.txt", "pyproject.toml", "Pipfile"]) if (await has(name)) return "fastapi";
+  return null;
+};
+
+const semgrepStatus = () => ({
+  state: db.docker ? db.semgrep.state : "unavailable",
+  image: SEMGREP_IMAGE,
+  download_mb: 410,
+  error: db.semgrep.error,
+});
+
+function installSemgrep(body) {
+  if (body.allow_network !== true) throw new Problem(400, "allow_network must be true.");
+  if (db.kill) throw new Problem(409, "The kill switch is engaged.");
+  const scanner = db.semgrep;
+  if (scanner.state === "missing" && db.docker) {
+    Object.assign(scanner, { state: "installing", error: null });
+    audit("semgrep.install");
+    void sleep(8000).then(() => {
+      Object.assign(scanner, scanner.fails ? { state: "missing", error: "mock: Docker Hub could not be reached." } : { state: "ready" });
+    });
+  }
+  return semgrepStatus();
+}
+
+/** As the server's: a finding with no file, which stands for a whole scanner that did not run. */
+function scannerGap(projectId) {
+  return {
+    id: randomUUID(),
+    project_id: projectId,
+    session_id: null,
+    source: "static",
+    rule_id: "static.coverage",
+    title: "Semgrep did not run",
+    severity: "info",
+    confidence: "high",
+    cwe: "CWE-1059",
+    file: null,
+    line: null,
+    endpoint_id: null,
+    param: null,
+    fingerprint: "static:semgrep-missing",
+    description: "Semgrep is not installed, so it read nothing.",
+    evidence: { request: null, response: null, trace: [], note: null },
+    recommendation: "Install Semgrep and scan again.",
+  };
 }
 
 function audit(action, allowed = true, reason = null, sandbox = null) {
@@ -40,6 +122,11 @@ function audit(action, allowed = true, reason = null, sandbox = null) {
 
 /** What the lockfile pins. The scenario `deps` decides what the made-up check then says. */
 async function dependencies(project) {
+  if (python(project)) {
+    const text = await readFile(join(project.source_path, "requirements.txt"), "utf8").catch(() => "");
+    const packages = [...text.matchAll(/^([A-Za-z0-9_.-]+)==([^\s#]+)/gm)].map(([, name, version]) => ({ name, version, direct: true, dev: false, license: null }));
+    return { lockfile: "requirements.txt", packages, checked_at: null, not_checked: [], advisories: [], ...db.checked.get(project.id) };
+  }
   if (db.deps === "badlock") return { lockfile: null, packages: [], checked_at: null, not_checked: [["yarn.lock", "this yarn.lock format is not supported"]], advisories: [] };
   if (db.deps === "private") {
     const packages = [{ name: "@acme/ui", version: "1.0.0", direct: true, dev: false, license: null }];
@@ -125,8 +212,9 @@ const ENDPOINTS = [
   params: params.map(([name, location, at, examples]) => ({ name, location, file, line: at, ...(examples && { examples }) })),
 }));
 
-function addProject(source, name) {
+function addProject(source, name, stack = source === MOCK_FASTAPI ? "fastapi" : "express") {
   const project = {
+    stack,
     id: randomUUID(),
     name: name || source.split(sep).pop(),
     source_path: source,
@@ -554,14 +642,19 @@ function finding(projectId, sessionId, endpoint, p, source = "dynamic") {
   };
 }
 
-function scan(projectId) {
+function scan(project) {
+  const ready = semgrepStatus().state === "ready";
   const found = [];
-  for (const endpoint of ENDPOINTS) {
+  // Proofcell's own checks read JavaScript and TypeScript; Python is read by Semgrep alone.
+  for (const endpoint of python(project) && !ready ? [] : ENDPOINTS) {
     for (const p of PROBLEMS[endpoint.id] ?? []) {
-      if (p.trace.length) found.push(finding(projectId, null, endpoint, p, "static"));
+      if (!p.trace.length) continue;
+      const one = inStack(project, finding(project.id, null, endpoint, p, "static"));
+      found.push(python(project) ? { ...one, tool: "semgrep" } : one);
     }
   }
-  db.scans.set(projectId, found);
+  if (!ready) found.push(scannerGap(project.id));
+  db.scans.set(project.id, found);
   return found;
 }
 
@@ -647,7 +740,7 @@ async function simulate(run, project, endpoint) {
   const sandbox = {
     id: run.session.id,
     state: "building",
-    image: "node:24-alpine",
+    image: python(project) ? "python:3.13-slim" : "node:24-alpine",
     network: `proofcell-${run.session.id.slice(0, 8)}`,
     internet_access: false,
     user: "node (uid 1000)",
@@ -663,7 +756,8 @@ async function simulate(run, project, endpoint) {
   };
   const update = (changes) => {
     Object.assign(sandbox, changes);
-    run.sandbox = { ...sandbox, containers: [...sandbox.containers] };
+    run.sandbox = inStack(project, { ...sandbox, containers: [...sandbox.containers] });
+    if (python(project)) run.sandbox.user = "app (uid 1000)";
     emit(run, "sandbox", run.sandbox);
   };
   let n = 0;
@@ -673,7 +767,7 @@ async function simulate(run, project, endpoint) {
     run.requestCount = n;
     emit(run, "request", { n, suite, rule_id: rule, identity, request });
     await pause(run, ms);
-    emit(run, "response", { n, response });
+    emit(run, "response", { n, response: inStack(project, response) });
     if (response.status >= 500) log("app", `[error] ${request.method} ${request.path} -> ${response.status}`);
     else if (n % 5 === 1) log("app", `${request.method} ${request.path} -> ${response.status}`);
   };
@@ -692,7 +786,7 @@ async function simulate(run, project, endpoint) {
     await pause(run, 300);
     setStatus(run, "analyzing");
     await pause(run, 700);
-    run.graph = graph(endpoint);
+    run.graph = inStack(project, graph(endpoint));
     emit(run, "graph", run.graph);
     setStatus(run, "building");
     update({ state: "building" });
@@ -778,7 +872,7 @@ async function simulate(run, project, endpoint) {
       }
       for (const p of failed) {
         await send(suite, p.rule, "anonymous", p.request, p.response, 180);
-        const f = finding(project.id, run.session.id, endpoint, p);
+        const f = inStack(project, finding(project.id, run.session.id, endpoint, p));
         run.findings.push(f);
         run.session.counts = count(run.findings);
         emit(run, "finding", f);
@@ -852,13 +946,18 @@ async function simulate(run, project, endpoint) {
     if (suites.includes("static") && !refused) {
       const before = run.findings.length;
       for (const p of problems.filter((x) => x.trace.length && !project.name.includes("fixed"))) {
-        const f = finding(project.id, run.session.id, endpoint, p, "static");
+        if (python(project) && semgrepStatus().state !== "ready") continue;
+        const own = inStack(project, finding(project.id, run.session.id, endpoint, p, "static"));
+        const f = python(project) ? { ...own, tool: "semgrep" } : own;
         run.findings.push(f);
         run.session.counts = count(run.findings);
         emit(run, "finding", f);
       }
       const added = run.findings.length - before;
-      check("static", "Source analysis of the files this endpoint uses", "static", added ? "failed" : "passed", 0, `4 files read, ${added} findings`);
+      const title = "Source analysis of the files this endpoint uses";
+      if (python(project) && semgrepStatus().state !== "ready") {
+        check("static", title, "static", "inconclusive", 0, "Semgrep is not installed, so no file was read. Install it and run again.");
+      } else check("static", title, "static", added ? "failed" : "passed", 0, `4 files read, ${added} findings`);
     }
 
     setStatus(run, "cleaning");
@@ -964,6 +1063,7 @@ async function route(method, url, body) {
   const run = () => need(db.sessions.get(id), "session");
 
   if (head === "__mock" && id === "reset" && method === "POST") return (reset(body), { ok: true });
+  if (head === "semgrep") return id === "install" && method === "POST" ? installSemgrep(body) : semgrepStatus();
   if (head === "health") return { ok: true, version: "mock", docker: db.docker, docker_version: db.docker ? "29.6.1 (mock)" : null, kill_switch: db.kill, mock: true };
   if (head === "stats") {
     const sessions = [...db.sessions.values()].map((s) => s.session).reverse();
@@ -977,7 +1077,7 @@ async function route(method, url, body) {
     const dirs = [];
     for (const e of entries.filter((x) => x.isDirectory() && x.name !== "node_modules")) {
       const full = join(path, e.name);
-      dirs.push({ name: e.name, path: full, is_project: !!(await stat(join(full, "package.json")).catch(() => null)) });
+      dirs.push({ name: e.name, path: full, is_project: !!(await stackOf(full)) });
     }
     return { path, parent: path === FIXTURES ? null : dirname(path), roots: [FIXTURES], dirs };
   }
@@ -986,9 +1086,10 @@ async function route(method, url, body) {
     if (typeof body.path !== "string") throw new Problem(400, "A path is required.");
     const path = resolve(body.path);
     if (!inside(FIXTURES, path)) throw new Problem(400, "The mock server only imports folders under fixtures/.");
-    if (!(await stat(join(path, "package.json")).catch(() => null))) throw new Problem(400, "That folder has no package.json, so it is not a Node project.");
+    const stack = await stackOf(path);
+    if (!stack) throw new Problem(400, "That folder has neither a package.json nor a Python requirements file.");
     await sleep(400);
-    return addProject(path, body.name);
+    return addProject(path, body.name, stack);
   }
   if (head === "projects") {
     const p = project();
@@ -1032,12 +1133,12 @@ async function route(method, url, body) {
       if (method === "DELETE") return (db.settings.delete(p.id), (p.copied_at = now()), audit(`drop saved settings of ${p.name}`), p);
       return { text: db.settings.get(p.id) ?? (await ownSettings(p)), saved: db.settings.has(p.id) };
     }
-    if (sub === "endpoints") return endpointList();
-    if (sub === "graph") return graph(need(ENDPOINTS.find((e) => e.id === q.get("endpoint")), "endpoint"));
+    if (sub === "endpoints") return inStack(p, endpointList());
+    if (sub === "graph") return inStack(p, graph(need(ENDPOINTS.find((e) => e.id === q.get("endpoint")), "endpoint")));
     if (sub === "scan" && method === "POST") {
       await sleep(600);
       audit(`scan source of ${p.name}`);
-      return sortFindings(p.name.includes("fixed") ? [] : scan(p.id));
+      return sortFindings(p.name.includes("fixed") ? [] : scan(p));
     }
   }
   if (head === "sessions" && !id) {

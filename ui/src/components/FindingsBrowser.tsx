@@ -65,7 +65,7 @@ export function FindingsBrowser({
             >
               <span className="flex items-center justify-between gap-2">
                 <SeverityTag severity={finding.severity} className="text-xs" />
-                <FoundBy source={finding.source} />
+                <FoundBy source={finding.source} tool={finding.tool} />
               </span>
               <span className="block text-sm font-medium [overflow-wrap:anywhere]"><Prose text={finding.title} /></span>
               <span className="block truncate font-mono text-xs text-ink-3">

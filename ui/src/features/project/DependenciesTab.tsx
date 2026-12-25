@@ -4,23 +4,25 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowSquareOutIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, enc } from "../../api/client";
-import { checkKey, dependenciesQuery, useCheckDependencies } from "../../api/queries";
-import type { Advisory, DependencyReport } from "../../api/types";
+import { checkKey, dependenciesQuery, projectQuery, useCheckDependencies } from "../../api/queries";
+import type { Advisory, DependencyReport, Stack } from "../../api/types";
 import { cx, Dialog, Empty, ErrorNote, Loading, Panel, SeverityTag } from "../../components/ui";
 import { advisoryLink, checkState, filterPackages, packageRows, sentCount, type PackageFilter, type PackageRow } from "../../lib/dependencies";
 import { formatDateTime, plural } from "../../lib/format";
 import { reveal } from "../../lib/text";
+import { words } from "../../lib/stack";
 
 export function DependenciesTab({ projectId }: { projectId: string }) {
   const report = useQuery(dependenciesQuery(projectId));
+  const stack = useQuery(projectQuery(projectId)).data?.stack;
   if (report.isPending) return <Loading rows={6} label="Reading the lockfile" />;
   if (report.isError) return <ErrorNote error={report.error} onRetry={() => void report.refetch()} />;
-  if (report.data.lockfile === null) return <NoLockfile unreadable={report.data.not_checked[0]} />;
-  return <Report projectId={projectId} report={report.data} />;
+  if (report.data.lockfile === null) return <NoLockfile stack={stack} unreadable={report.data.not_checked[0]} />;
+  return <Report projectId={projectId} stack={stack} report={report.data} />;
 }
 
 /** `unreadable` is a lockfile that is there and gave no list, with the reason. */
-function NoLockfile({ unreadable }: { unreadable: [string, string] | undefined }) {
+function NoLockfile({ stack, unreadable }: { stack: Stack | undefined; unreadable: [string, string] | undefined }) {
   return (
     <div>
       {unreadable ? (
@@ -30,19 +32,19 @@ function NoLockfile({ unreadable }: { unreadable: [string, string] | undefined }
         </Empty>
       ) : (
         <Empty title="No lockfile, so nothing can be checked">
-          The installed versions are read from package-lock.json, npm-shrinkwrap.json, yarn.lock or pnpm-lock.yaml, and this
-          copy has none of them. Add one to your project, then use Copy again.
+          The installed versions are read from {words(stack).lockfiles}, and this copy has none of them. Add one to your
+          project, then use Copy again.
         </Empty>
       )}
     </div>
   );
 }
 
-function Report({ projectId, report }: { projectId: string; report: DependencyReport }) {
+function Report({ projectId, stack, report }: { projectId: string; stack: Stack | undefined; report: DependencyReport }) {
   const rows = useMemo(() => packageRows(report), [report]);
   return (
     <div>
-      <Status projectId={projectId} report={report} rows={rows} />
+      <Status projectId={projectId} stack={stack} report={report} rows={rows} />
       {report.not_checked.length > 0 && <NotChecked entries={report.not_checked} />}
       {rows.length ? (
         <Packages rows={rows} checked={report.checked_at !== null} />
@@ -80,7 +82,17 @@ function headline(report: DependencyReport, rows: PackageRow[]): { text: string;
   }
 }
 
-function Status({ projectId, report, rows }: { projectId: string; report: DependencyReport; rows: PackageRow[] }) {
+function Status({
+  projectId,
+  stack,
+  report,
+  rows,
+}: {
+  projectId: string;
+  stack: Stack | undefined;
+  report: DependencyReport;
+  rows: PackageRow[];
+}) {
   const [asking, setAsking] = useState(false);
   const check = useCheckDependencies(projectId);
   // From the cache, so a check started before a tab change is still shown as running.
@@ -130,11 +142,19 @@ function Status({ projectId, report, rows }: { projectId: string; report: Depend
           Proofcell will send the names and versions of {plural(sent, "package")} from {lockfile} to api.osv.dev, a public
           vulnerability database. No source code, file paths or settings are sent.
         </p>
-        <p className="mt-2 text-ink-2">
-          Only packages from registry.npmjs.org, or its other address registry.yarnpkg.com, are included. Where the lockfile
-          names no source and the project's .npmrc sets up no other registry, npm's is assumed. Private packages hosted there cannot be told apart from public ones, so their names are sent too. Packages
-          from other registries, Git and folders are never sent.
-        </p>
+        {stack === "fastapi" ? (
+          <p className="mt-2 text-ink-2">
+            Only packages that come from pypi.org are included. Packages from another index, Git, an address or a folder are
+            never sent.
+          </p>
+        ) : (
+          <p className="mt-2 text-ink-2">
+            Only packages from registry.npmjs.org, or its other address registry.yarnpkg.com, are included. Where the
+            lockfile names no source and the project's .npmrc sets up no other registry, npm's is assumed. Private packages
+            hosted there cannot be told apart from public ones, so their names are sent too. Packages from other registries,
+            Git and folders are never sent.
+          </p>
+        )}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" className="btn" onClick={() => setAsking(false)}>
             Cancel

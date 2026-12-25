@@ -132,7 +132,7 @@ export function Plate({
   /** Name every well, however many there are. */
   named?: boolean;
 }) {
-  if (!about.total) return <p className="text-sm text-ink-3">No Express routes were found, so there is nothing to test.</p>;
+  if (!about.total) return <p className="text-sm text-ink-3">No routes were found, so there is nothing to test.</p>;
   const props = { projectId, projectName, plate };
   return (
     <div className="space-y-2">

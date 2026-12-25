@@ -37,6 +37,7 @@ export type { SessionResult } from "./generated/SessionResult";
 export type { SessionStatus } from "./generated/SessionStatus";
 export type { Severity } from "./generated/Severity";
 export type { SeverityCounts } from "./generated/SeverityCounts";
+export type { Stack } from "./generated/Stack";
 export type { Suite } from "./generated/Suite";
 export type { TraceStep } from "./generated/TraceStep";
 
@@ -65,6 +66,14 @@ export type FsListing = {
   /** Drives on Windows, `/` elsewhere. */
   roots: string[];
   dirs: { name: string; path: string; is_project: boolean }[];
+};
+export type SemgrepStatus = {
+  state: "missing" | "installing" | "ready" | "unavailable";
+  /** Name, version and digest of the image. */
+  image: string;
+  download_mb: number;
+  /** Why the last installation failed. */
+  error: string | null;
 };
 export type TreeEntry = { path: string; dir: boolean; size: number };
 export type FileContent = { path: string; content: string };
