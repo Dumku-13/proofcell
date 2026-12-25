@@ -1,6 +1,6 @@
 # Handoff: lead
 
-Kept by lead 8 (Claude Desktop), last changed 2026-12-26 02:40. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
+Kept by lead 8 (Claude Desktop), last changed 2026-12-26 03:15. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
 
 ## A. Project and role
 You lead Proofcell, in the project root on `build/proofcell`: architecture, contracts, server, merging, regression, documents, final report. Rules of this round for everyone:
@@ -22,17 +22,16 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 - `f28ec31` Semgrep merged and connected: real image through `run_tool`, both Express apps scanned in 10 s (0.1 s again), three flaws our own analysis misses, nothing on the fixed app, nothing left behind.
 - `b6c06c4` UI task 1 merged.
 
-**One placeholder is left** in `deps.rs`: `mod pypi` becomes `use pc_analyzer::pypi;` when the analyzer is merged.
+- Merged after 02:50: UI first run (`ui-round-3`, 70 browser specs passed), sandbox with the fixes of the security review (`315b655`), analyzer with all review findings (`217dc7b`; the endless loop was quadratic work in `facts.rs`).
+- `8ad1ad6` lead: no placeholder left; `Param.form`, `BuildPlan.not_installed` (named in `SandboxInfo.mocked`), `is_python_leftover` everywhere. Then: a private Python index stays known after the import (`pip.conf`, no password),
+  and packages that another server clears from the cache are installed again. Head `945eedf`.
 
 ## C. Current work
-Three Sonnet subagents of lead 8, each alone in the worktree of the old session (those sessions are full, idle and stay as they are). If one is gone: `git log`, `git status` in its worktree, then a new one.
-
-| Role | Worktree and branch | Task | Brief |
-|---|---|---|---|
-| analyzer | `.claude/worktrees/analyzer-fastapi-0f6871`, `claude/analyzer-fastapi-0f6871` | first an endless loop in a test of `dbcde8d`, then the 12 review findings (1 to 7, 9, 10 before the merge), then `is_python_leftover` shared (a project's own folder `env/`) | `overnight/handoffs/analyzer.md` on the branch, `review-analyzer-c1d9353.md` in the shared notes |
-| sandbox | `.claude/worktrees/sandbox-fastapi-28ca01`, `claude/sandbox-fastapi-28ca01` | FastAPI runs (`c618505`; its author reports 43 of 43 Docker tests on `25a51d2`, not repeated by the lead). Now the four fixes of the security review, see E. Merge after those | `overnight/handoffs/sandbox.md` on the branch |
-| ui | `.claude/worktrees/ui-round-3-d3fd3a`, `claude/ui-round-3-d3fd3a` | told to finish the first run, commit and stop, because of the usage limit; tasks 2 and 4 are open | `overnight/handoffs/ui.md` in the root |
-| scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | nobody at work; tasks 3 and 4 when analyzer and sandbox are merged | task list; `analyzer-for-sandbox-and-scanners.md` in the shared notes |
+| Role | Worktree and branch | State |
+|---|---|---|
+| scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | Sonnet subagent at work since 03:12: form bodies, live checks on FastAPI, accuracy.json, known gaps |
+| lead | works in `.claude/worktrees/ui-round-3-d3fd3a`, branch `claude/ui-round-3-d3fd3a`, with `CARGO_TARGET_DIR` of the root; merges with `git -C` | e2e of both stacks running on `945eedf` (`.proofcell/e2e-both.log` there) |
+| analyzer, sandbox, ui | their worktrees | done and merged, nobody at work. UI tasks 2 and 4 open (`overnight/handoffs/ui.md`) |
 
 Shared notes: a folder of the desktop app.
 
@@ -40,27 +39,24 @@ Shared notes: a folder of the desktop app.
 - `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
 - `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. 19 Docker tests (all tool runs, databases, isolation, orphans) passed in 471 s, nothing left behind; the other 20 of that suite not run.
 - `f28ec31`: `pc-scanners`, `pc-server` 156 passed, clippy for both clean. `b6c06c4`: `pnpm check` passed; browser specs 63 passed, 1 failed (`e2e/map.spec.ts:40`, over its 60 s; 2 of 3 repeats failed too). Fix claimed in `3b33c04` on the UI branch, not checked.
-- Not run this round: the whole workspace after the merges, the whole Docker suites, `controls.mjs`, accuracy, anything FastAPI in Docker.
+- `8ad1ad6` content: whole workspace 419 passed, 0 failed, 71 ignored (Docker); clippy for the workspace clean. Later commits: tests of the changed crates only (pc-analyzer, pc-server 196; pc-sandbox 30).
+- First `e2e.mjs --fastapi` (on `8ad1ad6`): every flaw of `vuln-fastapi` found on 12 of 12 endpoints, nothing false on 11 of `fixed-fastapi`; the 12th failed because another server cleared the packages (fixed since, repeat running).
+- Sandbox Docker suite 44 of 44 on `315b655` (its author's report). Not run since the merges: Docker suites, `controls.mjs`, accuracy, browser specs, tour.
 
 ## E. Outstanding
-- Security review of 2026-12-26, 02:30 (read only, no way out of the sandbox found; 3 medium, 3 low). With the sandbox: pip installs as root into `/usr/local` (a wheel can replace `sh`, `timeout`, or modules pip loads later) -> own build user
-  and prefix, absolute paths, numeric user; packages left out are missing from `info.mocked`; `proofcell.json`'s database address reaches a FastAPI app. Lead: secrets in Semgrep's error output (fixed). Analyzer, then lead at the merge: a project's
-  own `env/` folder is skipped silently -> use `pc_analyzer::is_python_leftover` in `import.rs` and `semgrep/mod.rs::python_files`.
-- Before the merge of the sandbox, look at the diff of those fixes; a second full security review is not needed.
-- `vuln-fastapi` cannot be imported by the server of `build/proofcell`: `entry` `app.main:app` is only understood by the analyzer's branch (`config.rs`, `check_entry`). Check the import after that merge; a rebuild alone does not help.
+- Decided: copies from before the `pip.conf` change need no marker, because no FastAPI project could be imported then.
+- Open, small: old-style `-nspkg.pth` packages, FastAPI with MySQL, Mongo or Redis not tried; refused npm packages are only in the log; no overall time budget for the analysis; the limit of 200 inputs cuts silently;
+  sandbox: lines without a package name (a bare Git address) are only in the log.
 - Usage: 11% to 34% between 02:20 and 02:32; reset 06:50, a one-shot wakes lead 8 at 06:54. One window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
 - Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
 
-- Contract question of the analyzer (lead's): `Endpoint` does not say that a body field is a form field (`Form(...)`), so JSON goes to it and gets 422. Needs a field in `pc-core`, or a retry as urlencoded on 422. Decided: `Param.form: bool` (default false, left out of the JSON when false), added by the lead right after the analyzer is merged; the analyzer sets it for `Form(...)`, the live checks then send such a body urlencoded.
 
 ## F. Next actions
-1. (done) Semgrep merged and connected.
-2. Analyzer: merge after findings 1 to 7, 9 and 10 are fixed and tested, remove placeholder 3, check that `vuln-fastapi` can be imported.
-3. Merge sandbox task 2, then `node scripts/e2e.mjs --fastapi`. Then scanners' task 3 (live checks on FastAPI) and 4.
-4. (done) security review; its fixes are in E.
-5. UI: review and merge what the subagent commits; look at the screens.
-6. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
-7. `README.md` (Python, Semgrep, limits), `DECISIONS.md`, `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
+1. Read the e2e result of both stacks.
+2. Scanners: review and merge what the subagent commits.
+3. UI tasks 2 and 4, also on the real server with the FastAPI sample (first run was only seen on the mock server).
+4. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
+5. `README.md` (Python, Semgrep, limits), `DECISIONS.md`, `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
 
 ## G. Constraints
 - Test traffic stays inside sandboxes Proofcell made. Imported projects are never changed. No made-up results; untested never looks like passed. Isolation, limits, clean-up, audit log and kill switch are never weakened. No evasion,
