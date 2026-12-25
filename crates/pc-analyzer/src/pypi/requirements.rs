@@ -123,6 +123,47 @@ pub(crate) fn read(root: &Path) -> Listed {
     listed
 }
 
+/// The option of a line and what is given to it: `-r x`, `--name=x`, `-ihttps://x`.
+fn option(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if !line.starts_with('-') {
+        return None;
+    }
+    let end = match line.starts_with("--") {
+        true => line.find([' ', '\t', '=']),
+        false => line.char_indices().nth(2).map(|(at, _)| at),
+    };
+    let (flag, value) = line.split_at(end.unwrap_or(line.len()));
+    Some((flag, value.trim_start_matches([' ', '\t', '=']).trim()))
+}
+
+/// Whether this line of a requirements file is an option that sends pip elsewhere than to
+/// pypi.org. pip knows several names for that and also takes shortened ones, so every
+/// option counts that is not known to be about something else.
+pub fn names_another_index(line: &str) -> bool {
+    const HARMLESS: [&str; 15] = [
+        "-r",
+        "--requirement",
+        "-c",
+        "--constraint",
+        "-e",
+        "--editable",
+        "--hash",
+        "--no-binary",
+        "--only-binary",
+        "--prefer-binary",
+        "--pre",
+        "--require-hashes",
+        "--trusted-host",
+        "--use-feature",
+        "--no-index",
+    ];
+    option(line).is_some_and(|(flag, value)| {
+        let value = value.split_whitespace().next().unwrap_or_default();
+        !HARMLESS.contains(&flag) && value.trim_end_matches('/') != "https://pypi.org/simple"
+    })
+}
+
 fn read_file(
     root: &Path,
     name: &str,
@@ -149,29 +190,26 @@ fn read_file(
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(rest) = line.strip_prefix('-') {
-            let option = |names: &[&str]| {
-                names.iter().find_map(|n| {
-                    let rest = rest.strip_prefix(n)?;
-                    Some(rest.trim_start_matches([' ', '=']).trim())
-                })
-            };
-            if let Some(included) = option(&["r ", "-requirement"]) {
+        if let Some((flag, value)) = option(line) {
+            listed.other_index |= names_another_index(line);
+            // Nothing outside the project is read.
+            let within = || {
                 let path = match folder {
-                    "" => included.to_owned(),
-                    _ => format!("{folder}/{included}"),
+                    "" => value.to_owned(),
+                    _ => format!("{folder}/{value}"),
                 };
-                // Nothing outside the project is read.
-                if let Some(path) = crate::config::clean_relative(&path)
-                    && crate::config::resolved(root, &path).is_some()
-                {
+                crate::config::clean_relative(&path)
+                    .filter(|path| crate::config::resolved(root, path).is_some())
+            };
+            if matches!(flag, "-r" | "--requirement") {
+                if let Some(path) = within() {
                     read_file(root, &path, dev, seen, listed, depth + 1);
                 }
-            } else if option(&["i ", "-index-url", "-extra-index-url", "f ", "-find-links"])
-                .is_some_and(|url| !url.starts_with("https://pypi.org/"))
-            {
-                listed.other_index = true;
-            } else if option(&["e ", "-editable"]).is_some() {
+            } else if matches!(flag, "-c" | "--constraint") {
+                // Only versions, but pip takes the options in it as well.
+                let text = within().and_then(|path| super::text(root, &path).ok().flatten());
+                listed.other_index |= text.is_some_and(|t| t.lines().any(names_another_index));
+            } else if matches!(flag, "-e" | "--editable") {
                 let why = "an editable install from a folder or repository";
                 listed
                     .unlisted

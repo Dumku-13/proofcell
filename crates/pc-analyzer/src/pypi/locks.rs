@@ -24,6 +24,18 @@ fn table<'a>(of: &'a Table, path: &[&str]) -> Option<&'a Table> {
     Some(at)
 }
 
+/// The settings of `uv`, in `uv.toml` or under `tool.uv`; `pip` in them is for `uv pip`.
+pub(crate) fn uv_uses_another_index(uv: &Table) -> bool {
+    [Some(uv), table(uv, &["pip"])]
+        .into_iter()
+        .flatten()
+        .any(|settings| {
+            ["index", "index-url", "extra-index-url", "find-links"]
+                .iter()
+                .any(|key| settings.contains_key(*key))
+        })
+}
+
 fn lines(list: Option<&Value>, dev: bool, into: &mut Vec<Requirement>) {
     for line in list.and_then(Value::as_array).into_iter().flatten() {
         if let Some(found) = line.as_str().and_then(|l| requirement(l, dev)) {
@@ -145,9 +157,7 @@ pub(crate) fn pyproject(file: &Table) -> Found {
     found.other_index |= table(file, &["tool", "pdm"]).is_some_and(|p| p.contains_key("source"));
     // Where `uv` is told to take packages from.
     if let Some(uv) = table(file, &["tool", "uv"]) {
-        found.other_index |= ["index", "index-url", "extra-index-url", "find-links"]
-            .iter()
-            .any(|k| uv.contains_key(*k));
+        found.other_index |= uv_uses_another_index(uv);
         let defined = indexes(uv.get("index"));
         for (name, spec) in table(uv, &["sources"]).into_iter().flatten() {
             let index = spec.as_table().filter(|t| t.len() == 1);

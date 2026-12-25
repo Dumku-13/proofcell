@@ -268,3 +268,47 @@ fn a_pip_setting_names_another_index_wherever_it_stands() {
         assert_eq!(super::pip_uses_another_index(settings), other, "{settings}");
     }
 }
+
+#[test]
+fn every_way_to_name_another_index_in_a_requirements_file_counts() {
+    for (line, other) in [
+        ("--index-url https://pypi.org/simple", false),
+        ("-i https://pypi.org/simple/", false),
+        ("--only-binary=:all:", false),
+        ("--hash=sha256:00", false),
+        ("fastapi==1.0", false),
+        ("-ihttps://x.invalid/simple", true),
+        ("-i\thttps://x.invalid/simple", true),
+        ("--pypi-url=https://x.invalid/simple", true),
+        ("--extra-index https://x.invalid/simple", true),
+        ("--index-url https://pypi.org.x.invalid/simple", true),
+        ("-f ./wheels", true),
+    ] {
+        assert_eq!(names_another_index(line), other, "{line}");
+    }
+    let dir = project(&[
+        ("requirements.txt", "-c limits.txt\nacme==1.0\n"),
+        (
+            "limits.txt",
+            "acme==1.0\n--pypi-url https://x.invalid/simple\n",
+        ),
+    ]);
+    let found = inventory(dir.path()).unwrap();
+    assert_eq!(found.packages[0].unknown_source, Some(PRIVATE));
+}
+
+#[test]
+fn uv_settings_count_wherever_they_are() {
+    let index = "extra-index-url = [\"https://x.invalid/simple\"]\n";
+    let list = "[project]\nname = \"a\"\n";
+    for (file, text) in [
+        ("uv.toml", index.to_owned()),
+        ("uv.toml", format!("[pip]\n{index}")),
+        ("pyproject.toml", format!("{list}[tool.uv]\n{index}")),
+        ("pyproject.toml", format!("{list}[tool.uv.pip]\n{index}")),
+    ] {
+        let dir = project(&[("requirements.txt", "acme==1.0\n"), (file, &text)]);
+        let found = inventory(dir.path()).unwrap();
+        assert_eq!(found.packages[0].unknown_source, Some(PRIVATE), "{text}");
+    }
+}

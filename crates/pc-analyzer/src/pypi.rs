@@ -4,6 +4,7 @@
 
 mod locks;
 mod requirements;
+pub use requirements::names_another_index;
 
 use crate::npm::{self, Installed, Inventory};
 use pc_core::Dependency;
@@ -177,14 +178,11 @@ fn add_folder(root: &Path, declared: &mut Declared) {
 
 /// Whether `uv` or `pip` are told of another place to take packages from.
 fn index_settings(root: &Path) -> bool {
-    const KEYS: [&str; 4] = ["index", "index-url", "extra-index-url", "find-links"];
     let uv = match text(root, "uv.toml") {
         Ok(None) => false,
-        Ok(Some(text)) => text.parse::<toml::Table>().map_or(true, |table| {
-            let pip = table.get("pip").and_then(toml::Value::as_table);
-            KEYS.iter()
-                .any(|k| table.contains_key(*k) || pip.is_some_and(|p| p.contains_key(*k)))
-        }),
+        Ok(Some(text)) => text
+            .parse()
+            .map_or(true, |settings| locks::uv_uses_another_index(&settings)),
         Err(_) => true,
     };
     uv || ["pip.conf", "pip.ini"]

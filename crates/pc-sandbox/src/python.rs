@@ -212,7 +212,7 @@ impl Listed {
                         .extend(found.extras);
                 }
                 Some(Line::LeftOut(why, name)) => {
-                    self.other_index |= why.contains("-index-url") || why.contains(" -i ");
+                    self.other_index |= pc_analyzer::pypi::names_another_index(line);
                     self.left_out
                         .push(format!("{file}, entry {}: {why}", number + 1));
                     self.by_address
