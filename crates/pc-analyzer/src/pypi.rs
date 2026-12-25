@@ -124,7 +124,7 @@ fn within(folder: &str, name: &str) -> String {
 pub(crate) fn declared(root: &Path, folders: &[String]) -> Declared {
     let mut declared = Declared::default();
     for folder in folders {
-        add_folder(&root.join(folder), &mut declared);
+        add_folder(root, folder, &mut declared);
     }
     // After all lists, so that what a lockfile reaches is known.
     for folder in folders {
@@ -145,8 +145,9 @@ pub(crate) fn declared(root: &Path, folders: &[String]) -> Declared {
     declared
 }
 
-fn add_folder(root: &Path, declared: &mut Declared) {
-    let listed = requirements::read(root);
+fn add_folder(root: &Path, folder: &str, declared: &mut Declared) {
+    let listed = requirements::read(root, folder);
+    let root = &root.join(folder);
     declared.other_index |= listed.other_index;
     declared.listed |= listed.files > 0;
     for requirement in listed.requirements {
@@ -307,7 +308,7 @@ pub fn inventory(root: &Path) -> Result<Inventory, String> {
 
     let mut listed = requirements::Listed::default();
     for folder in &folders {
-        let found = requirements::read(&root.join(folder));
+        let found = requirements::read(root, folder);
         listed.files += found.files;
         listed.requirements.extend(found.requirements);
         listed.unlisted.extend(found.unlisted);

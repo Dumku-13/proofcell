@@ -37,7 +37,7 @@ fn pinned_requirements_are_listed_and_nothing_is_guessed() {
         ),
         (
             "requirements/db.txt",
-            "SQLAlchemy==2.0.30\n-r ../requirements.txt\n-r ../../outside.txt\n",
+            "SQLAlchemy==2.0.30\n-r ../requirements.txt\n",
         ),
         ("requirements-dev.txt", "pytest==8.2.0\nfastapi==0.115.0\n"),
     ]);
@@ -283,6 +283,17 @@ fn every_way_to_name_another_index_in_a_requirements_file_counts() {
         ("--extra-index https://x.invalid/simple", true),
         ("--index-url https://pypi.org.x.invalid/simple", true),
         ("-f ./wheels", true),
+        (
+            "-i https://pypi.org/simple --extra-index-url https://x.invalid/simple",
+            true,
+        ),
+        (
+            "--trusted-host x --index-url https://x.invalid/simple",
+            true,
+        ),
+        ("--index-url \"https://pypi.org/simple\" --pre", false),
+        ("-r base.txt", false),
+        ("--pre --index-url=https://x.invalid/simple", true),
     ] {
         assert_eq!(names_another_index(line), other, "{line}");
     }
@@ -311,4 +322,37 @@ fn uv_settings_count_wherever_they_are() {
         let found = inventory(dir.path()).unwrap();
         assert_eq!(found.packages[0].unknown_source, Some(PRIVATE), "{text}");
     }
+}
+
+#[test]
+fn an_included_list_that_is_not_read_could_name_another_index() {
+    let unknown = |files: &[(&str, &str)]| {
+        let found = inventory(project(files).path()).unwrap();
+        found.packages[0].unknown_source.is_some()
+    };
+    let index = "--index-url https://x.invalid/simple\n";
+    let main = |line: &str| format!("acme==1.0\n{line}\n");
+    // Followed through both kinds, one inside the other.
+    let nested = [
+        ("requirements.txt", &*main("-c a.txt")),
+        ("a.txt", "-r b.txt\n"),
+        ("b.txt", index),
+    ];
+    assert!(unknown(&nested));
+    assert!(!unknown(&[nested[0], nested[1], ("b.txt", "other==1\n")]));
+    for line in [
+        "-c https://x.invalid/limits.txt",
+        "-r ../outside.txt",
+        "-r missing.txt",
+        "--pre -r missing.txt",
+    ] {
+        assert!(unknown(&[("requirements.txt", &main(line))]), "{line}");
+    }
+    // A list in another folder of the same project is read.
+    let dir = project(&[
+        ("base.txt", "acme==1.0\n"),
+        ("backend/requirements.txt", "-r ../base.txt\n"),
+    ]);
+    let listed = requirements::read(dir.path(), "backend");
+    assert_eq!((listed.requirements.len(), listed.other_index), (1, false));
 }

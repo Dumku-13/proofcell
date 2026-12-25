@@ -96,9 +96,11 @@ fn is_dev_file(name: &str) -> bool {
 }
 
 /// The files at the usual places, and what they include.
-pub(crate) fn read(root: &Path) -> Listed {
+pub(crate) fn read(root: &Path, folder: &str) -> Listed {
     let mut names = Vec::new();
     for (dir, all) in [("", false), ("requirements", true)] {
+        let dir = super::within(folder, dir);
+        let dir = dir.trim_end_matches('/');
         let entries = std::fs::read_dir(root.join(dir)).into_iter().flatten();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -118,23 +120,43 @@ pub(crate) fn read(root: &Path) -> Listed {
     let mut seen = HashSet::new();
     for name in names {
         let dev = is_dev_file(&name);
-        read_file(root, &name, dev, &mut seen, &mut listed, 0);
+        read_file(
+            root,
+            &name,
+            Kind { dev, limits: false },
+            &mut seen,
+            &mut listed,
+            0,
+        );
     }
     listed
 }
 
-/// The option of a line and what is given to it: `-r x`, `--name=x`, `-ihttps://x`.
-fn option(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim();
-    if !line.starts_with('-') {
-        return None;
+/// The options of a line, each with what is given to it: `-r x`, `--name=x`, `-ihttps://x`.
+/// Empty if the line does not start with one. pip takes quotes away.
+fn options(line: &str) -> Vec<(String, String)> {
+    if !line.trim_start().starts_with('-') {
+        return Vec::new();
     }
-    let end = match line.starts_with("--") {
-        true => line.find([' ', '\t', '=']),
-        false => line.char_indices().nth(2).map(|(at, _)| at),
-    };
-    let (flag, value) = line.split_at(end.unwrap_or(line.len()));
-    Some((flag, value.trim_start_matches([' ', '\t', '=']).trim()))
+    let line = line.replace(['"', '\''], "");
+    let mut words = line.split_whitespace().peekable();
+    let mut found = Vec::new();
+    while let Some(word) = words.next() {
+        if !word.starts_with('-') {
+            continue;
+        }
+        let end = match word.starts_with("--") {
+            true => word.find('='),
+            false => word.char_indices().nth(2).map(|(at, _)| at),
+        };
+        let (flag, given) = word.split_at(end.unwrap_or(word.len()));
+        let given = match given.trim_start_matches('=') {
+            "" => words.peek().copied().unwrap_or_default(),
+            given => given,
+        };
+        found.push((flag.to_owned(), given.to_owned()));
+    }
+    found
 }
 
 /// Whether this line of a requirements file is an option that sends pip elsewhere than to
@@ -158,29 +180,45 @@ pub fn names_another_index(line: &str) -> bool {
         "--use-feature",
         "--no-index",
     ];
-    option(line).is_some_and(|(flag, value)| {
-        let value = value.split_whitespace().next().unwrap_or_default();
-        !HARMLESS.contains(&flag) && value.trim_end_matches('/') != "https://pypi.org/simple"
+    options(line).iter().any(|(flag, value)| {
+        !HARMLESS.contains(&flag.as_str())
+            && value.trim_end_matches('/') != "https://pypi.org/simple"
     })
+}
+
+/// What a list is read for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Kind {
+    dev: bool,
+    /// A constraints file: it asks for no package, but pip takes the options in it as well.
+    limits: bool,
 }
 
 fn read_file(
     root: &Path,
     name: &str,
-    dev: bool,
-    seen: &mut HashSet<String>,
+    kind: Kind,
+    seen: &mut HashSet<(String, bool)>,
     listed: &mut Listed,
     depth: usize,
 ) {
-    if depth > 5 || seen.len() >= MAX_FILES || !seen.insert(name.to_owned()) {
+    if seen.contains(&(name.to_owned(), kind.limits)) {
         return;
     }
+    // What is not read could name another index.
+    if depth > 5 || seen.len() >= MAX_FILES {
+        listed.other_index = true;
+        return;
+    }
+    seen.insert((name.to_owned(), kind.limits));
     let Ok(Some(content)) = text(root, name) else {
+        listed.other_index = true;
         return;
     };
-    listed.files += 1;
+    listed.files += usize::from(!kind.limits);
     let folder = name.rsplit_once('/').map_or("", |(dir, _)| dir);
     let joined = content.replace("\\\r\n", " ").replace("\\\n", " ");
+    listed.other_index |= joined.lines().nth(MAX_LINES).is_some();
     for line in joined.lines().take(MAX_LINES) {
         let line = match line.find(" #") {
             Some(at) => &line[..at],
@@ -190,36 +228,41 @@ fn read_file(
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((flag, value)) = option(line) {
+        if line.starts_with('-') {
             listed.other_index |= names_another_index(line);
-            // Nothing outside the project is read.
-            let within = || {
-                let path = match folder {
-                    "" => value.to_owned(),
-                    _ => format!("{folder}/{value}"),
+            for (flag, value) in options(line) {
+                let limits = match flag.as_str() {
+                    "-r" | "--requirement" => kind.limits,
+                    "-c" | "--constraint" => true,
+                    "-e" | "--editable" if !kind.limits => {
+                        let why = "an editable install from a folder or repository";
+                        let entry = ("an editable package".to_owned(), why.to_owned());
+                        listed.unlisted.push(entry);
+                        continue;
+                    }
+                    _ => continue,
                 };
-                crate::config::clean_relative(&path)
-                    .filter(|path| crate::config::resolved(root, path).is_some())
-            };
-            if matches!(flag, "-r" | "--requirement") {
-                if let Some(path) = within() {
-                    read_file(root, &path, dev, seen, listed, depth + 1);
+                // Nothing outside the project is read, and what that says is not known.
+                let path = Some(super::within(folder, &value))
+                    .filter(|path| !path.contains("://"))
+                    .and_then(|path| crate::config::clean_relative(&path))
+                    .filter(|path| crate::config::resolved(root, path).is_some());
+                match path {
+                    Some(path) => {
+                        let kind = Kind { limits, ..kind };
+                        read_file(root, &path, kind, seen, listed, depth + 1);
+                    }
+                    None => listed.other_index = true,
                 }
-            } else if matches!(flag, "-c" | "--constraint") {
-                // Only versions, but pip takes the options in it as well.
-                let text = within().and_then(|path| super::text(root, &path).ok().flatten());
-                listed.other_index |= text.is_some_and(|t| t.lines().any(names_another_index));
-            } else if matches!(flag, "-e" | "--editable") {
-                let why = "an editable install from a folder or repository";
-                listed
-                    .unlisted
-                    .push(("an editable package".to_owned(), why.to_owned()));
             }
+            continue;
+        }
+        if kind.limits {
             continue;
         }
         // Options that follow a requirement, such as `--hash`.
         let line = line.split(" --").next().unwrap_or(line);
-        match requirement(line, dev) {
+        match requirement(line, kind.dev) {
             Some(found) => listed.requirements.push(found),
             None => {
                 let why = "it is a path, URL or line that is not a package from pypi.org";
