@@ -55,3 +55,9 @@ Small: 8. a folder without `__init__.py` (`alembic/`) must not hide the installe
 (at least uncertain). 12. `google.generativeai` maps to google-cloud-storage; sqlalchemy missing when only sqlmodel is declared.
 Also: over 4,000 files or 1 MiB is only logged; show it as a map node with a note, or ask lead for a field.
 Lead also asked: skip task 3, end the turn when tasks 1 and 2 are done. No `zz_dump` test is committed.
+
+## Update 2026-12-26: the list above is closed
+The review findings are fixed and merged (`217dc7b`, by the lead's subagent in this worktree). After that, on `285b415`: exact tests for
+`fixtures/engine-fastapi-*` (`src/python/fixture_tests.rs`) and a `requirements.txt` for `engine-fastapi-db`, so that it is the
+PostgreSQL fixture it was meant to be. pc-analyzer 160 passed, clippy clean. Not done: comparison with `app.openapi()` (optional),
+task 3. Nothing else is open for this role.

@@ -5,6 +5,8 @@ mod depends;
 mod env;
 mod facts;
 mod files;
+#[cfg(test)]
+mod fixture_tests;
 mod gaps;
 mod graph;
 mod interp;
