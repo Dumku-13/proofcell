@@ -290,6 +290,12 @@ struct Lock {
     versions: BTreeMap<String, String>,
 }
 
+/// One plain version, and nothing that pip could read as more.
+fn is_version(version: &str) -> bool {
+    let line = format!("=={version}");
+    !version.contains([',', '*']) && specifier(&line).is_some_and(|checked| checked == line)
+}
+
 fn lock(root: &Path, sink: &dyn EventSink) -> Lock {
     let inventory = match pc_analyzer::pypi::inventory(root) {
         Ok(inventory) => inventory,
@@ -316,7 +322,7 @@ fn lock(root: &Path, sink: &dyn EventSink) -> Lock {
         // One for each kind of system: pip would have to be told which.
         if versions.insert(name.clone(), version.clone()).is_some()
             || package.unknown_source.is_some()
-            || specifier(&format!("=={version}")).is_none()
+            || !is_version(&version)
         {
             several.insert(name);
         }
@@ -790,6 +796,26 @@ source = { registry = "https://pypi.org/simple" }
         std::fs::remove_file(dir.path().join("uv.lock")).unwrap();
         write("requirements.txt", "fastapi==0.110.0\n");
         assert!(super::lock(dir.path(), &sink).versions.is_empty());
+    }
+
+    #[test]
+    fn only_a_plain_version_of_a_lockfile_reaches_pip() {
+        for version in ["1.0", "2.0.0rc1", "1!2.0", "2.1.0+cpu", "2024.10.4"] {
+            assert!(is_version(version), "{version}");
+        }
+        for version in [
+            "",
+            "1.*",
+            "1,>=0",
+            "1\n",
+            " 1",
+            "1, \n>=2",
+            "1\n--index-url https://evil.example",
+            "1 ; python_version > '3'",
+            "1 @ https://evil.example/x.whl",
+        ] {
+            assert!(!is_version(version), "{version:?}");
+        }
     }
 
     #[test]

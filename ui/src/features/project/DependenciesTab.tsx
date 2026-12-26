@@ -42,12 +42,14 @@ function NoLockfile({ stack, unreadable }: { stack: Stack | undefined; unreadabl
 
 function Report({ projectId, stack, report }: { projectId: string; stack: Stack | undefined; report: DependencyReport }) {
   const rows = useMemo(() => packageRows(report), [report]);
+  // A requirements file is one flat list: it does not tell what the project uses itself from what that brings along.
+  const flat = report.lockfile === "requirements.txt";
   return (
     <div>
       <Status projectId={projectId} stack={stack} report={report} rows={rows} />
       {report.not_checked.length > 0 && <NotChecked entries={report.not_checked} />}
       {rows.length ? (
-        <Packages rows={rows} checked={report.checked_at !== null} noLicense={stack === "fastapi" ? "Not read" : "No license stated"} />
+        <Packages rows={rows} checked={report.checked_at !== null} flat={flat} noLicense={stack === "fastapi" ? "Not read" : "No license stated"} />
       ) : (
         <Empty title="The lockfile lists no packages" />
       )}
@@ -193,7 +195,7 @@ function NotChecked({ entries }: { entries: [string, string][] }) {
 const COLUMNS = "lg:grid lg:grid-cols-[minmax(0,2fr)_6rem_6rem_4.5rem_7rem_minmax(0,4fr)] lg:items-start lg:gap-3";
 const HEADINGS = ["Package", "Version", "Dependency", "Dev only", "License", "Advisories"];
 
-function Packages({ rows, checked, noLicense }: { rows: PackageRow[]; checked: boolean; noLicense: string }) {
+function Packages({ rows, checked, flat, noLicense }: { rows: PackageRow[]; checked: boolean; flat: boolean; noLicense: string }) {
   const [filter, setFilter] = useState<PackageFilter>({ q: "", use: "all", scope: "all", result: "all" });
   const set = (part: Partial<PackageFilter>) => {
     setFilter((f) => ({ ...f, ...part }));
@@ -226,11 +228,13 @@ function Packages({ rows, checked, noLicense }: { rows: PackageRow[]; checked: b
           value={filter.q}
           onChange={(e) => set({ q: e.target.value })}
         />
-        <select className="input w-auto" aria-label="Dependency" value={filter.use} onChange={(e) => set({ use: e.target.value as PackageFilter["use"] })}>
-          <option value="all">Direct and transitive</option>
-          <option value="direct">Direct only</option>
-          <option value="transitive">Transitive only</option>
-        </select>
+        {!flat && (
+          <select className="input w-auto" aria-label="Dependency" value={filter.use} onChange={(e) => set({ use: e.target.value as PackageFilter["use"] })}>
+            <option value="all">Direct and transitive</option>
+            <option value="direct">Direct only</option>
+            <option value="transitive">Transitive only</option>
+          </select>
+        )}
         <select className="input w-auto" aria-label="Scope" value={filter.scope} onChange={(e) => set({ scope: e.target.value as PackageFilter["scope"] })}>
           <option value="all">Runtime and development</option>
           <option value="runtime">Runtime only</option>
@@ -279,7 +283,7 @@ function Packages({ rows, checked, noLicense }: { rows: PackageRow[]; checked: b
                     style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${item.start}px)` }}
                     className={cx(COLUMNS, "flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-line px-4 py-1.5 text-sm")}
                   >
-                    <Cells row={row} noLicense={noLicense} />
+                    <Cells row={row} flat={flat} noLicense={noLicense} />
                   </div>
                 );
               })}
@@ -292,8 +296,8 @@ function Packages({ rows, checked, noLicense }: { rows: PackageRow[]; checked: b
   );
 }
 
-/** `noLicense`: a requirements file carries no licences, so their absence says nothing about the package. */
-function Cells({ row, noLicense }: { row: PackageRow; noLicense: string }) {
+/** `flat`: the list does not say which packages are direct. `noLicense`: a requirements file carries no licences, so their absence says nothing about the package. */
+function Cells({ row, flat, noLicense }: { row: PackageRow; flat: boolean; noLicense: string }) {
   return (
     <>
       <span role="cell" className="min-w-0 font-mono font-medium [overflow-wrap:anywhere]">
@@ -302,8 +306,8 @@ function Cells({ row, noLicense }: { row: PackageRow; noLicense: string }) {
       <span role="cell" className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
         {reveal(row.version)}
       </span>
-      <span role="cell" className={row.direct ? "text-ink" : "text-ink-3"}>
-        {row.direct ? "Direct" : "Transitive"}
+      <span role="cell" className={row.direct && !flat ? "text-ink" : "text-ink-3"}>
+        {flat ? "Listed" : row.direct ? "Direct" : "Transitive"}
       </span>
       <span role="cell">
         <span className={cx("max-lg:hidden", row.dev ? "text-ink" : "text-ink-3")}>{row.dev ? "Yes" : "No"}</span>

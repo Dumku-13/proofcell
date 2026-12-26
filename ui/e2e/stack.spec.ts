@@ -134,10 +134,13 @@ test.describe("phone", () => {
   });
 });
 
-test("a licence a requirements file cannot carry is not said to be missing from the package", async ({ page }) => {
+test("a requirements file is not made to say which packages are direct, or what their licences are", async ({ page }) => {
   await reset(page, { fastapi: true });
   const project = await fastapiProject(page);
   await page.goto(`/projects/${project}?tab=dependencies`);
   await expect(page.getByRole("cell", { name: "Not read" }).first()).toBeVisible();
   await expect(page.getByText("No license stated")).toHaveCount(0);
+  await expect(page.getByRole("cell", { name: "Listed" }).first()).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Direct" })).toHaveCount(0);
+  await expect(page.getByLabel("Dependency", { exact: true })).toHaveCount(0);
 });
