@@ -562,6 +562,17 @@ rules:
               metavariable: $TYPE
               regex: ^(Annotated\[\s*)?(Optional\[\s*)?(dict|Dict|Any)\b(?![\s\S]*Depends\()
           - focus-metavariable: $PARAM
+      # Without a type the framework hands on whatever JSON the body holds.
+      - patterns:
+          - pattern: |
+              @$APP.$VERB(...)
+              def $HANDLER(..., $PARAM = fastapi.Body(...), ...):
+                ...
+          - pattern-not: |
+              @$APP.$VERB(...)
+              def $HANDLER(..., $PARAM: $TYPE = fastapi.Body(...), ...):
+                ...
+          - focus-metavariable: $PARAM
       - patterns:
           - pattern-inside: |
               class $MODEL(..., BaseModel, ...):

@@ -153,7 +153,11 @@ fn the_express_pair_joins_with_our_own_scan() {
 fn the_other_sample_apps_give_nothing_false() {
     let mut wrong = Vec::new();
     for (name, real) in TRY {
-        let scan = scan(name, Stack::Express);
+        let stack = match name.starts_with("try-fastapi") {
+            true => Stack::Fastapi,
+            false => Stack::Express,
+        };
+        let scan = scan(name, stack);
         assert!(scan.skipped.is_empty(), "{name}: {:?}", scan.skipped);
         let found: BTreeSet<(&str, &str, u32)> = scan
             .findings
@@ -191,6 +195,8 @@ const TRY: &[(&str, Real)] = &[
             ("static.jwt-not-verified", "server.js", 43),
         ],
     ),
+    ("try-fastapi-mongo", &[("static.nosqli", "main.py", 19)]),
+    ("try-fastapi-mysql", &[("static.sqli", "main.py", 20)]),
     ("try-mongo", &[("static.nosqli", "server.js", 35)]),
     (
         "try-redirect",

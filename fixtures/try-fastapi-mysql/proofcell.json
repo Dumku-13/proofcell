@@ -1,0 +1,6 @@
+{
+  "identities": [{ "role": "anonymous" }],
+  "access": { "GET /v1/items": "anonymous", "GET /v2/items": "anonymous" },
+  "services": [{ "kind": "mysql", "env": "DATABASE_URL" }],
+  "samples": { "GET /v1/items": { "query": { "name": "lamp" } }, "GET /v2/items": { "query": { "name": "lamp" } } }
+}

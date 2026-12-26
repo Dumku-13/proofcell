@@ -71,6 +71,14 @@
     "GET /v1/lookup": { "flaws": { "command injection": ["cmdi.marker", "static.command-injection"] }, "also": ["validation.stack-trace"] },
     "GET /v2/lookup": {}
   },
+  "try-fastapi-mongo": {
+    "POST /v1/search": { "flaws": { "NoSQL operator injection": ["static.nosqli"] }, "note": "nosqli.operator can only show a refusal turning into a success and this request already succeeds; validation.prototype-pollution can only show a crash, not a quietly polluted object" },
+    "POST /v2/search": { "note": "as for /v1/search" }
+  },
+  "try-fastapi-mysql": {
+    "GET /v1/items": { "flaws": { "SQL injection": ["sqli.error-based", "sqli.boolean", "static.sqli"] } },
+    "GET /v2/items": {}
+  },
   "try-jwt": {
     "POST /login": { "flaws": { "signing secret in the source": ["static.secret.*", "static.jwt-literal-secret"] } },
     "POST /v2/login": { "note": "nosqli.operator can only show a refusal turning into a success and this request already succeeds; validation.prototype-pollution can only show a crash, not a quietly polluted object" },
