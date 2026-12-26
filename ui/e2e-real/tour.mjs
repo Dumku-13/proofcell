@@ -6,6 +6,7 @@
 //   node e2e-real/tour.mjs                  visible Chrome, slowed down
 //   node e2e-real/tour.mjs --headless       no window
 //   node e2e-real/tour.mjs --large <dir>    also imports a large project and looks at it
+//   node e2e-real/tour.mjs --fastapi        the first-time walk with the FastAPI sample instead
 //
 // PC_SERVER names the server program (default: target/debug), PROOFCELL_TOUR the folder for the
 // pictures (default: ui/test-results/tour). Only the sample apps are run.
@@ -17,6 +18,7 @@ import { finished, leftovers, root, startServer } from "../../scripts/server.mjs
 const args = process.argv.slice(2);
 const headless = args.includes("--headless");
 const large = args.includes("--large") ? args[args.indexOf("--large") + 1] : null;
+const fastapi = args.includes("--fastapi");
 const out = resolve(process.env.PROOFCELL_TOUR ?? join(root, "ui", "test-results", "tour"));
 mkdirSync(out, { recursive: true });
 // PROOFCELL_TOUR may name a folder that holds other things: only the pictures of an earlier tour go.
@@ -40,6 +42,8 @@ const context = await browser.newContext({ viewport: DESK, acceptDownloads: true
 const page = await context.newPage();
 const sandboxes = new Set();
 
+// The browser raises this on the window only: it is neither a page error nor a console line.
+await context.addInitScript(() => window.addEventListener("error", (e) => String(e.message).startsWith("ResizeObserver") && console.error(e.message)));
 page.on("pageerror", (e) => problems.push(`page error on ${where()}: ${e.message}`));
 page.on("console", (m) => {
   // The browser reports every failed request here too; those are judged by status below.
@@ -159,6 +163,144 @@ const heading = (name) => () => page.getByRole("heading", { level: 1, name }).wa
 /** The map is drawn from 700 px on; a phone gets the table that says the same. */
 const mapShown = () => page.locator(page.viewportSize().width < 700 ? "main table" : ".react-flow__node").first().waitFor({ timeout: 60_000 });
 
+/** Each report format, downloaded through the page and read. */
+async function reports(run, path) {
+  await page.goto(`${base}/runs/${run}/result`);
+  for (const [label, format] of [["Markdown", "md"], ["HTML", "html"], ["JSON", "json"]]) {
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: `Export ${label}` }).click()]);
+    const file = join(out, `tour-report.${format}`);
+    await download.saveAs(file);
+    const text = readFileSync(file, "utf8");
+    if (!text.includes(path)) throw new Error(`the ${label} report does not name the endpoint`);
+    if (format === "json") JSON.parse(text);
+    if (format === "html" && /<script[\s>]|\bsrc=["']https?:/i.test(text)) throw new Error("the HTML report runs a script or loads from elsewhere");
+    notes.push(`${download.suggestedFilename()}: ${text.length} characters`);
+  }
+  const report = await context.newPage();
+  await report.setContent(readFileSync(join(out, "tour-report.html"), "utf8"));
+  await report.screenshot({ path: join(out, "tour-report-html.png") });
+  await report.close();
+}
+
+/** Sends the request of the first finding that has one again, in a fresh sandbox. */
+async function replay(run) {
+  const result = await api("GET", `/sessions/${run}/result`);
+  const finding = result.findings.find((f) => f.source === "dynamic" && f.evidence.request);
+  if (!finding) throw new Error("no finding with a request to replay");
+  await visit("finding", `${base}/runs/${run}/result?finding=${finding.id}`, () => page.getByRole("button", { name: "Replay request" }).waitFor());
+  await page.getByRole("button", { name: "Replay request" }).click();
+  await page.getByRole("button", { name: "Replaying..." }).waitFor();
+  await shot("finding-replaying");
+  const said = page.getByText(/Still reproduces|Did not reproduce|Could not judge/);
+  await said.waitFor({ timeout: 420_000 });
+  await said.scrollIntoViewIfNeeded();
+  await shot("finding-replayed");
+  const text = await said.innerText();
+  if (!text.startsWith("Still reproduces")) problems.push(`replay of ${finding.rule_id} said: ${text}`);
+}
+
+async function lists() {
+  await visit("overview", base, heading("Overview"));
+  await visit("projects", `${base}/projects`, heading("Projects"));
+  await visit("findings", `${base}/findings`, () => page.getByRole("button", { name: /^High \d/ }).waitFor());
+  await visit("history", `${base}/history`, heading("History"));
+  await visit("audit", `${base}/audit`, () => page.locator("table.data tbody tr").first().waitFor());
+}
+
+/** What a person does the first time, with a FastAPI app: the sample, a run, a finding, a retest, a report. */
+async function fastapiWalk() {
+  const endpoint = "GET /users/search";
+  let project, run;
+  await step("empty installation", async () => {
+    await visit("overview-empty", base);
+    screens.pop(); // Not empty any more at the second pass.
+    await page.goto(`${base}/findings`);
+    await shot("findings-empty");
+    await page.goto(`${base}/history`);
+    await shot("history-empty");
+    await page.goto(`${base}/import`);
+    await shot("import");
+  });
+
+  await must("import the sample", async () => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "Import the FastAPI sample" }).click();
+    await page.waitForURL(/\/projects\/[0-9a-f-]{36}/, { timeout: 180_000 });
+    project = new URL(page.url()).pathname.split("/")[2];
+    await shot("project-imported");
+    await page.goto(base);
+    await shot("overview-nothing-tested");
+  });
+
+  await step("project screens", async () => {
+    const at = `${base}/projects/${project}`;
+    await visit("project-endpoints", at);
+    await visit("project-plate", `${at}?view=plate`);
+    await visit("project-files", `${at}?tab=files&file=app%2Fmain.py`, () => page.locator(".monaco-editor .view-line").first().waitFor());
+    // Without the network check: it would send package names to a public service.
+    await visit("project-dependencies", `${at}?tab=dependencies`);
+    await visit("project-settings", `${at}?tab=settings`, () => page.locator(".monaco-editor .view-line").first().waitFor());
+    await page.goto(`${at}?tab=scan`);
+    // Semgrep is used if this machine has it already. It is never installed from here.
+    const semgrep = (await api("GET", "/semgrep")).state;
+    notes.push(`semgrep: ${semgrep}`);
+    if (semgrep === "ready") {
+      await page.getByRole("button", { name: "Scan whole project" }).click();
+      await page.getByText(/^Scan finished/).waitFor({ timeout: 300_000 });
+    }
+    await shot("project-scan");
+  });
+
+  await step("endpoint and map", async () => {
+    await visit("endpoint", endpointUrl(project, endpoint), mapShown);
+    const box = page.locator('.react-flow__node[data-id^="file:"]').first();
+    await box.focus();
+    await page.keyboard.press("Enter");
+    await shot("endpoint-box-by-keyboard");
+    if (!(await box.evaluate((el) => el.classList.contains("selected")))) problems.push("Enter on a box of the map did not select it");
+  });
+
+  await must("run", async () => {
+    run = await startRun(project, endpoint);
+    await page.locator("li[data-rule]").first().waitFor({ timeout: 300_000 }).catch(() => notes.push("no lane appeared while the run was watched"));
+    await shot("run-live");
+    const session = await waitForEnd(run);
+    if (session.status !== "completed") throw new Error(`the run ${session.status}: ${session.error}`);
+    await visit("run-done", `${base}/runs/${run}`, () => page.getByRole("link", { name: "View result" }).waitFor());
+  });
+
+  await step("result tabs", async () => {
+    for (const tab of ["findings", "checks", "matrix", "changes", "environment"]) {
+      await visit(`result-${tab}`, `${base}/runs/${run}/result?tab=${tab}`, () => page.getByRole("tabpanel").waitFor());
+    }
+  });
+  await step("finding and replay", () => replay(run));
+  await step("report downloads", () => reports(run, "/users/search"));
+
+  await step("run again and compare", async () => {
+    await page.goto(`${base}/runs/${run}/result`);
+    await page.getByRole("button", { name: "Run again" }).click();
+    await page.waitForURL((url) => url.pathname.startsWith("/runs/") && !url.pathname.includes(run));
+    const second = runId();
+    sandboxes.add(second);
+    await waitForEnd(second);
+    await visit("result-changes-second", `${base}/runs/${second}/result?tab=changes`, () => page.getByText("Compared with the run of").waitFor());
+  });
+
+  await step("lists and audit log", lists);
+  await step("phone", phonePass);
+}
+
+async function phonePass() {
+  await page.setViewportSize(PHONE);
+  for (const [name, url, ready] of screens) {
+    await page.goto(url);
+    if (ready) await ready();
+    await shot(name);
+  }
+  await page.setViewportSize(DESK);
+}
+
 try {
   if (!(await api("GET", "/health")).docker) throw new Error("Docker is not running");
   let vuln, upload, big, redirect;
@@ -167,6 +309,9 @@ try {
     await page.getByRole("heading", { level: 1, name: "Import a project to start" }).waitFor();
   });
 
+  if (fastapi) {
+    await fastapiWalk();
+  } else {
   await step("empty installation", async () => {
     await visit("overview-empty", base);
     screens.pop(); // Not empty any more at the second pass.
@@ -217,39 +362,9 @@ try {
     }
   });
 
-  await step("finding and replay", async () => {
-    const result = await api("GET", `/sessions/${redirect}/result`);
-    const finding = result.findings.find((f) => f.source === "dynamic" && f.evidence.request);
-    if (!finding) throw new Error("no finding with a request to replay");
-    await visit("finding", `${base}/runs/${redirect}/result?finding=${finding.id}`, () => page.getByRole("button", { name: "Replay request" }).waitFor());
-    await page.getByRole("button", { name: "Replay request" }).click();
-    await page.getByRole("button", { name: "Replaying..." }).waitFor();
-    await shot("finding-replaying");
-    const said = page.getByText(/Still reproduces|Did not reproduce|Could not judge/);
-    await said.waitFor({ timeout: 420_000 });
-    await said.scrollIntoViewIfNeeded();
-    await shot("finding-replayed");
-    const text = await said.innerText();
-    if (!text.startsWith("Still reproduces")) problems.push(`replay of ${finding.rule_id} said: ${text}`);
-  });
+  await step("finding and replay", () => replay(redirect));
 
-  await step("report downloads", async () => {
-    await page.goto(`${base}/runs/${redirect}/result`);
-    for (const [label, format] of [["Markdown", "md"], ["HTML", "html"], ["JSON", "json"]]) {
-      const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: `Export ${label}` }).click()]);
-      const file = join(out, `tour-report.${format}`);
-      await download.saveAs(file);
-      const text = readFileSync(file, "utf8");
-      if (!text.includes("/tools/go")) throw new Error(`the ${label} report does not name the endpoint`);
-      if (format === "json") JSON.parse(text);
-      if (format === "html" && /<script[\s>]|\bsrc=["']https?:/i.test(text)) throw new Error("the HTML report runs a script or loads from elsewhere");
-      notes.push(`${download.suggestedFilename()}: ${text.length} characters`);
-    }
-    const report = await context.newPage();
-    await report.setContent(readFileSync(join(out, "tour-report.html"), "utf8"));
-    await report.screenshot({ path: join(out, "tour-report-html.png") });
-    await report.close();
-  });
+  await step("report downloads", () => reports(redirect, "/tools/go"));
 
   await step("run again and compare", async () => {
     await page.goto(`${base}/runs/${redirect}/result`);
@@ -342,15 +457,8 @@ try {
     });
   }
 
-  await step("phone", async () => {
-    await page.setViewportSize(PHONE);
-    for (const [name, url, ready] of screens) {
-      await page.goto(url);
-      if (ready) await ready();
-      await shot(name);
-    }
-    await page.setViewportSize(DESK);
-  });
+  await step("phone", phonePass);
+  }
 } catch (e) {
   problems.push(e.message);
 } finally {
