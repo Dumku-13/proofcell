@@ -64,7 +64,7 @@
     "GET /v2/greet": {}
   },
   "try-env": {
-    "GET /v1/debug": { "flaws": { "environment leak": ["canary.leak", "static.secret.*"] } },
+    "GET /v1/debug": { "flaws": { "environment leak": ["canary.leak", "static.env-exposed", "static.secret.*"] } },
     "GET /v2/status": {}
   },
   "try-esm": {

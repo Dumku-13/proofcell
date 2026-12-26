@@ -402,6 +402,9 @@ fn install_steps(typescript: bool, has_dependencies: bool, stand_ins: &[&str]) -
     lines
 }
 
+/// The steps that bring a Node app's files into its image.
+const NODE_APP_FILES: [&str; 2] = ["COPY app/ ./", "COPY pc/ /pc/"];
+
 /// The project's own part, on top of `base`, run as `user`.
 pub(crate) fn app_steps(base: Vec<String>, user: &str, owner: ImageOwner<'_>) -> String {
     let mut lines = base;
@@ -739,7 +742,7 @@ pub(crate) fn context(
         (None, head.into_iter().chain(steps).collect::<Vec<_>>())
     };
     let mut base = base;
-    base.extend(["COPY app/ ./".to_owned(), "COPY pc/ /pc/".to_owned()]);
+    base.extend(NODE_APP_FILES.map(str::to_owned));
     // The same content, on the same packages, is the same image.
     let tar = archive(&entries, &app_steps(base, "node", owner))?;
     Ok(Context_ {
@@ -2129,7 +2132,9 @@ mod tests {
     fn marked_app(mark: &str, owner: ImageOwner<'_>, content: &str, more: &str) -> Context_ {
         let [from, label] = from_node(BASE);
         let mark_step = format!("LABEL proofcell-test={mark}");
-        let mut dockerfile = app_steps(vec![from, label, mark_step], "node", owner);
+        let mut steps = vec![from, label, mark_step, "WORKDIR /srv".to_owned()];
+        steps.extend(NODE_APP_FILES.map(str::to_owned));
+        let mut dockerfile = app_steps(steps, "node", owner);
         dockerfile.push_str(more);
         let files = BTreeMap::from([
             ("app/server.js".to_owned(), content.as_bytes().to_vec()),

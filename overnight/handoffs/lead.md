@@ -54,8 +54,8 @@ Shared notes: a folder of the desktop app.
 
 ## F. Next actions
 1. (done) e2e of both stacks on `945eedf`: 48 of 48 runs as expected, exit 0 (check `.proofcell/e2e-both.log`).
-2. (done) Scanners merged. Read `.proofcell/reg/summary` of the regression on `46824b7`; mend what failed and repeat that suite.
-3. UI tasks 2 and 4, also on the real server with the FastAPI sample (first run was only seen on the mock server).
+2. (done) Regression on `46824b7` (`.proofcell/reg/`): all passed but one outdated test (`removed_images_leave_no_steps_behind`) and one entry missing in `accuracy.json` (`try-env`); both mended and repeated, 11 of 11 and 2 of 2.
+3. UI tasks 2 and 4 and the tour with FastAPI: a Sonnet subagent works on them since 06:56, in `ui/` of the same worktree. Its state is in `overnight/handoffs/ui.md` and Git.
 4. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
 5. (`README.md` and `DECISIONS.md` done 03:30, update if behaviour changes) `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
 

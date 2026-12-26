@@ -29,7 +29,7 @@ then every suite on one commit. Contracts first: `API.md`, sections "Rust interf
 2. [x] **FastAPI apps run.** Image from a pinned `python:3.13-slim`; packages in an image of their own with the same cache, limits and eviction as npm's; `pip` with wheels only, from pypi.org only,
    no code of a package during the install. The project's versions if it pins them. `uvicorn` is added when the project does not list it, and that is said. Same hardening, canaries, callback listener,
    missing-file log, start-up reasons and restarts as for Node. `/app` in memory, no `.pyc` writing.
-3. [ ] The `.json` stand-in and the missing-file log line in a Docker test (never seen outside unit tests): extend `an_app_that_was_never_built_starts_with_placeholders`.
+3. [x] The `.json` stand-in and the missing-file log line in a Docker test (never seen outside unit tests): extend `an_app_that_was_never_built_starts_with_placeholders`.
 
 ## Scanners
 
