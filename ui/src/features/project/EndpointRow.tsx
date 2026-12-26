@@ -4,7 +4,7 @@ import type { Endpoint } from "../../api/types";
 import { WellGlyph } from "../../components/Plate";
 import { cx, Method, RoutePath } from "../../components/ui";
 import { handlerPlace } from "../../lib/endpoint";
-import { shownMiddleware, unseenMatches } from "../../lib/filters";
+import { matchedFirst, shownMiddleware, unseenMatches } from "../../lib/filters";
 import { paramPlace } from "../../lib/format";
 import { wellResult, type Well } from "../../lib/plate";
 
@@ -97,7 +97,7 @@ export function EndpointRow({
         </span>
         <span className={cx("min-w-0 text-xs text-ink-2 max-lg:sr-only", !open && "truncate")} title={inputs || undefined}>
           {params.length ? (
-            params.map((p, i) => (
+            matchedFirst(params, query).map((p, i) => (
               <span key={`${p.location}-${p.name}`}>
                 {i > 0 && ", "}
                 <span className="font-mono">{p.name}</span> <span className="text-ink-3">{paramPlace(p.location)}</span>

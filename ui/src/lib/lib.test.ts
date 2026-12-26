@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Endpoint, Finding, Session } from "../api/types";
 import { matchesExchange } from "../features/run/exchangeFilter";
 import { countOutcomes, sortChecks } from "./checks";
-import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList, shownMiddleware, unseenMatches } from "./filters";
+import { filterEndpoints, filterFindings, filterSessions, onePerProblem, severityList, matchedFirst, shownMiddleware, unseenMatches } from "./filters";
 import { formatAgo, formatBytes, formatDuration, plural } from "./format";
 import { MAP_MARGIN, MIN_ZOOM, bigFolders, shortPath, collapseFolders, fitLayout, layoutGraph, NODE_HEIGHT, NODE_WIDTH, startupOnly, THROUGH, topView, trace, withoutStartup, unsureFolder } from "./graph";
 import { matrixVerdict, toGrid } from "./matrix";
@@ -529,5 +529,13 @@ describe("dependency map", () => {
     const drawing = { width: 900, height: 3000, nodes: [] };
     expect(topView(drawing, { width: 1000, height: 600 })).toMatchObject({ y: 32, zoom: 1 });
     expect(topView({ ...drawing, height: 400 }, { width: 1000, height: 600 })).toBeNull();
+  });
+});
+
+describe("the inputs of a filtered row", () => {
+  it("puts the input the filter asked for first, where a cut-off column still shows it", () => {
+    const params = [{ name: "page" }, { name: "limit" }, { name: "coupon" }];
+    expect(matchedFirst(params, "POST coup").map((p) => p.name)).toEqual(["coupon", "page", "limit"]);
+    expect(matchedFirst(params, "").map((p) => p.name)).toEqual(["page", "limit", "coupon"]);
   });
 });

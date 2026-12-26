@@ -26,6 +26,13 @@ export function shownMiddleware(middlewares: string[], query: string): number {
   return Math.max(0, match);
 }
 
+/** The inputs with those the filter asked for first: a cut-off column must not hide them. */
+export function matchedFirst<T extends { name: string }>(params: T[], query: string): T[] {
+  const words = tokens(query);
+  const hit = (p: T) => Number(words.some((word) => p.name.toLowerCase().includes(word)));
+  return [...params].sort((a, b) => hit(b) - hit(a));
+}
+
 /**
  * The middlewares and inputs that are why a row is in a filtered list, where
  * method, path and file do not already show it: a narrow row has no room for
