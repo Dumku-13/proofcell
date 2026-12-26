@@ -1,23 +1,38 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { diffQuery } from "../../api/queries";
-import type { Finding } from "../../api/types";
+import { diffQuery, sessionsQuery } from "../../api/queries";
+import type { Finding, Session } from "../../api/types";
 import { SyncProject } from "../../components/SyncProject";
 import { cx, Empty, ErrorNote, Loading, Panel, SeverityTag, Prose, FoundBy } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { bySeverity } from "../../lib/severity";
 
-export function Changes({ sessionId }: { sessionId: string }) {
-  const diff = useQuery(diffQuery(sessionId));
-  if (diff.isPending) return <Loading />;
+/** The most runs the list of a project holds: a full one may not reach back far enough. */
+const LIST_LIMIT = 500;
+
+export function Changes({ session }: { session: Session }) {
+  const sessionId = session.id;
+  // Asked afresh: an earlier run may have finished since the list was last read.
+  const runs = useQuery({ ...sessionsQuery(session.project_id), refetchOnMount: "always" });
+  const listed = runs.isFetchedAfterMount ? runs.data : undefined;
+  // The server answers "no earlier run" with a 404, so it is not asked when the list already says so.
+  const none =
+    !!listed &&
+    listed.length < LIST_LIMIT &&
+    !listed.some(
+      (s) => s.endpoint_id === session.endpoint_id && s.status === "completed" && Date.parse(s.created_at) < Date.parse(session.created_at),
+    );
+  // A list that cannot be read decides nothing: the comparison is asked for as before.
+  const diff = useQuery({ ...diffQuery(sessionId), enabled: (!!listed && !none) || runs.isError });
   if (diff.isError) return <ErrorNote error={diff.error} onRetry={() => void diff.refetch()} />;
-  if (!diff.data) {
+  if (none || diff.data === null) {
     return (
       <Empty title="Nothing to compare with">
-        This is the first completed run of the endpoint. Run it again after a change to see what was fixed.
+        No earlier run of this endpoint ran to the end. Run it again after a change to see what was fixed.
       </Empty>
     );
   }
+  if (!diff.data) return <Loading />;
   const { before, fixed, remaining, unverified } = diff.data;
   const added = diff.data.new;
   const groups: { title: string; means: string; findings: Finding[]; run: string; tone: string }[] = [

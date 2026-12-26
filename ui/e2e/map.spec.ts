@@ -238,3 +238,34 @@ test("folders that only may be used are left out, counted, and shown on request"
   await expect(row(page, "frontend/src/")).toContainText("17 folders read at run time");
   await expect(row(page, "frontend/src/")).not.toContainText("may be used");
 });
+
+test("Enter and Space on a box of the map do what a click does", async ({ page }) => {
+  await open(page);
+  // A file is chosen, as a click chooses it.
+  const file = node(page, "file:lib/mock-001.js");
+  await file.focus();
+  await page.keyboard.press("Enter");
+  await expect(file).toHaveClass(/selected/);
+  await expect(page.getByRole("row").filter({ has: page.getByRole("button", { name: "lib/mock-001.js", exact: true }) })).toHaveClass(/bg-raised/);
+
+  // A folder opens, and the keyboard is left on the button that closes it, then on the box again.
+  await node(page, "folder:data").focus();
+  await page.keyboard.press("Space");
+  await expect(node(page, "file:data/mock-001.js")).toHaveCount(1);
+  const close = page.getByRole("button", { name: "Close data/" });
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(node(page, "folder:data")).toBeFocused();
+});
+
+test("resizing the map does not set off a loop of the resize observer", async ({ page }) => {
+  const notices: string[] = [];
+  await page.addInitScript(() => window.addEventListener("error", (e) => console.log(`window-error ${e.message}`)));
+  page.on("console", (m) => m.text().startsWith("window-error") && notices.push(m.text()));
+  await open(page);
+  for (const width of [1440, 1100, 760, 1280, 1360, 720, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.waitForTimeout(150);
+  }
+  expect(notices).toEqual([]);
+});

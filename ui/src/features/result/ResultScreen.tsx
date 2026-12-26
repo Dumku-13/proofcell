@@ -190,7 +190,7 @@ function Result({ result }: { result: SessionResult }) {
           ))}
         {tab === "checks" && <Checks sessionId={session.id} checks={checks} live={!done} completed={ranToTheEnd} />}
         {tab === "matrix" && <Matrix matrix={result.matrix} />}
-        {tab === "changes" && <Changes sessionId={session.id} />}
+        {tab === "changes" && <Changes session={session} />}
         {tab === "environment" && (
           <div className="grid items-start lg:grid-cols-[24rem_minmax(0,1fr)]">
             <SandboxCell sandbox={result.sandbox} over={done} left={sandboxLeft(session.warnings)} />

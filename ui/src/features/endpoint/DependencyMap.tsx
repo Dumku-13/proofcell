@@ -14,7 +14,7 @@ import {
 } from "@xyflow/react";
 import { CaretDownIcon, CaretRightIcon, FolderSimpleIcon } from "@phosphor-icons/react";
 import "@xyflow/react/dist/base.css";
-import { createContext, Fragment, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { DependencyGraph, GraphNode, NodeStatus } from "../../api/types";
 import { cx, NODE_STATUS, NodeStatusTag, Prose } from "../../components/ui";
 import { reveal } from "../../lib/text";
@@ -225,13 +225,21 @@ function DependencyMap({
   const refit = useRef<() => void>(undefined);
   const measure = useCallback((box: HTMLDivElement | null) => {
     if (!box) return;
+    let frameId = 0;
+    // Nothing is resized inside the callback itself, or the browser reports a "ResizeObserver loop".
     const observer = new ResizeObserver(() => {
-      setPanel(box.clientWidth);
-      // After the canvas has taken the new size (a scrollbar appearing is enough to change it).
-      requestAnimationFrame(() => refit.current?.());
+      cancelAnimationFrame(frameId);
+      frameId = requestAnimationFrame(() => {
+        setPanel(box.clientWidth);
+        // After the canvas has taken the new size (a scrollbar appearing is enough to change it).
+        frameId = requestAnimationFrame(() => refit.current?.());
+      });
     });
     observer.observe(box);
-    return () => observer.disconnect();
+    return () => {
+      cancelAnimationFrame(frameId);
+      observer.disconnect();
+    };
   }, []);
   const layout = useMemo(() => fitLayout(graph, panel), [graph, panel]);
   const { nodes, edges, height, perRow } = layout;
@@ -277,13 +285,55 @@ function DependencyMap({
 
   const opened = folders.filter((f) => open.has(f.id));
 
+  /** What a click on a box does. */
+  const activate = (id: string) => {
+    if (folders.some((f) => f.id === id)) {
+      onToggle(id);
+      return;
+    }
+    const found = nodes.find((n) => n.node.id === id);
+    if (found) onSelect?.(found.node);
+  };
+  // Opening or closing a folder takes away what had the keyboard: this is where it goes next.
+  const focusNext = useRef<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const next = focusNext.current;
+    if (!next) return;
+    // The map draws its boxes a frame or two after it is mounted again.
+    let tries = 20;
+    let frameId = requestAnimationFrame(function find() {
+      const target = root.current?.querySelector<HTMLElement>(next);
+      // A box that is still hidden refuses the focus.
+      target?.focus();
+      if (target && document.activeElement === target) focusNext.current = null;
+      else if (tries-- > 0) frameId = requestAnimationFrame(find);
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [open]);
+  // The map's own handling of Enter and Space only marks a box, which does nothing here.
+  const press = (event: KeyboardEvent<HTMLElement>) => {
+    const box = event.target as HTMLElement;
+    if ((event.key !== "Enter" && event.key !== " ") || !box.classList.contains("react-flow__node")) return;
+    const id = box.getAttribute("data-id");
+    if (!id) return;
+    event.preventDefault();
+    const folder = folders.find((f) => f.id === id);
+    if (folder) focusNext.current = `[data-close="${CSS.escape(id)}"]`;
+    activate(id);
+  };
+  const close = (id: string) => {
+    focusNext.current = `.react-flow__node[data-id="${CSS.escape(id)}"]`;
+    onToggle(id);
+  };
+
   return (
-    <>
+    <div ref={root}>
       {wide && opened.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs">
           <span className="text-ink-3">Open folders</span>
           {opened.map((folder) => (
-            <button key={folder.id} type="button" className="btn font-mono text-xs" onClick={() => onToggle(folder.id)}>
+            <button key={folder.id} type="button" data-close={folder.id} className="btn font-mono text-xs" onClick={() => close(folder.id)}>
               Close {folder.label}
             </button>
           ))}
@@ -294,6 +344,7 @@ function DependencyMap({
         ref={canvas}
         onFocus={(e) => setFocused((e.target as HTMLElement).closest(".react-flow__node")?.getAttribute("data-id") ?? null)}
         onBlur={() => setFocused(null)}
+        onKeyDownCapture={press}
       >
       {/* No taller than what is in view below the header, so the top levels need no scrolling. */}
       <div ref={measure} className="border-b border-line" style={{ height: `min(${Math.max(height + 80, 240)}px, 680px, max(24rem, 100dvh - 18rem))` }}>
@@ -303,7 +354,7 @@ function DependencyMap({
           edges={flowEdges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
-          onNodeClick={(_, node) => (node.data.folder ? onToggle(node.id) : onSelect?.(node.data.node))}
+          onNodeClick={(_, node) => activate(node.id)}
           onNodeMouseEnter={(_, node) => setPointed({ node: node.id })}
           onNodeMouseLeave={() => setPointed(null)}
           onEdgeMouseEnter={(_, edge) => setPointed({ from: edge.source, to: edge.target })}
@@ -318,6 +369,9 @@ function DependencyMap({
           deleteKeyCode={null}
           preventScrolling={false}
           zoomOnScroll={false}
+          // A line does nothing: it is no stop for the Tab key.
+          edgesFocusable={false}
+          ariaLabelConfig={{ "node.a11yDescription.default": onSelect ? "Press Enter or Space to open it." : "Press Enter or Space to open a folder." }}
         >
           <Background gap={20} color="var(--color-line)" />
           <Controls showInteractive={false} />
@@ -336,7 +390,7 @@ function DependencyMap({
         {wide && edges.some((e) => e.kind === THROUGH) && <li>A dashed line passes through something that is not shown.</li>}
         {wide && graph.nodes.some((n) => n.use_uncertain) && <li>{MAYBE}</li>}
       </ul>
-    </>
+    </div>
   );
 }
 

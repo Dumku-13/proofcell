@@ -158,3 +158,20 @@ test("a second run is compared with the first, problems first", async ({ page })
   await expect(page.getByRole("tab", { name: "Changes" })).toBeInViewport({ ratio: 1 });
   for (const tab of await page.getByRole("tablist").first().getByRole("tab").all()) await expect(tab).toBeInViewport({ ratio: 1 });
 });
+
+test("with no earlier run the comparison is not asked for", async ({ page }) => {
+  const id = await finishedRun(page, "GET /users/search");
+  const asked: number[] = [];
+  page.on("response", (r) => r.url().includes("/diff") && asked.push(r.status()));
+  await page.goto(`/runs/${id}/result?tab=changes`);
+  await expect(page.getByText("Nothing to compare with")).toBeVisible();
+  expect(asked).toEqual([]);
+});
+
+test("a comparison that fails for another reason says so", async ({ page }) => {
+  await finishedRun(page, "GET /users/search");
+  const second = await finishedRun(page, "GET /users/search");
+  await page.route(`**/api/sessions/${second}/diff`, (route) => route.fulfill({ status: 500, json: { error: "the store could not be read" } }));
+  await page.goto(`/runs/${second}/result?tab=changes`);
+  await expect(page.getByRole("tabpanel").getByRole("alert")).toContainText("the store could not be read");
+});
