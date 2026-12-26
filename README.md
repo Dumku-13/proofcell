@@ -70,9 +70,9 @@ Endpoints, inputs and the needed files are read from the source, without running
   from a private index is not installed. The result names it, because the app may behave differently without it.
 - If a project uses another index anywhere, a package counts as public only where a lockfile says so. An index setting or included
   list Proofcell cannot read counts as another index.
-- The sandbox takes exact versions from `requirements*.txt`. It does not install by `uv.lock`, `poetry.lock` or `Pipfile.lock` yet: without a
-  version in a requirements file pip takes the newest that fits, and the log says for which. The dependency list and
-  the check for known vulnerabilities do read those lockfiles.
+- Versions come from `uv.lock`, `poetry.lock` or `Pipfile.lock`, otherwise from `requirements*.txt`. A locked version without a wheel for
+  Python 3.13 is replaced by one that has it; if the rest then no longer fits together, the lockfile is not followed. The result
+  says so in both cases. Without any version pip takes the newest that fits, and the log says for which.
 - Routes under a prefix or in code that cannot be read from the source are not listed, and the endpoint map says so.
 
 ## Semgrep

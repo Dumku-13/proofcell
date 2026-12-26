@@ -30,11 +30,9 @@ None: every worker branch is merged. The user takes up further work on the UI la
 
 ## Next
 Known gaps, none of them started:
-1. The sandbox installs exact Python versions only from `requirements*.txt`; `uv.lock`, `poetry.lock` and `Pipfile.lock` are read for the
-   inventory only. Needs a way out for versions that have no wheel for Python 3.13.
-2. FastAPI with MySQL, MongoDB or Redis was never tried in the sandbox.
-3. A live proof for unsafe `pickle` and `yaml` loading: today the source scan finds them, for Python only with Semgrep.
-4. An overall time limit for reading a project, and a word in the result when more than 200 inputs are cut.
+1. FastAPI with MySQL, MongoDB or Redis was never tried in the sandbox.
+2. A live proof for unsafe `pickle` and `yaml` loading: today the source scan finds them, for Python only with Semgrep.
+3. An overall time limit for reading a project, and a word in the result when more than 200 inputs are cut.
 
 After each change: `cargo build -p pc-server`, `node scripts/e2e.mjs`, `node scripts/controls.mjs`, and
 `cargo test -p pc-sandbox --test docker -- --ignored --test-threads=4` and `cargo test -p pc-sandbox --lib -- --ignored` when the sandbox changed.

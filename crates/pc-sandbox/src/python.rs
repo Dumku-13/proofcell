@@ -282,6 +282,131 @@ fn listed(root: &Path, canonical_root: &Path, sink: &dyn EventSink) -> Listed {
     listed
 }
 
+/// The versions of the project's lockfile.
+#[derive(Debug, Default)]
+struct Lock {
+    file: String,
+    /// By name, for packages from pypi.org that the lockfile has in one version.
+    versions: BTreeMap<String, String>,
+}
+
+fn lock(root: &Path, sink: &dyn EventSink) -> Lock {
+    let inventory = match pc_analyzer::pypi::inventory(root) {
+        Ok(inventory) => inventory,
+        Err(why) => {
+            sink.log("build", &format!("the lockfile is not read: {why}"));
+            return Lock::default();
+        }
+    };
+    if let Some((file, why)) = &inventory.unreadable {
+        sink.log("build", &format!("{file} is not read: {why}"));
+    }
+    let locks = pc_analyzer::pypi::LOCKFILES;
+    let is_lock = |file: &String| locks.contains(&file.rsplit('/').next().unwrap_or(file));
+    let Some(file) = inventory.lockfile.filter(is_lock) else {
+        return Lock::default();
+    };
+    let mut versions = BTreeMap::new();
+    let mut several = BTreeSet::new();
+    for package in inventory.packages {
+        let version = package.dependency.version;
+        let Some(name) = package_name(&package.dependency.name) else {
+            continue;
+        };
+        // One for each kind of system: pip would have to be told which.
+        if versions.insert(name.clone(), version.clone()).is_some()
+            || package.unknown_source.is_some()
+            || specifier(&format!("=={version}")).is_none()
+        {
+            several.insert(name);
+        }
+    }
+    versions.retain(|name, _| !several.contains(name));
+    Lock { file, versions }
+}
+
+/// What a build gives up, one thing at a time, when pip cannot install what the project asks for.
+#[derive(Debug, Default)]
+pub(crate) struct Concessions {
+    /// Not installed: there is no wheel.
+    without: BTreeSet<String>,
+    /// Installed in another version than the locked one, which has no wheel.
+    unlocked: BTreeSet<String>,
+    /// Why the lockfile is not followed at all.
+    lock_left: Option<String>,
+}
+
+/// How many packages without a wheel are left out, or unlocked, before that is given up.
+const MAX_WITHOUT_WHEEL: usize = 5;
+
+impl Concessions {
+    /// What to do differently after `error`, to be logged; `None` if nothing would help.
+    /// `locked` and `optional` are those of the image that failed.
+    pub fn after(
+        &mut self,
+        error: &str,
+        locked: &BTreeSet<String>,
+        optional: &[String],
+    ) -> Option<String> {
+        let name = match without_wheel(error) {
+            Some(name) => name,
+            None if !locked.is_empty() && conflicting(error) => {
+                return Some(self.leave_lock("its versions do not fit together here"));
+            }
+            None => return None,
+        };
+        if locked.contains(&name) && self.unlocked.len() < MAX_WITHOUT_WHEEL {
+            let said = format!(
+                "{name} is taken in another version than the locked one, which has no wheel that fits"
+            );
+            self.unlocked.insert(name);
+            return Some(said);
+        }
+        if !locked.contains(&name)
+            && optional.contains(&name)
+            && self.without.len() < MAX_WITHOUT_WHEEL
+        {
+            let said = format!(
+                "{name} is not installed: pypi.org has no wheel of it that fits, and building \
+                 it would run its code during the install"
+            );
+            self.without.insert(name);
+            return Some(said);
+        }
+        (!locked.is_empty()).then(|| self.leave_lock(&format!("{name} has no wheel that fits")))
+    }
+
+    fn leave_lock(&mut self, why: &str) -> String {
+        self.unlocked.clear();
+        self.lock_left = Some(why.to_owned());
+        format!("the lockfile is not followed: {why}")
+    }
+
+    /// What the result has to say about versions. `lock` is the project's, as written.
+    fn notes(&self, lock: &Lock) -> Vec<String> {
+        if let Some(why) = &self.lock_left {
+            return vec![format!(
+                "package versions: NOT THOSE OF {}: {why}. pip took the newest that fit",
+                lock.file
+            )];
+        }
+        let unlocked = self.unlocked.iter().filter_map(|name| {
+            let version = lock.versions.get(name)?;
+            Some(format!(
+                "{name}: ANOTHER VERSION than the {version} of {}, which has no wheel for the \
+                 sandbox's Python 3.13",
+                lock.file
+            ))
+        });
+        unlocked.collect()
+    }
+}
+
+/// Whether pip gave up because the versions asked for exclude each other.
+fn conflicting(error: &str) -> bool {
+    error.contains("ResolutionImpossible") || error.contains("conflicting dependencies")
+}
+
 /// What pip is given.
 #[derive(Debug, Default)]
 struct Install {
@@ -294,8 +419,10 @@ struct Install {
     unpinned: Vec<String>,
 }
 
+/// `locked` goes before the versions of the lists.
 fn install(
     listed: &Listed,
+    locked: &BTreeMap<String, String>,
     packages: &[String],
     without: &BTreeSet<String>,
     sink: &dyn EventSink,
@@ -333,7 +460,7 @@ fn install(
             false => format!("[{}]", extras.join(",")),
         };
         install.requirements += &format!("{name}{extras}\n");
-        if !listed.versions.contains_key(&name) {
+        if !listed.versions.contains_key(&name) && !locked.contains_key(&name) {
             install.unpinned.push(name.clone());
         }
         if !ESSENTIAL.contains(&name.as_str()) {
@@ -344,7 +471,13 @@ fn install(
     for name in &listed.by_address {
         install.missing.insert(name.clone(), BY_ADDRESS.to_owned());
     }
-    for (name, lines) in &listed.versions {
+    let pinned = locked.iter().map(|(name, version)| {
+        let line = format!("{name}=={version}");
+        (name, vec![line])
+    });
+    let mut versions = listed.versions.clone();
+    versions.extend(pinned.map(|(name, lines)| (name.clone(), lines)));
+    for (name, lines) in &versions {
         if !without.contains(name) && !listed.by_address.contains(name) {
             for line in lines {
                 install.constraints += line;
@@ -401,7 +534,7 @@ pub(crate) fn context(
     placeholders: Vec<String>,
     owner: ImageOwner<'_>,
     base_id: &str,
-    without: &BTreeSet<String>,
+    given_up: &Concessions,
     sink: &dyn EventSink,
 ) -> Result<Context_> {
     let asgi = plan.asgi.as_deref().context("the plan names no app")?;
@@ -417,7 +550,13 @@ pub(crate) fn context(
              pypi.org only",
         );
     }
-    let mut install = install(&listed, &plan.packages, without, sink);
+    let lock = lock(root, sink);
+    let mut locked = lock.versions.clone();
+    locked.retain(|name, _| given_up.lock_left.is_none() && !given_up.unlocked.contains(name));
+    if !locked.is_empty() {
+        sink.log("build", &format!("package versions as in {}", lock.file));
+    }
+    let mut install = install(&listed, &locked, &plan.packages, &given_up.without, sink);
     for (name, why) in &plan.not_installed {
         let why = why.strip_prefix("not installed: ").unwrap_or(why);
         let known = install.missing.entry(name.clone());
@@ -437,8 +576,8 @@ pub(crate) fn context(
         sink.log(
             "build",
             &format!(
-                "warning: no version in the project's requirements files for {}, so pip takes \
-                 the newest that fits (lockfiles are not read)",
+                "warning: no version in the project's lockfile or requirements files is used for \
+                 {}, so pip takes the newest that fits",
                 install.unpinned.join(", ")
             ),
         );
@@ -492,6 +631,8 @@ pub(crate) fn context(
         placeholders,
         optional: install.optional,
         missing: install.missing.into_iter().collect(),
+        locked: locked.into_keys().collect(),
+        notes: given_up.notes(&lock),
     })
 }
 
@@ -547,7 +688,7 @@ mod tests {
             "ok @ https://evil.example",
         ];
         let plan = plan.map(str::to_owned);
-        let given = install(&found, &plan, &BTreeSet::new(), &sink);
+        let given = install(&found, &BTreeMap::new(), &plan, &BTreeSet::new(), &sink);
         assert_eq!(given.requirements, "fastapi\nuvicorn\n");
         assert_eq!(
             given.constraints,
@@ -564,7 +705,13 @@ mod tests {
         let found = listed("docopt==0.6.2\nfastapi==1.0\n");
         let plan = ["docopt".to_owned(), "fastapi".to_owned()];
         let without = BTreeSet::from(["docopt".to_owned()]);
-        let given = install(&found, &plan, &without, &MemorySink::default());
+        let given = install(
+            &found,
+            &BTreeMap::new(),
+            &plan,
+            &without,
+            &MemorySink::default(),
+        );
         assert_eq!(given.requirements, "fastapi\nuvicorn\n");
         assert_eq!(given.constraints, "fastapi==1.0\n");
         assert!(given.missing.keys().eq(["docopt"]));
@@ -580,6 +727,120 @@ mod tests {
             None
         );
         assert_eq!(without_wheel("ERROR: ResolutionImpossible"), None);
+    }
+
+    const UV_LOCK: &str = r#"
+version = 1
+[[package]]
+name = "app"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [{ name = "fastapi" }, { name = "numpy" }, { name = "ours" }]
+[[package]]
+name = "fastapi"
+version = "0.110.0"
+source = { registry = "https://pypi.org/simple" }
+[[package]]
+name = "numpy"
+version = "1.26.0"
+source = { registry = "https://pypi.org/simple" }
+[[package]]
+name = "numpy"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+[[package]]
+name = "ours"
+version = "1.0"
+source = { registry = "https://pypi.example/simple" }
+[[package]]
+name = "starlette"
+version = "0.36.3"
+source = { registry = "https://pypi.org/simple" }
+"#;
+
+    #[test]
+    fn the_versions_of_a_lockfile_go_before_those_of_a_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("uv.lock", UV_LOCK);
+        write(
+            "pyproject.toml",
+            "[project]\nname = \"app\"\ndependencies = [\"fastapi\", \"numpy\", \"ours\"]\n",
+        );
+        let sink = MemorySink::default();
+        let lock = lock(dir.path(), &sink);
+        assert_eq!(lock.file, "uv.lock");
+        // Two versions of numpy: pip would have to be told which. `ours` is not from pypi.org.
+        assert!(lock.versions.keys().eq(["fastapi", "starlette"]));
+
+        let given = install(
+            &listed("fastapi>=0.90\nh11==0.14.0\n"),
+            &lock.versions,
+            &["fastapi".to_owned()],
+            &BTreeSet::new(),
+            &sink,
+        );
+        assert_eq!(
+            given.constraints,
+            "fastapi==0.110.0\nh11==0.14.0\nstarlette==0.36.3\n"
+        );
+        assert_eq!(given.unpinned, ["uvicorn"]);
+
+        // A list alone is no lockfile, and is read as before.
+        std::fs::remove_file(dir.path().join("uv.lock")).unwrap();
+        write("requirements.txt", "fastapi==0.110.0\n");
+        assert!(super::lock(dir.path(), &sink).versions.is_empty());
+    }
+
+    #[test]
+    fn a_locked_version_that_cannot_be_installed_is_given_up_before_the_package_and_said() {
+        let lock = Lock {
+            file: "uv.lock".to_owned(),
+            versions: BTreeMap::from([
+                ("docopt".to_owned(), "0.6.2".to_owned()),
+                ("pydantic-core".to_owned(), "2.10.1".to_owned()),
+            ]),
+        };
+        let all: BTreeSet<String> = lock.versions.keys().cloned().collect();
+        let optional = ["docopt".to_owned()];
+        let no = |name: &str| format!("ERROR: No matching distribution found for {name}==1");
+        let mut given_up = Concessions::default();
+        assert!(given_up.notes(&lock).is_empty());
+
+        // First another version of the package, then no package.
+        assert!(given_up.after(&no("docopt"), &all, &optional).is_some());
+        let notes = given_up.notes(&lock);
+        assert!(notes[0].starts_with("docopt: ANOTHER VERSION than the 0.6.2 of uv.lock"));
+        let locked = BTreeSet::from(["pydantic-core".to_owned()]);
+        assert!(given_up.after(&no("docopt"), &locked, &optional).is_some());
+        assert!(given_up.without.contains("docopt"));
+
+        // The rest does not fit without the locked version: none of them is used.
+        assert!(
+            given_up
+                .after(&no("pydantic_core"), &locked, &optional)
+                .is_some()
+        );
+        let conflict = "ERROR: ResolutionImpossible: for help visit https://pip.pypa.io";
+        let locked = BTreeSet::from(["fastapi".to_owned()]);
+        assert!(given_up.after(conflict, &locked, &optional).is_some());
+        let notes = given_up.notes(&lock);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("NOT THOSE OF uv.lock"), "{notes:?}");
+
+        // Nothing is left to give up, and a build that failed for another reason stays failed.
+        let none = BTreeSet::new();
+        assert_eq!(given_up.after(conflict, &none, &optional), None);
+        assert_eq!(given_up.after(&no("fastapi"), &none, &optional), None);
+        assert_eq!(
+            Concessions::default().after("ERROR: out of memory", &all, &optional),
+            None
+        );
+        let offline = format!("WARNING: Retrying (x)\n{}", no("docopt"));
+        assert_eq!(
+            Concessions::default().after(&offline, &all, &optional),
+            None
+        );
     }
 
     #[test]
@@ -617,7 +878,10 @@ mod tests {
             Vec::new(),
             owner,
             "base",
-            &BTreeSet::from(["docopt".to_owned()]),
+            &Concessions {
+                without: BTreeSet::from(["docopt".to_owned()]),
+                ..Concessions::default()
+            },
             &MemorySink::default(),
         )
         .unwrap();

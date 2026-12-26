@@ -28,7 +28,7 @@ use pc_core::{
     TargetError,
 };
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -350,8 +350,8 @@ async fn launch(
     if let Some(line) = &values {
         sink.log("system", line);
     }
-    // Packages that turn out to have no wheel. pip says so one at a time, and fails.
-    let mut without = BTreeSet::new();
+    // pip names what it cannot install one at a time, and fails.
+    let mut given_up = python::Concessions::default();
     let (tag, typescript, scripted, missing) = loop {
         let context = image::context(
             &spec.root,
@@ -359,34 +359,33 @@ async fn launch(
             &preload,
             images,
             &base,
-            &without,
+            &given_up,
             sink.as_ref(),
         )?;
         let (tag, typescript) = (context.app.tag.clone(), context.typescript);
         let (scripted, missing) = (context.scripted.clone(), context.missing.clone());
-        let optional = context.optional.clone();
         info.mocked = not_the_real_thing(&context, values.as_deref());
+        let (optional, locked) = (context.optional.clone(), context.locked.clone());
         let Err(error) = image::build(&docker, context, images, guard, sink.as_ref()).await else {
             break (tag, typescript, scripted, missing);
         };
-        let Some(name) = python::without_wheel(&format!("{error:#}")).filter(|_| fastapi) else {
+        if !fastapi {
             return Err(error);
-        };
-        if without.len() >= MAX_WITHOUT_WHEEL || !optional.contains(&name) {
-            return Err(error.context(format!(
-                "pypi.org has no wheel of {name} that fits (or not this version), and the app \
-                 cannot be built without it. Only wheels are installed, so that no code of a \
-                 package runs during the install."
-            )));
         }
-        sink.log(
-            "build",
-            &format!(
-                "{name} is not installed: pypi.org has no wheel of it that fits, and building \
-                 it would run its code during the install"
-            ),
-        );
-        without.insert(name);
+        let said = format!("{error:#}");
+        match given_up.after(&said, &locked, &optional) {
+            Some(change) => sink.log("build", &change),
+            None => {
+                return Err(match python::without_wheel(&said) {
+                    Some(name) => error.context(format!(
+                        "pypi.org has no wheel of {name} that fits (or not this version), and the \
+                         app cannot be built without it. Only wheels are installed, so that no \
+                         code of a package runs during the install."
+                    )),
+                    None => error,
+                });
+            }
+        }
     };
     for service in &spec.plan.services {
         let image = services::definition(service.kind).image;
@@ -703,6 +702,7 @@ fn not_the_real_thing(context: &image::Context_, values: Option<&str>) -> Vec<St
     stand_ins
         .chain(placeholders)
         .chain(missing)
+        .chain(context.notes.iter().cloned())
         .chain(values.map(str::to_owned))
         .collect()
 }
@@ -760,8 +760,6 @@ fn container(name: &str, role: &str, image: &str) -> SandboxContainer {
 const SLOW_START: Duration = Duration::from_secs(20);
 /// A restart is given at least this long, however quick the first start was.
 const RESTART_AT_LEAST: Duration = Duration::from_secs(30);
-/// How many packages without a wheel are left out before a build is given up.
-const MAX_WITHOUT_WHEEL: usize = 5;
 
 /// Waits until `host:port` accepts connections inside the sandbox, or says why not. A
 /// process that is still running is given until `limit`: that it is slow and that it is
@@ -987,9 +985,12 @@ mod mocked_tests {
             placeholders: Vec::new(),
             optional: Vec::new(),
             missing: vec![("docopt".to_owned(), python::NO_WHEEL.to_owned())],
+            locked: Default::default(),
+            notes: vec!["package versions: not those of uv.lock".into()],
         };
         let said = not_the_real_thing(&context, None);
-        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[1], context.notes[0]);
         assert!(
             said[0].starts_with("docopt: NOT INSTALLED in the sandbox: pypi.org has no wheel"),
             "{said:?}"

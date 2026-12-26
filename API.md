@@ -181,7 +181,8 @@ needs a second version of itself:
   those of the app, the router, the route, the parameters.
 - `params` come from the signature and the Pydantic models. `file`, `handler_file` and lines mean the same.
 - Python packages are installed as wheels only (`--only-binary :all:`), from pypi.org only, in a build step of their own, as with npm:
-  no code of a package runs while it is installed. What has no wheel is shown as missing.
+  no code of a package runs while it is installed. What has no wheel is shown as missing. Versions are those of the project's
+  lockfile; where that is not possible, `SandboxInfo.mocked` says so.
 - The source of a FastAPI project is scanned by Semgrep alone. Without it the static suite is inconclusive, never passed.
 
 ## Fixtures

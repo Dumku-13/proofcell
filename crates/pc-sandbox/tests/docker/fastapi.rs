@@ -485,3 +485,82 @@ def db():
     let path = exec(&format!("proofcell-{}-app", run.id), &["printenv", "PATH"]).await;
     assert!(path.trim().ends_with(":/opt/pc/bin"), "{path}");
 }
+
+/// A project with a `uv.lock` of these packages, whose app tells which versions it runs with.
+fn locked_project(packages: &[(&str, &str)]) -> tempfile::TempDir {
+    let main = r#"from importlib.metadata import version
+from fastapi import FastAPI
+app = FastAPI()
+@app.get("/version/{name}")
+def installed(name: str):
+    return version(name)
+"#;
+    let mut lock = "version = 1\n".to_owned();
+    for (name, version) in packages {
+        lock.push_str(&format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\
+             source = {{ registry = \"https://pypi.org/simple\" }}\n"
+        ));
+    }
+    project(&[
+        ("app/__init__.py", ""),
+        ("app/main.py", main),
+        ("uv.lock", &lock),
+    ])
+}
+
+/// The versions the app says it runs with, and what the result says is not the real thing.
+async fn versions(run: &Run, names: &[&str]) -> (Vec<String>, String) {
+    let mut versions = Vec::new();
+    for name in names {
+        let reply = get(&run.sandbox, &format!("/version/{name}")).await;
+        versions.push(reply.body.trim_matches('"').to_owned());
+    }
+    let events = run.sink.events();
+    let (_, ready) = events
+        .iter()
+        .rfind(|(kind, _)| *kind == EventKind::Sandbox)
+        .unwrap();
+    (versions, ready["mocked"].to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_lockfile_decides_the_versions_and_what_cannot_be_followed_is_said() {
+    let _shared = EVERYONE.read().await;
+    let files = ["app/__init__.py", "app/main.py"];
+    let names = ["fastapi", "starlette", "pydantic", "markupsafe"];
+
+    // MarkupSafe 2.1.1 is older than Python 3.13 and has no wheel for it.
+    let dir = locked_project(&[
+        ("fastapi", "0.115.0"),
+        ("starlette", "0.38.6"),
+        ("pydantic", "2.9.2"),
+        ("pydantic-core", "2.23.4"),
+        ("markupsafe", "2.1.1"),
+    ]);
+    let run = start_plan(dir.path(), plan(&files, &["fastapi", "markupsafe"], &[]))
+        .await
+        .unwrap();
+    let (installed, mocked) = versions(&run, &names).await;
+    assert_eq!(installed[..3], ["0.115.0", "0.38.6", "2.9.2"]);
+    assert_ne!(installed[3], "2.1.1");
+    let said = "markupsafe: ANOTHER VERSION than the 2.1.1 of uv.lock";
+    assert!(mocked.contains(said), "{mocked}");
+    assert!(!mocked.contains("NOT THOSE OF"), "{mocked}");
+
+    // The same for pydantic-core, but this pydantic takes no other version of it.
+    let dir = locked_project(&[
+        ("fastapi", "0.110.0"),
+        ("starlette", "0.36.3"),
+        ("pydantic", "2.7.0"),
+        ("pydantic-core", "2.18.1"),
+    ]);
+    let run = start_plan(dir.path(), plan(&files, &["fastapi"], &[]))
+        .await
+        .unwrap();
+    let (installed, mocked) = versions(&run, &names[..3]).await;
+    assert_ne!(installed[2], "2.7.0");
+    let said = "package versions: NOT THOSE OF uv.lock";
+    assert!(mocked.contains(said), "{mocked}");
+}

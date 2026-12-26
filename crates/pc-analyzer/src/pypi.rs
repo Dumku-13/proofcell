@@ -13,7 +13,7 @@ use std::path::Path;
 
 pub(crate) use requirements::{Requirement, Source};
 
-pub(crate) const LOCKFILES: [&str; 3] = ["uv.lock", "poetry.lock", "Pipfile.lock"];
+pub const LOCKFILES: [&str; 3] = ["uv.lock", "poetry.lock", "Pipfile.lock"];
 /// Files that describe the project: never copied into a sandbox as data, never made up.
 pub(crate) const MANIFESTS: [&str; 5] = [
     "pyproject.toml",

@@ -115,6 +115,10 @@ pub(crate) struct Context_ {
     pub optional: Vec<String>,
     /// Python packages that are not installed, each with why.
     pub missing: Vec<(String, String)>,
+    /// Python packages that must have the version of the project's lockfile.
+    pub locked: BTreeSet<String>,
+    /// Where the installed versions are not those of the lockfile, and why.
+    pub notes: Vec<String>,
 }
 
 /// Refuses anything but a relative path that stays where it is put.
@@ -492,7 +496,7 @@ pub(crate) fn context(
     preload: &str,
     owner: ImageOwner<'_>,
     base_id: &str,
-    without: &BTreeSet<String>,
+    given_up: &python::Concessions,
     sink: &dyn EventSink,
 ) -> Result<Context_> {
     let fastapi = plan.stack == Stack::Fastapi;
@@ -552,7 +556,7 @@ pub(crate) fn context(
             placeholders,
             owner,
             base_id,
-            without,
+            given_up,
             sink,
         );
     }
@@ -757,6 +761,8 @@ pub(crate) fn context(
         placeholders,
         optional: Vec::new(),
         missing: Vec::new(),
+        locked: BTreeSet::new(),
+        notes: Vec::new(),
     })
 }
 
@@ -1365,8 +1371,16 @@ mod tests {
             wanted.packages = packages;
             let tags = |base: &str| {
                 let sink = &pc_core::NullSink;
-                let built =
-                    context(dir.path(), &wanted, "", OWNER, base, &BTreeSet::new(), sink).unwrap();
+                let built = context(
+                    dir.path(),
+                    &wanted,
+                    "",
+                    OWNER,
+                    base,
+                    &python::Concessions::default(),
+                    sink,
+                )
+                .unwrap();
                 (built.app.tag, built.deps.map(|d| d.tag))
             };
             let (old, new) = (tags("sha256:old"), tags("sha256:new"));
@@ -1392,7 +1406,7 @@ mod tests {
                 "",
                 OWNER,
                 BASE,
-                &BTreeSet::new(),
+                &python::Concessions::default(),
                 &pc_core::NullSink,
             )
         };
@@ -1448,7 +1462,7 @@ mod tests {
             "// preload",
             OWNER,
             BASE,
-            &BTreeSet::new(),
+            &python::Concessions::default(),
             &sink,
         )
         .unwrap();
@@ -1499,7 +1513,7 @@ mod tests {
             "// preload",
             OWNER,
             BASE,
-            &BTreeSet::new(),
+            &python::Concessions::default(),
             &sink,
         )
         .unwrap();
@@ -1537,7 +1551,7 @@ mod tests {
                 "",
                 owner,
                 BASE,
-                &BTreeSet::new(),
+                &python::Concessions::default(),
                 &pc_core::NullSink,
             )
             .unwrap();
@@ -1586,7 +1600,7 @@ mod tests {
             "",
             OWNER,
             BASE,
-            &BTreeSet::new(),
+            &python::Concessions::default(),
             &sink,
         )
         .unwrap();
@@ -1641,7 +1655,7 @@ mod tests {
             "",
             OWNER,
             BASE,
-            &BTreeSet::new(),
+            &python::Concessions::default(),
             &sink,
         )
         .unwrap();
@@ -1662,7 +1676,7 @@ mod tests {
                 "",
                 OWNER,
                 BASE,
-                &BTreeSet::new(),
+                &python::Concessions::default(),
                 &sink,
             );
             assert!(result.is_err(), "{bad} was accepted");
@@ -1746,6 +1760,8 @@ mod tests {
                 placeholders: Vec::new(),
                 optional: Vec::new(),
                 missing: Vec::new(),
+                locked: BTreeSet::new(),
+                notes: Vec::new(),
             };
             let (docker, guard) = (docker.clone(), guard.clone());
             async move { build(&docker, context, OWNER, &guard, &pc_core::NullSink).await }
@@ -1822,6 +1838,8 @@ mod tests {
             placeholders: Vec::new(),
             optional: Vec::new(),
             missing: Vec::new(),
+            locked: BTreeSet::new(),
+            notes: Vec::new(),
         };
         let sinks = [
             pc_core::MemorySink::default(),
@@ -1950,7 +1968,7 @@ mod tests {
             "// preload",
             owner,
             BASE,
-            &BTreeSet::new(),
+            &python::Concessions::default(),
             &sink,
         )
         .unwrap();
@@ -2153,6 +2171,8 @@ mod tests {
             placeholders: Vec::new(),
             optional: Vec::new(),
             missing: Vec::new(),
+            locked: BTreeSet::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -2385,7 +2405,7 @@ mod tests {
             "",
             OWNER,
             BASE,
-            &BTreeSet::new(),
+            &python::Concessions::default(),
             &sink,
         )
         .unwrap();
@@ -2427,7 +2447,7 @@ mod tests {
             "",
             OWNER,
             BASE,
-            &BTreeSet::new(),
+            &python::Concessions::default(),
             &pc_core::NullSink,
         )
         .err()
@@ -2454,7 +2474,7 @@ mod tests {
                 "",
                 OWNER,
                 BASE,
-                &BTreeSet::new(),
+                &python::Concessions::default(),
                 &pc_core::NullSink,
             );
             assert!(result.is_err(), "{bad} was accepted");
