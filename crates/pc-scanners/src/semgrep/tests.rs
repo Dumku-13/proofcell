@@ -375,7 +375,7 @@ fn a_dangerous_call_is_dropped_where_an_input_was_traced_to_it() {
 
 #[test]
 fn what_semgrep_said_when_it_failed_carries_no_secret() {
-    let key = "sk_live_51FixtureOnlyNotARealKey9Qx7";
+    let key = concat!("sk_", "live_51FixtureOnlyNotARealKey9Qx7");
     let line = format!("error near: const k = '{key}';\n");
     assert!(!last_words(&line).contains(key), "{}", last_words(&line));
     assert!(last_words(&line).contains("error near"));

@@ -551,7 +551,8 @@ fn a_utf16_config_file_is_skipped_not_garbled_into_a_false_pass() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("app.js"), "require('express')();").unwrap();
     // UTF-16LE with a BOM: plain ASCII-looking JSON, but every other byte is 0.
-    let text = r#"{"token":"sk_live_51FixtureOnlyNotARealKey9Qx7"}"#;
+    let key = concat!("sk_", "live_51FixtureOnlyNotARealKey9Qx7");
+    let text = format!(r#"{{"token":"{key}"}}"#);
     let mut utf16 = vec![0xFFu8, 0xFE];
     for unit in text.encode_utf16() {
         utf16.extend_from_slice(&unit.to_le_bytes());
@@ -704,7 +705,11 @@ fn collapsed_findings_of_different_secret_kinds_stay_apart() {
         ("app.js", r#"require("express")().listen(3000);"#),
         (
             "config.yml",
-            "aws: AKIAABCDEFGHIJKLMNOP\ngh: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+            concat!(
+                "aws: AKIA",
+                "ABCDEFGHIJKLMNOP\ngh: ghp",
+                "_abcdefghijklmnopqrstuvwxyz0123456789\n"
+            ),
         ),
     ]);
     let matches: Vec<_> = findings

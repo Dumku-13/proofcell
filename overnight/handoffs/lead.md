@@ -33,8 +33,6 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 | lead | works in `.claude/worktrees/ui-round-3-d3fd3a`, branch `claude/ui-round-3-d3fd3a`, with `CARGO_TARGET_DIR` of the root; merges with `git -C` | every backend suite runs on `46824b7` in the background (`.proofcell/regression.sh` there; logs and `summary` in `.proofcell/reg/`) |
 | analyzer, sandbox, ui | their worktrees | done and merged, nobody at work |
 
-Shared notes: a folder of the desktop app.
-
 ## D. Verification
 - `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
 - `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. 19 Docker tests (all tool runs, databases, isolation, orphans) passed in 471 s, nothing left behind; the other 20 of that suite not run.

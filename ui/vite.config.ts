@@ -48,8 +48,21 @@ const csp: Plugin = {
   ],
 };
 
+/**
+ * Monaco carries a copy of DOMPurify 3.4.17, which has published flaws, inside its own files. The
+ * package of the same name takes its place (`alias` below); the build stops if the copy is back.
+ */
+const purify: Plugin = {
+  name: "proofcell-purify",
+  apply: "build",
+  load(id) {
+    if (/monaco-editor.*[\\/]dompurify[\\/]dompurify\.js/.test(id)) throw new Error(`Monaco's own DOMPurify is in the bundle: ${id}`);
+  },
+};
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), csp],
+  plugins: [react(), tailwindcss(), csp, purify],
+  resolve: { alias: [{ find: /^\.\/dompurify\/dompurify\.js$/, replacement: "dompurify" }] },
   server: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": proxy } },
   preview: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": proxy } },
   build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 3000 },

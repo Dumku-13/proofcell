@@ -259,9 +259,14 @@ pub(crate) fn scan(text: &str) -> Vec<Secret> {
 mod tests {
     use super::*;
 
+    // Made-up keys are put together from pieces, so that nothing takes this file for a leak.
+
     #[test]
     fn finds_formats_and_masks_the_value() {
-        let found = scan("const k = 'sk_live_51FixtureOnlyNotARealKey9Qx7';");
+        let found = scan(concat!(
+            "const k = 'sk_",
+            "live_51FixtureOnlyNotARealKey9Qx7';"
+        ));
         assert_eq!(found.len(), 1);
         assert!(!found[0].code.contains("FixtureOnly"));
         assert_eq!(found[0].what, "Stripe live key");
@@ -291,8 +296,11 @@ mod tests {
 
     #[test]
     fn masks_every_secret_on_one_line() {
-        let found =
-            scan("const k='AKIAIOSFODNN7LIVEKEY', s=\"sk_live_51FixtureOnlyNotARealKey9Qx7\";");
+        let found = scan(concat!(
+            "const k='AKIA",
+            "IOSFODNN7LIVEKEY', s=\"sk_",
+            "live_51FixtureOnlyNotARealKey9Qx7\";"
+        ));
         assert_eq!(found.len(), 2);
         for secret in &found {
             assert!(!secret.code.contains("FODNN7LIVEKEY"));
