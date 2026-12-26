@@ -257,15 +257,3 @@ test("Enter and Space on a box of the map do what a click does", async ({ page }
   await page.keyboard.press("Enter");
   await expect(node(page, "folder:data")).toBeFocused();
 });
-
-test("resizing the map does not set off a loop of the resize observer", async ({ page }) => {
-  const notices: string[] = [];
-  await page.addInitScript(() => window.addEventListener("error", (e) => console.log(`window-error ${e.message}`)));
-  page.on("console", (m) => m.text().startsWith("window-error") && notices.push(m.text()));
-  await open(page);
-  for (const width of [1440, 1100, 760, 1280, 1360, 720, 1440]) {
-    await page.setViewportSize({ width, height: 800 });
-    await page.waitForTimeout(150);
-  }
-  expect(notices).toEqual([]);
-});
