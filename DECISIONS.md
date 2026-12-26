@@ -51,3 +51,5 @@
 | Packages left out of the sandbox are listed with the stand-ins in the result | An app that goes on without a missing package is not the app that was meant |
 | A FastAPI app gets the sandbox's own database address, of what the project says only the driver is kept | The project's address can hold a real password. The driver is part of the address in SQLAlchemy |
 | Routes whose path cannot be read for certain are not listed, and the map says so | A test of a wrong path gets 404 everywhere and would look like a pass |
+| An image gets its name when it is finished, and only if nobody else has given it by then | The locks cover one server. Two servers that installed the same packages at once took the name from each other: a build failed, or an image stayed without any name |
+| After a stopped build, the one step Docker did not tell of is looked for by the step it was made on | Docker finishes a step it has begun although nobody listens any more. It stayed on disk in 3 of 14 tries |

@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
 const TSX_VERSION: &str = "4.23.16";
@@ -800,6 +800,13 @@ static BUILDS: RwLock<()> = RwLock::const_new(());
 /// no build is running, because Docker does not check whether a build is about to use one.
 static LEFT_OVER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Builds that were stopped: the last step each told of, and when. Docker may have been making
+/// the next one, finishes it all the same, and has nobody left to tell.
+static STOPPED: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// How long after a build was stopped the step it did not tell of is looked for.
+const UNTOLD_AFTER: Duration = Duration::from_secs(4);
+
 /// Held by the sweep that is at work. The next one waits for it and then goes on with the
 /// list, because the first may have been stopped halfway.
 static SWEEPING: Mutex<()> = Mutex::const_new(());
@@ -811,6 +818,10 @@ const SWEEP_PAUSE: Duration = Duration::from_millis(500);
 
 fn left_over() -> std::sync::MutexGuard<'static, Vec<String>> {
     LEFT_OVER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn stopped() -> std::sync::MutexGuard<'static, Vec<(String, Instant)>> {
+    STOPPED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Takes back one note of a step. Another image on the same step may have noted it too.
@@ -827,7 +838,7 @@ pub(crate) enum Swept {
     Clean,
     /// A build is running, which sweeps when it ends.
     Busy,
-    /// Something still uses one.
+    /// Something still uses one, or a build was stopped so lately that a step may yet appear.
     InUse,
 }
 
@@ -867,9 +878,48 @@ async fn discard(docker: &Docker, image: &str) -> Result<(), DockerError> {
     removed.map(|_| ())
 }
 
+/// Notes the steps that stopped builds did not tell of: ours, without a name, made on the last
+/// step that was told, and with nothing built on them. `false` while a build is running.
+async fn find_untold(docker: &Docker) -> Result<bool, DockerError> {
+    let due: Vec<_> = stopped()
+        .iter()
+        .filter(|(_, at)| at.elapsed() >= UNTOLD_AFTER)
+        .cloned()
+        .collect();
+    if due.is_empty() {
+        return Ok(true);
+    }
+    // A build that is running may be about to build on one.
+    let Ok(_alone) = BUILDS.try_write() else {
+        return Ok(false);
+    };
+    let labels = vec![format!("{SWEEP_LABEL}=1")];
+    let options = ListImagesOptionsBuilder::default()
+        .all(true)
+        .filters(&HashMap::from([("label".to_owned(), labels)]))
+        .build();
+    let images = docker.list_images(Some(options)).await?;
+    let built_on: HashSet<&str> = images.iter().map(|i| i.parent_id.as_str()).collect();
+    let untold = images.iter().filter(|i| {
+        let parent = i.parent_id.trim_start_matches("sha256:");
+        i.repo_tags.iter().all(|t| t.starts_with("<none>"))
+            && !built_on.contains(i.id.as_str())
+            && due.iter().any(|(told, _)| parent.starts_with(told))
+    });
+    left_over().extend(untold.map(|i| i.id.clone()));
+    stopped().retain(|build| !due.contains(build));
+    Ok(true)
+}
+
 /// Removes what is left over, step by step, unless a build is running.
 pub(crate) async fn sweep(docker: &Docker) -> Swept {
     let _one = SWEEPING.lock().await;
+    match find_untold(docker).await {
+        Ok(true) => {}
+        Ok(false) => return Swept::Busy,
+        // Looked for again by the next sweep.
+        Err(error) => tracing::debug!("look for steps of stopped builds: {error}"),
+    }
     let mut in_use = HashSet::new();
     loop {
         // Before the lock: what is added after this look finds the lock free.
@@ -888,7 +938,7 @@ pub(crate) async fn sweep(docker: &Docker) -> Swept {
             }
         }
     }
-    if in_use.is_empty() {
+    if in_use.is_empty() && stopped().is_empty() {
         Swept::Clean
     } else {
         Swept::InUse
@@ -932,7 +982,7 @@ async fn remove_step(docker: &Docker, step: &str) -> Result<(), DockerError> {
 
 /// Sweeps in the background, until nothing is left or another build takes over.
 pub(crate) fn sweep_later(docker: &Docker) {
-    if left_over().is_empty() {
+    if left_over().is_empty() && stopped().is_empty() {
         return;
     }
     // Without a runtime the program is ending.
@@ -964,6 +1014,10 @@ impl Drop for SweepAfter<'_> {
 #[derive(Default)]
 struct Made {
     last: Option<String>,
+    /// The last step it told of, also one that an earlier build had made.
+    told: Option<String>,
+    /// Docker said how the build ended, so there is no step it did not tell of.
+    ended: bool,
     cached: bool,
     finished: bool,
 }
@@ -980,11 +1034,11 @@ impl Made {
         };
         if result == "Using cache" {
             self.cached = true;
-        } else if !self.cached
-            && result.len() >= 12
-            && result.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            self.last = Some(result.to_owned());
+        } else if result.len() >= 12 && result.bytes().all(|b| b.is_ascii_hexdigit()) {
+            self.told = Some(result.to_owned());
+            if !self.cached {
+                self.last = self.told.clone();
+            }
         }
     }
 }
@@ -993,6 +1047,9 @@ impl Drop for Made {
     fn drop(&mut self) {
         if !self.finished {
             left_over().extend(self.last.take());
+        }
+        if !self.ended {
+            stopped().extend(self.told.take().map(|step| (step, Instant::now())));
         }
     }
 }
@@ -1232,6 +1289,25 @@ async fn check_size(docker: &Docker, tag: &str, limit: i64) -> Result<()> {
     Ok(())
 }
 
+/// Gives a new image its name, unless another server on this machine, which our locks do not
+/// reach, built the same one in the meantime. Taking the name from that one would leave it
+/// without any, and Docker fails when two take a name at once.
+async fn name(docker: &Docker, id: &str, tag: &str) -> Result<bool> {
+    if exists(docker, tag).await {
+        return Ok(false);
+    }
+    let (repository, key) = tag.split_once(':').context("a tag without a colon")?;
+    let options = TagImageOptionsBuilder::default()
+        .repo(repository)
+        .tag(key)
+        .build();
+    match docker.tag_image(id, Some(options)).await {
+        Ok(()) => Ok(true),
+        Err(_) if exists(docker, tag).await => Ok(false),
+        Err(error) => Err(error).context("name the image"),
+    }
+}
+
 /// Whether a new image was built.
 async fn build_within(
     docker: &Docker,
@@ -1257,7 +1333,6 @@ async fn build_within(
     // The label is in the Dockerfile; asking the builder for it too adds a step.
     let options = BuildImageOptionsBuilder::default()
         .dockerfile("Dockerfile")
-        .t(&image.tag)
         .rm(true)
         .forcerm(true)
         .memory(limits.memory)
@@ -1268,6 +1343,7 @@ async fn build_within(
     let mut stream = docker.build_image(options, None, Some(body));
     let mut recent: Vec<String> = Vec::new();
     let mut made = Made::default();
+    let mut id = None;
     let mut kill = tokio::time::interval(KILL_POLL);
     loop {
         let step = tokio::select! {
@@ -1280,13 +1356,16 @@ async fn build_within(
             }
         };
         let Some(step) = step else {
+            made.ended = true;
             break;
         };
         let step =
             step.map_err(|e| anyhow::anyhow!("image build failed: {e}\n{}", recent.join("\n")))?;
         if let Some(error) = step.error_detail.and_then(|e| e.message) {
+            made.ended = true;
             bail!("image build failed: {error}\n{}", recent.join("\n"));
         }
+        id = step.aux.and_then(|image| image.id).or(id);
         for line in step.stream.iter().flat_map(|s| s.lines()) {
             made.read(line);
             if !line.trim().is_empty() {
@@ -1298,7 +1377,12 @@ async fn build_within(
             }
         }
     }
-    check_size(docker, &image.tag, limits.image).await?;
+    let id = id.context("the build ended without an image")?;
+    check_size(docker, &id, limits.image).await?;
+    if !name(docker, &id, &image.tag).await? {
+        check_size(docker, &image.tag, limits.image).await?;
+        return Ok(false);
+    }
     made.finished = true;
     Ok(true)
 }
@@ -1812,8 +1896,11 @@ mod tests {
                 }
             };
             // A parent cannot go before its child, which takes it along.
-            let options = None::<bollard::query_parameters::RemoveImageOptions>;
-            let _ = docker.remove_image(&image.id, options, None).await;
+            // One with two names goes only when forced.
+            let options = RemoveImageOptionsBuilder::default()
+                .force(!image.repo_tags.is_empty())
+                .build();
+            let _ = docker.remove_image(&image.id, Some(options), None).await;
         }
     }
 
@@ -2146,6 +2233,29 @@ mod tests {
         }
     }
 
+    /// Two servers on one machine: the locks of one do not hold up the other.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn two_servers_may_build_the_same_image_at_once() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let image = || marked_app(&mark, OWNER, "// x", "RUN sleep 3\n").app;
+        let tag = image().tag;
+        let guard = guard();
+        let one = || async {
+            let _building = BUILDS.read().await;
+            let sink = pc_core::NullSink;
+            build_within(&docker, image(), &guard, &sink, BUILD_LIMITS, "reused").await
+        };
+        let (a, b, c) = tokio::join!(one(), one(), one());
+        let named = exists(&docker, &tag).await;
+        discard(&docker, &tag).await.unwrap();
+        nothing_left(&docker, &mark).await;
+        let mut built = [a.unwrap(), b.unwrap(), c.unwrap()];
+        built.sort();
+        assert_eq!((named, built), (true, [false, false, true]));
+    }
+
     /// An app image as the product makes it, marked in its first step.
     fn marked_app(mark: &str, owner: ImageOwner<'_>, content: &str, more: &str) -> Context_ {
         let [from, label] = from_node(BASE);
@@ -2259,19 +2369,20 @@ mod tests {
         assert!(built.is_err());
     }
 
-    /// Stopped at many moments, as a user would: also between two steps.
+    /// Stopped at many moments, as a user would: also between two steps, and while Docker
+    /// finishes one that it can no longer tell of.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs Docker"]
     async fn a_stopped_build_leaves_no_steps_behind() {
         let docker = crate::docker::connect().unwrap();
-        let stopped = (0..8u64).map(|n| {
+        let stopped = (0..16u64).map(|n| {
             let docker = docker.clone();
             async move {
                 let mark = uuid::Uuid::new_v4().simple().to_string();
                 let context = marked_app(&mark, OWNER, "// x", "RUN sleep 60\n");
                 let guard = guard();
                 let work = build(&docker, context, OWNER, &guard, &pc_core::NullSink);
-                let limit = Duration::from_millis(150 + n * 350);
+                let limit = Duration::from_millis(150 + n * 175);
                 assert!(tokio::time::timeout(limit, work).await.is_err());
                 mark
             }
@@ -2286,6 +2397,8 @@ mod tests {
         let read = |lines: &[&str]| {
             let mut made = Made::default();
             lines.iter().for_each(|line| made.read(line));
+            // Not a build that was stopped, so there is nothing to look for.
+            made.ended = true;
             made.last.take()
         };
         let cached = [
@@ -2304,6 +2417,10 @@ mod tests {
         ];
         let lines = [&cached[..], &ran[..]].concat();
         assert_eq!(read(&lines).as_deref(), Some("6f65f35dd1fa"));
+        // What a stopped build told of last, also when an earlier one had made it.
+        let mut made = Made::default();
+        cached.iter().for_each(|line| made.read(line));
+        assert_eq!(made.told.take().as_deref(), Some("0c071e8a95b5"));
     }
 
     /// An image as `deps_image` or `app_steps` would label it, marked for one test.
