@@ -45,10 +45,10 @@ then every suite on one commit. Contracts first: `API.md`, sections "Rust interf
 
 1. [x] **Second stack and Semgrep**: `Project.stack` where it helps (import screen, project head, wording that says "Express" or "npm" everywhere), `Finding.tool`, a place to install Semgrep that
    says what is downloaded and what is not sent (`GET /api/semgrep`, `POST /api/semgrep/install`, poll while `installing`). Mock server and tests too.
-2. [ ] **Go through every screen as a first-time user** at 1440, 1024 and 375 px, with the mock server and the real one, and mend what is unclear, slow, cramped or ugly. Keep the design idea
+2. [x] **Go through every screen as a first-time user** at 1440, 1024 and 375 px, with the mock server and the real one, and mend what is unclear, slow, cramped or ugly. Keep the design idea
    (`overnight/roles/ui.md`). Known: a match in a cut-off inputs column shows only in the tooltip; "ResizeObserver loop" notices; the "Filter endpoints" switcher was never looked at.
 3. [x] **First run**: from an empty start to a first result without reading the README. A sample project one click away, what each step does, how long it takes.
-4. [ ] Accessibility and speed: axe clean on every screen, keyboard through the whole flow, no long task over 200 ms with Juice Shop's 119 endpoints.
+4. [x] Accessibility and speed: axe clean on every screen, keyboard through the whole flow, no long task over 200 ms with Juice Shop's 119 endpoints.
 
 ## Lead
 

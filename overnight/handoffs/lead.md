@@ -31,7 +31,7 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
 |---|---|---|
 | scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | done, reviewed and merged (`46824b7`), nobody at work |
 | lead | works in `.claude/worktrees/ui-round-3-d3fd3a`, branch `claude/ui-round-3-d3fd3a`, with `CARGO_TARGET_DIR` of the root; merges with `git -C` | every backend suite runs on `46824b7` in the background (`.proofcell/regression.sh` there; logs and `summary` in `.proofcell/reg/`) |
-| analyzer, sandbox, ui | their worktrees | done and merged, nobody at work. UI tasks 2 and 4 open (`overnight/handoffs/ui.md`) |
+| analyzer, sandbox, ui | their worktrees | done and merged, nobody at work |
 
 Shared notes: a folder of the desktop app.
 
@@ -53,11 +53,15 @@ Shared notes: a folder of the desktop app.
 
 
 ## F. Next actions
-1. (done) e2e of both stacks on `945eedf`: 48 of 48 runs as expected, exit 0 (check `.proofcell/e2e-both.log`).
-2. (done) Regression on `46824b7` (`.proofcell/reg/`): all passed but one outdated test (`removed_images_leave_no_steps_behind`) and one entry missing in `accuracy.json` (`try-env`); both mended and repeated, 11 of 11 and 2 of 2.
-3. UI tasks 2 and 4 and the tour with FastAPI: a Sonnet subagent works on them since 06:56, in `ui/` of the same worktree. Its state is in `overnight/handoffs/ui.md` and Git.
-4. Final regression on one commit: `fast-test.mjs`, clippy, fmt; Docker suites of sandbox and detectors; `e2e.mjs`, `controls.mjs`; `accuracy.mjs` in parts; `pnpm check` and browser specs; `ui/e2e-real/tour.mjs` with a FastAPI project; nothing left behind in Docker.
-5. (`README.md` and `DECISIONS.md` done 03:30, update if behaviour changes) `PROGRESS.md`, `OVERNIGHT_STATUS.md`, a new `MORNING_REPORT.md`, then a short, plain report to the user.
+1. (done) All worker and subagent work is reviewed and merged, UI included: `bf65b22` is the candidate. New since 03:30: live checks on FastAPI, Python
+   lockfiles decide the versions in the sandbox, `try-fastapi-mongo` and `try-fastapi-mysql`, UI tasks 2 and 4, a tour with the FastAPI sample.
+2. Final regression on `bf65b22`: `.proofcell/regression.sh` in `.claude/worktrees/ui-round-3-d3fd3a`, results in `.proofcell/final/` (`summary`, one log per
+   suite). Started 2026-12-26 08:02, about two hours. If something fails: mend it, repeat what the change touches, write down which commit each result is of.
+3. `OVERNIGHT_STATUS.md` (a section for round 3) and a new `MORNING_REPORT.md` with those numbers, then a short, plain report to the user.
+
+UI, for whoever goes on: lines still cross on the FastAPI map, which needs another layout. The resize loop was not reproduced with the old code, so its fix is not
+proven; the tour fails if it is seen. No light theme. Not tried: a screen reader, a real Semgrep installation, a real advisory check from the UI.
+`overnight/handoffs/ui.md` is of the session before: the app refused a subagent's write to it, and it was left as it is.
 
 ## G. Constraints
 - Test traffic stays inside sandboxes Proofcell made. Imported projects are never changed. No made-up results; untested never looks like passed. Isolation, limits, clean-up, audit log and kill switch are never weakened. No evasion,
