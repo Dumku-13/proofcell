@@ -47,7 +47,7 @@ function Report({ projectId, stack, report }: { projectId: string; stack: Stack 
       <Status projectId={projectId} stack={stack} report={report} rows={rows} />
       {report.not_checked.length > 0 && <NotChecked entries={report.not_checked} />}
       {rows.length ? (
-        <Packages rows={rows} checked={report.checked_at !== null} />
+        <Packages rows={rows} checked={report.checked_at !== null} noLicense={stack === "fastapi" ? "Not read" : "No license stated"} />
       ) : (
         <Empty title="The lockfile lists no packages" />
       )}
@@ -193,7 +193,7 @@ function NotChecked({ entries }: { entries: [string, string][] }) {
 const COLUMNS = "lg:grid lg:grid-cols-[minmax(0,2fr)_6rem_6rem_4.5rem_7rem_minmax(0,4fr)] lg:items-start lg:gap-3";
 const HEADINGS = ["Package", "Version", "Dependency", "Dev only", "License", "Advisories"];
 
-function Packages({ rows, checked }: { rows: PackageRow[]; checked: boolean }) {
+function Packages({ rows, checked, noLicense }: { rows: PackageRow[]; checked: boolean; noLicense: string }) {
   const [filter, setFilter] = useState<PackageFilter>({ q: "", use: "all", scope: "all", result: "all" });
   const set = (part: Partial<PackageFilter>) => {
     setFilter((f) => ({ ...f, ...part }));
@@ -279,7 +279,7 @@ function Packages({ rows, checked }: { rows: PackageRow[]; checked: boolean }) {
                     style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${item.start}px)` }}
                     className={cx(COLUMNS, "flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-line px-4 py-1.5 text-sm")}
                   >
-                    <Cells row={row} />
+                    <Cells row={row} noLicense={noLicense} />
                   </div>
                 );
               })}
@@ -292,7 +292,8 @@ function Packages({ rows, checked }: { rows: PackageRow[]; checked: boolean }) {
   );
 }
 
-function Cells({ row }: { row: PackageRow }) {
+/** `noLicense`: a requirements file carries no licences, so their absence says nothing about the package. */
+function Cells({ row, noLicense }: { row: PackageRow; noLicense: string }) {
   return (
     <>
       <span role="cell" className="min-w-0 font-mono font-medium [overflow-wrap:anywhere]">
@@ -309,7 +310,7 @@ function Cells({ row }: { row: PackageRow }) {
         {row.dev && <span className="text-ink-2 lg:hidden">development only</span>}
       </span>
       <span role="cell" className="min-w-0 text-ink-2 [overflow-wrap:anywhere]">
-        {row.license === null ? <span className="text-ink-3">No license stated</span> : reveal(row.license)}
+        {row.license === null ? <span className="text-ink-3">{noLicense}</span> : reveal(row.license)}
       </span>
       <div role="cell" className="min-w-0 basis-full">
         {row.advisories.length > 0 ? (

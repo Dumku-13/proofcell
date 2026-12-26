@@ -223,7 +223,7 @@ function BarePlate({ projectId, projectName, plate }: Props) {
         ))}
       </div>
       <p aria-hidden className="min-h-5 truncate font-mono text-xs text-ink-2">
-        {read ? wellName(read) : <span className="font-sans text-ink-3">Point at a well to read it; select it to open the endpoint.</span>}
+        {read ? wellName(read) : <span className="font-sans text-ink-3">Point at a circle to read it; select it to open the endpoint.</span>}
       </p>
     </>
   );

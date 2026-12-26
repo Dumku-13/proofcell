@@ -242,7 +242,7 @@ function RecentRuns({ sessions, projects }: { sessions: Session[]; projects: Pro
         </Link>
       </div>
       {!sessions.length ? (
-        <p className="px-4 py-3 text-sm text-ink-3">Nothing has been tested yet. Select a well to open its endpoint and start a test.</p>
+        <p className="px-4 py-3 text-sm text-ink-3">Nothing has been tested yet. Select an endpoint to open it and start a test.</p>
       ) : (
         <ul className="min-h-0 divide-y divide-line lg:overflow-auto">
           {sessions.map((session) => (

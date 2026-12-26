@@ -133,3 +133,11 @@ test.describe("phone", () => {
     }
   });
 });
+
+test("a licence a requirements file cannot carry is not said to be missing from the package", async ({ page }) => {
+  await reset(page, { fastapi: true });
+  const project = await fastapiProject(page);
+  await page.goto(`/projects/${project}?tab=dependencies`);
+  await expect(page.getByRole("cell", { name: "Not read" }).first()).toBeVisible();
+  await expect(page.getByText("No license stated")).toHaveCount(0);
+});
