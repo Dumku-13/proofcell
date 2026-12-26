@@ -40,6 +40,7 @@ export function FindingsScreen() {
       title="Findings"
       meta={
         findings.data &&
+        all.length > 0 &&
         `${filtered ? `${shown.length} of ` : ""}${plural(all.length, "open problem")}. Each stays here until a later run or scan proves it fixed.`
       }
       bodyClass="flex flex-col lg:overflow-hidden"
@@ -97,8 +98,10 @@ export function FindingsScreen() {
       ) : findings.isError ? (
         <ErrorNote className="m-4" error={findings.error} onRetry={() => void findings.refetch()} />
       ) : !shown.length ? (
-        <Empty title={all.length ? "No finding matches these filters" : "No open problems"}>
-          {all.length ? null : "Test an endpoint or scan a project's source. Findings from every project appear here."}
+        <Empty title={all.length ? "No finding matches these filters" : "No findings to show"}>
+          {all.length
+            ? null
+            : "This says nothing about what was not tested or scanned. Test an endpoint or scan a project's source: findings from every project appear here."}
         </Empty>
       ) : (
         <div className="min-h-0 flex-1">

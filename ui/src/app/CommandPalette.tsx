@@ -76,8 +76,8 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
         autoFocus
         className="input"
         role="combobox"
-        aria-expanded="true"
-        aria-controls="command-list"
+        aria-expanded={shown.length > 0}
+        aria-controls={shown.length ? "command-list" : undefined}
         aria-activedescendant={shown.length ? `cmd-${active}` : undefined}
         aria-label="Screen, project or endpoint"
         placeholder="Screen, project or endpoint"
@@ -88,6 +88,12 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
         }}
         onKeyDown={onKeyDown}
       />
+      {!shown.length && (
+        <p role="status" className="mt-2 px-2 py-3 text-sm text-ink-3">
+          Nothing matches.
+        </p>
+      )}
+      {shown.length > 0 && (
       <ul id="command-list" role="listbox" aria-label="Results" className="mt-2 max-h-80 overflow-y-auto">
         {shown.map((command, i) => (
           <li
@@ -103,8 +109,8 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
             <span className="shrink-0 text-ink-3">{command.where ?? command.kind}</span>
           </li>
         ))}
-        {!shown.length && <li className="px-2 py-3 text-sm text-ink-3">Nothing matches.</li>}
       </ul>
+      )}
     </>
   );
 }

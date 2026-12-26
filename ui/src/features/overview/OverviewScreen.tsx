@@ -6,7 +6,7 @@ import type { Finding, Health, Project, Session, Stats } from "../../api/types";
 import { SampleApps, Steps } from "../../components/FirstSteps";
 import { Plate, PlateLegend, WellGlyph } from "../../components/Plate";
 import { SessionLink } from "../../components/SessionTable";
-import { cx, ErrorNote, Loading, Page, Prose, Screen, SeveritySummary, SeverityTag, StatusTag, FoundBy } from "../../components/ui";
+import { cx, ErrorNote, ErrorPage, Loading, Page, Prose, Screen, SeveritySummary, SeverityTag, StatusTag, FoundBy } from "../../components/ui";
 import { onePerProblem } from "../../lib/filters";
 import { formatAgo, formatDateTime, plural } from "../../lib/format";
 import { buildPlate, type Plate as PlateData, type Well } from "../../lib/plate";
@@ -34,12 +34,11 @@ export function OverviewScreen() {
   }
   if (stats.isError || projects.isError || sessions.isError) {
     return (
-      <Page>
-        <ErrorNote
-          error={stats.error ?? projects.error ?? sessions.error}
-          onRetry={() => void Promise.all([stats.refetch(), projects.refetch(), sessions.refetch()])}
-        />
-      </Page>
+      <ErrorPage
+        title="The overview could not be loaded"
+        error={stats.error ?? projects.error ?? sessions.error}
+        onRetry={() => void Promise.all([stats.refetch(), projects.refetch(), sessions.refetch()])}
+      />
     );
   }
   if (!projects.data.length) return <FirstRun health={health.data} />;
@@ -101,7 +100,10 @@ export function OverviewScreen() {
 
 /** What is open across all projects, each count a way to the list. */
 function OpenProblems({ stats }: { stats: Stats }) {
-  if (!total(stats.findings)) return <>. No open problems.</>;
+  if (!total(stats.findings)) {
+    // With no run at all, "no problems" would read as a pass.
+    return <>{stats.sessions ? ". No open problems in what was tested or scanned." : ". No endpoint has been tested yet."}</>;
+  }
   const present = SEVERITIES.filter((s) => stats.findings[s] > 0);
   return (
     <>

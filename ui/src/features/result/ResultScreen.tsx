@@ -10,7 +10,7 @@ import { FindingsBrowser } from "../../components/FindingsBrowser";
 import { SampleButton } from "../../components/SampleDialog";
 import { SandboxCell } from "../../components/SandboxCell";
 import { SemgrepOffer } from "../../components/Semgrep";
-import { cx, Empty, ErrorNote, Loading, Page, Panel, Prose, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
+import { cx, Empty, ErrorNote, ErrorPage, Loading, Page, Panel, Prose, RunError, Screen, SeveritySummary, StatusTag, TabPanel, Tabs } from "../../components/ui";
 import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { countOutcomes } from "../../lib/checks";
 import { toGrid } from "../../lib/matrix";
@@ -42,9 +42,7 @@ export function ResultScreen() {
   }
   if (result.isError && !result.data) {
     return (
-      <Page>
-        <ErrorNote error={result.error} onRetry={() => void result.refetch()} />
-      </Page>
+      <ErrorPage title="This result could not be loaded" error={result.error} onRetry={() => void result.refetch()} />
     );
   }
   return <Result result={result.data} />;

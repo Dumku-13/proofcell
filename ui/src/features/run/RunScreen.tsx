@@ -8,7 +8,7 @@ import { SampleButton } from "../../components/SampleDialog";
 import { SandboxCell } from "../../components/SandboxCell";
 import { VerdictNote } from "../../components/VerdictNote";
 import { verdict } from "../../lib/verdict";
-import { cx, ErrorNote, Loading, Page, Panel, RunError, Screen, SeverityTag, StatusTag, Prose, FoundBy } from "../../components/ui";
+import { cx, ErrorNote, ErrorPage, Loading, Page, Panel, RunError, Screen, SeverityTag, StatusTag, Prose, FoundBy } from "../../components/ui";
 import { failedOnlyAtTheEnd, sandboxLeft } from "../../lib/failure";
 import { formatDuration, isFinal, plural } from "../../lib/format";
 import { buildLanes } from "../../lib/lanes";
@@ -34,9 +34,7 @@ export function RunScreen() {
   }
   if (session.isError) {
     return (
-      <Page>
-        <ErrorNote error={session.error} onRetry={() => void session.refetch()} />
-      </Page>
+      <ErrorPage title="This run could not be loaded" error={session.error} onRetry={() => void session.refetch()} />
     );
   }
   return <Run key={sessionId} session={session.data} />;

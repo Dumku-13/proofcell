@@ -39,6 +39,14 @@ export function SessionTable({ sessions, projects, showProject = true }: { sessi
                 <SessionLink session={session} className="link link-target font-mono [overflow-wrap:anywhere]">
                   {session.endpoint_id}
                 </SessionLink>
+                {/* The columns a narrow screen leaves out: the same endpoint can be in two projects. */}
+                <p className="text-xs text-ink-3 md:hidden">
+                  {showProject && <span>{names.get(session.project_id) ?? "Deleted project"}</span>}
+                  <span className="sm:hidden">
+                    {showProject && ", "}
+                    {formatAgo(session.created_at)}
+                  </span>
+                </p>
                 {session.error && (
                   <p className="mt-0.5 max-w-[60ch] text-xs text-danger [overflow-wrap:anywhere]"><Prose text={errorHeadline(session.error)} /></p>
                 )}

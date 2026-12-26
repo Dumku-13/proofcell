@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { TrashIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { endpointsQuery, projectQuery, useDeleteProject } from "../../api/queries";
-import { Dialog, ErrorNote, Loading, Page, Screen, TabPanel, Tabs, Prose } from "../../components/ui";
+import { Dialog, ErrorNote, ErrorPage, Loading, Page, Screen, TabPanel, Tabs, Prose } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { useTitle } from "../../lib/useTitle";
 import { words } from "../../lib/stack";
@@ -34,9 +34,7 @@ export function ProjectScreen() {
   }
   if (project.isError) {
     return (
-      <Page>
-        <ErrorNote error={project.error} onRetry={() => void project.refetch()} />
-      </Page>
+      <ErrorPage title="This project could not be loaded" error={project.error} onRetry={() => void project.refetch()} />
     );
   }
 

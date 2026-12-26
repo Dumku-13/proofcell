@@ -8,7 +8,7 @@ import { FIRST_RUN_TIME } from "../../components/FirstSteps";
 import { SampleButton } from "../../components/SampleDialog";
 import { SemgrepOffer } from "../../components/Semgrep";
 import { SessionLink } from "../../components/SessionTable";
-import { cx, Empty, ErrorNote, Loading, Page, Panel, Screen, SeveritySummary, StatusTag } from "../../components/ui";
+import { cx, Empty, ErrorNote, ErrorPage, Loading, Page, Panel, Screen, SeveritySummary, StatusTag } from "../../components/ui";
 import { handlerPlace, registeredElsewhere } from "../../lib/endpoint";
 import { formatAgo, SUITES, paramPlace } from "../../lib/format";
 import { useMediaQuery } from "../../lib/useMediaQuery";
@@ -39,15 +39,14 @@ export function EndpointScreen() {
   }
   if (endpoints.isError) {
     return (
-      <Page>
-        <ErrorNote error={endpoints.error} onRetry={() => void endpoints.refetch()} />
-      </Page>
+      <ErrorPage title="This endpoint could not be loaded" error={endpoints.error} onRetry={() => void endpoints.refetch()} />
     );
   }
   if (!endpoint) {
     return (
       <Page>
         <Empty
+          heading="h1"
           title="This endpoint is not in the project"
           action={
             <Link to="/projects/$projectId" params={{ projectId }} className="btn">

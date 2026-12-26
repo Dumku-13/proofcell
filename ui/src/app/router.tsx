@@ -1,6 +1,6 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Link } from "@tanstack/react-router";
 import type { SessionStatus } from "../api/types";
-import { Empty, ErrorNote, Page } from "../components/ui";
+import { Empty, ErrorPage, Page } from "../components/ui";
 import { AuditScreen } from "../features/audit/AuditScreen";
 import { FindingsScreen } from "../features/findings/FindingsScreen";
 import { HistoryScreen } from "../features/history/HistoryScreen";
@@ -126,9 +126,7 @@ export const router = createRouter({
     auditRoute,
   ]),
   defaultErrorComponent: ({ error, reset }) => (
-    <Page>
-      <ErrorNote error={error} onRetry={reset} />
-    </Page>
+    <ErrorPage title="This screen could not be shown" error={error} onRetry={reset} />
   ),
   defaultNotFoundComponent: notFound,
   scrollRestoration: true,

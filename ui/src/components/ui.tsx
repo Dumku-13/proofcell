@@ -75,6 +75,16 @@ export function Page({ children, wide }: { children: ReactNode; wide?: boolean }
   return <div className={cx("mx-auto w-full px-3 py-4 sm:px-5", wide ? "max-w-[1600px]" : "max-w-6xl")}>{children}</div>;
 }
 
+/** A screen whose own data did not arrive: it still says which screen that was. */
+export function ErrorPage({ title, error, onRetry }: { title: string; error: unknown; onRetry?: () => void }) {
+  return (
+    <Page>
+      <h1 className="mb-3">{title}</h1>
+      <ErrorNote error={error} {...(onRetry ? { onRetry } : {})} />
+    </Page>
+  );
+}
+
 export function PageHeader({
   title,
   meta,
