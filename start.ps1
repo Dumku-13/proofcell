@@ -17,5 +17,6 @@ try {
 } finally { Pop-Location }
 cargo build --release -p pc-server
 if ($LASTEXITCODE) { throw 'The server build failed' }
-$open = if ($NoBrowser) { @() } else { @('--open') }
+# The outer @() keeps one option a list. Without it PowerShell passes its letters one by one.
+$open = @(if (-not $NoBrowser) { '--open' })
 & .\target\release\pc-server.exe --port $Port @open
