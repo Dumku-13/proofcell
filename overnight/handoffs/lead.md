@@ -1,6 +1,6 @@
 # Handoff: lead
 
-Kept by lead 8 (Claude Desktop), last changed 2026-12-26 05:10. The app refused to start a successor (only on the user's own words); a card "Proofcell lead 9" waits for the user. Until then lead 8 goes on, with subagents in the old worktrees.
+Kept by lead 8 (Claude Desktop), last changed 2026-12-26 13:50. Round 3 is finished; no successor is needed for it.
 
 ## A. Project and role
 You lead Proofcell, in the project root on `build/proofcell`: architecture, contracts, server, merging, regression, documents, final report. Rules of this round for everyone:
@@ -27,35 +27,26 @@ Lead 7: contracts `129c590`, tasks and rules `0e0fef2`, links and memory `09c792
   and packages that another server clears from the cache are installed again. Then one shared, fail-closed rule for private Python indexes (`6ae56cd`).
 
 ## C. Current work
-| Role | Worktree and branch | State |
-|---|---|---|
-| scanners | `.claude/worktrees/scanners-semgrep-b74bf5`, `claude/scanners-semgrep-b74bf5` | done, reviewed and merged (`46824b7`), nobody at work |
-| lead | works in `.claude/worktrees/ui-round-3-d3fd3a`, branch `claude/ui-round-3-d3fd3a`, with `CARGO_TARGET_DIR` of the root; merges with `git -C` | every backend suite runs on `46824b7` in the background (`.proofcell/regression.sh` there; logs and `summary` in `.proofcell/reg/`) |
-| analyzer, sandbox, ui | their worktrees | done and merged, nobody at work |
+None. Every worker session is idle and everything is merged. The lead works in the project root on `build/proofcell`.
 
 ## D. Verification
-- `56b87fa`: `pc-core`, `pc-store`, `pc-deps`, `pc-server` 123 passed; clippy and fmt clean. e2e with two Express endpoints of each app passed.
-- `6f551d3`: `pc-sandbox` 22 fast tests passed, clippy (sandbox, server) and fmt clean. 19 Docker tests (all tool runs, databases, isolation, orphans) passed in 471 s, nothing left behind; the other 20 of that suite not run.
-- `f28ec31`: `pc-scanners`, `pc-server` 156 passed, clippy for both clean. `b6c06c4`: `pnpm check` passed; browser specs 63 passed, 1 failed (`e2e/map.spec.ts:40`, over its 60 s; 2 of 3 repeats failed too). Fix claimed in `3b33c04` on the UI branch, not checked.
-- `8ad1ad6` content: whole workspace 419 passed, 0 failed, 71 ignored (Docker); clippy for the workspace clean. Later commits: tests of the changed crates only (pc-analyzer, pc-server 196; pc-sandbox 30).
-- First `e2e.mjs --fastapi` (on `8ad1ad6`): every flaw of `vuln-fastapi` found on 12 of 12 endpoints, nothing false on 11 of `fixed-fastapi`; the 12th failed because another server cleared the packages (fixed since, repeat running).
-- Sandbox Docker suite 44 of 44 on `315b655` (its author's report). Not run since the merges: Docker suites, `controls.mjs`, accuracy, browser specs, tour.
+Final regression on `a15a79a`, 2026-12-26 11:56 to 13:39: all 15 steps passed, nothing left behind in Docker. Numbers: `MORNING_REPORT.md`; logs and `summary`:
+`.proofcell/clean/`; script: `.proofcell/regression-clean.sh` (needs a new results folder for each run, it deletes nothing). Only documents changed after it.
+Earlier runs and what they found: `OVERNIGHT_STATUS.md`.
 
 ## E. Outstanding
-- Next step for the user's list: the sandbox installs exact versions from `requirements*.txt` only. Using `pypi::inventory` as constraints needs a way back when a locked version has no wheel for Python 3.13 (else an app that runs today would stop starting). README says so.
 - Decided: copies from before the `pip.conf` change need no marker, because no FastAPI project could be imported then.
-- Open, small: old-style `-nspkg.pth` packages, FastAPI with MySQL, Mongo or Redis not tried; refused npm packages are only in the log; no overall time budget for the analysis; the limit of 200 inputs cuts silently;
+- Open, small: old-style `-nspkg.pth` packages; FastAPI with Redis was tried once by hand, no suite has it; refused npm packages are only in the log; no overall time budget for the analysis; the limit of 200 inputs cuts silently;
   sandbox: lines without a package name (a bare Git address) are only in the log.
-- Usage: 89% at 04:09; reset 06:50, a one-shot wakes lead 8 at 06:54. One window lasts about 1.5 hours with a lead and four workers at once (27% to 100% between 21:07 and 22:00). Weekly 17%. Two or three workers at a time; Semgrep, analyzer and sandbox before UI polish. Before a window ends: commit, and a one-shot `CronCreate` just after the reset wakes the lead.
+- Small, from the second review of the image clean-up: a build that failed by itself comes back from bollard as `DockerStreamError` and is treated as stopped (`image.rs`, `made.ended`);
+  the kill switch is not watched while a server waits for the naming lock (up to 10 s); the build guard for DOMPurify does not look at worker bundles.
+- Usage: two or three workers at a time; one window lasts about 1.5 hours with a lead and four.
 - Review question for `python/files.rs`: more than 4,000 files or a file over 1 MiB is only logged, not shown to the user.
 
 
 ## F. Next actions
-1. (done) All worker and subagent work is reviewed and merged, UI included: `bf65b22` is the candidate. New since 03:30: live checks on FastAPI, Python
-   lockfiles decide the versions in the sandbox, `try-fastapi-mongo` and `try-fastapi-mysql`, UI tasks 2 and 4, a tour with the FastAPI sample.
-2. Final regression on `bf65b22`: `.proofcell/regression.sh` in `.claude/worktrees/ui-round-3-d3fd3a`, results in `.proofcell/final/` (`summary`, one log per
-   suite). Started 2026-12-26 08:02, about two hours. If something fails: mend it, repeat what the change touches, write down which commit each result is of.
-3. `OVERNIGHT_STATUS.md` (a section for round 3) and a new `MORNING_REPORT.md` with those numbers, then a short, plain report to the user.
+1. The user decides on the merge into `master` (a plain fast-forward), on publishing, and on the old Docker leftovers and worktrees: "Needs you" in `MORNING_REPORT.md`.
+2. If work goes on: the small points of E first.
 
 UI, for whoever goes on: lines still cross on the FastAPI map, which needs another layout. The resize loop was not reproduced with the old code, so its fix is not
 proven; the tour fails if it is seen. No light theme. Not tried: a screen reader, a real Semgrep installation, a real advisory check from the UI.

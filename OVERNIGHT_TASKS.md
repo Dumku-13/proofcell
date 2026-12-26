@@ -54,7 +54,7 @@ then every suite on one commit. Contracts first: `API.md`, sections "Rust interf
 
 1. [x] Contracts, stack detection, storage.
 2. [x] Server: Semgrep state and installation, its run in scans and sessions, caching per copy; import, advisories and SBOM for PyPI.
-3. [ ] Merge, targeted security review (new Docker paths, pip, rules), final regression on one commit, documents, report.
+3. [x] Merge, targeted security review (new Docker paths, pip, rules), final regression on one commit, documents, report.
 
 ## Done means
 

@@ -1,6 +1,18 @@
 # Status
 
-Kept by the lead. The night of 2026-12-23 is below; the round of 2026-12-24 comes first.
+Kept by the lead, newest round first.
+
+## Round 3, 2026-12-25 evening to 2026-12-26
+
+FastAPI as a second stack, Semgrep as a second source scanner, known gaps, a better UI. Sessions in the desktop app: a lead (7, then 8), analyzer,
+sandbox, scanners, UI, each on its own branch; everything is merged into `build/proofcell`. Results, limits and what needs the user: `MORNING_REPORT.md`.
+
+| Full run on | Result |
+|---|---|
+| `46824b7` | one test of the clean-up and one missing entry in `accuracy.json` were wrong, the program was not |
+| `bf65b22` | 13 of 15 steps; found the race between two servers and the step a stopped build leaves |
+| `30b460a` | server and sandbox suites passed; a nameless image was still left once. Three UI steps failed through the script that started them |
+| `a15a79a` | all 15 steps passed, nothing left behind in Docker; with the clean-up before publishing and the fix of that race (`285b415`) |
 
 ## Round of 2026-12-24
 
