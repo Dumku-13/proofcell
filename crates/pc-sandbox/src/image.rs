@@ -1289,10 +1289,28 @@ async fn check_size(docker: &Docker, tag: &str, limit: i64) -> Result<()> {
     Ok(())
 }
 
-/// Gives a new image its name, unless another server on this machine, which our locks do not
-/// reach, built the same one in the meantime. Taking the name from that one would leave it
+/// Held while an image gets its name, by all servers of this user: a lock on a file, which
+/// the system gives back when a server dies. After ten seconds, or without the file, the name is
+/// given all the same: at worst an image is left without one.
+async fn naming() -> Option<std::fs::File> {
+    let path = std::env::temp_dir().join("proofcell-naming.lock");
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.create(true).truncate(false).write(true).open(path);
+    let file = file.ok()?;
+    for _ in 0..200 {
+        if file.try_lock().is_ok() {
+            return Some(file);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+/// Gives a new image its name, unless another server on this machine, which our other locks do
+/// not reach, built the same one in the meantime. Taking the name from that one would leave it
 /// without any, and Docker fails when two take a name at once.
 async fn name(docker: &Docker, id: &str, tag: &str) -> Result<bool> {
+    let _alone = naming().await;
     if exists(docker, tag).await {
         return Ok(false);
     }
@@ -2231,6 +2249,39 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Docker"]
+    async fn a_name_wanted_by_many_at_once_is_given_once() {
+        let docker = crate::docker::connect().unwrap();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let mut ids = Vec::new();
+        for n in 0..6 {
+            let image = one_step(&mark, &format!("echo {n}"));
+            let tag = format!("proofcell-test-many:{mark}-{n}");
+            build_one(
+                &docker,
+                Image {
+                    tag: tag.clone(),
+                    ..image
+                },
+                BUILD_LIMITS,
+            )
+            .await
+            .unwrap();
+            let found = docker.inspect_image(&tag, None::<InspectImageOptions>);
+            ids.push(found.await.unwrap().id.unwrap());
+        }
+        let mut given = Vec::new();
+        for round in 0..10 {
+            let tag = format!("proofcell-test-one:{mark}-{round}");
+            let all = ids.iter().map(|id| name(&docker, id, &tag));
+            let all = futures_util::future::join_all(all).await;
+            given.push(all.into_iter().filter(|n| matches!(n, Ok(true))).count());
+        }
+        forget_layers(&docker, &mark).await;
+        assert_eq!(given, [1; 10]);
     }
 
     /// Two servers on one machine: the locks of one do not hold up the other.
